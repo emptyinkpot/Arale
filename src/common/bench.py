@@ -2,7 +2,7 @@
 """
 bench.py —— 台面体检: 一条命令问清 "串口和 SWD 两条链路现在还通不通"。
 
-入口脚本是 `scripts/_check_bench.py`(顶层运行脚本, 与 `_restore_all.py` 同类, **不是**
+入口脚本是 `scripts/check_com_swd.py`(顶层运行脚本, 与 `_restore_all.py` 同类, **不是**
 `project/tests/` 那本子册子里的测试子项) —— 随时可单独喊, 不跟着某一项测试走。
 `project/tests/_suite.py` 要在每项之前插一次, 直接 import 本模块调 `check_bench` 就行。
 

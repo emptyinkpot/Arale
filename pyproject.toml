@@ -41,20 +41,22 @@ jlink = ["pylink-square"]      # J-Link 端 SWD(经 SEGGER DLL); 没这支探针
 cmsis-dap = ["pyocd"]          # CMSIS-DAP 端 SWD(如 DAPLink); 没这支探针就不用装
 install = ["zstandard"]        # 只有 scripts/_install_gdb.py 解 MSYS2 包时才要
 
-# ---- 源码布局: 六个顶层包, 四 src 二根 ---------------------------------------
-# 这台子的历史布局是"能 import 的顶层包分两处": src/ 下四个 + 仓根两个(project/ machine/)。
-# 下面的显式映射就是把这六个一起装出来 —— 装完以后满仓那七十多处
+# ---- 源码布局: 七个顶层包, 四 src 三根 ---------------------------------------
+# 这台子的历史布局是"能 import 的顶层包分两处": src/ 下四个 + 仓根三个
+# (project/ machine/ application/)。
+# 下面的显式映射就是把这七个一起装出来 —— 装完以后满仓那七十多处
 # `while not os.path.isdir(os.path.join(_p, "src"))` 的路径引导样板就能删了。
 [tool.setuptools]
-packages = ["common", "discover", "meterlib", "swdbg", "project", "machine"]
+packages = ["common", "discover", "meterlib", "swdbg", "project", "machine", "application"]
 
 [tool.setuptools.package-dir]
-common   = "src/common"
-discover = "src/discover"
-meterlib = "src/meterlib"
-swdbg    = "src/swdbg"
-project  = "project"
-machine  = "machine"
+common      = "src/common"
+discover    = "src/discover"
+meterlib    = "src/meterlib"
+swdbg       = "src/swdbg"
+project     = "project"
+machine     = "machine"
+application = "application"
 
 # ⚠ scripts/ 有意**不装**: 那里全是"在仓里跑"的动作入口(_check_*.py / _init_meter.py /
 #   _probe_all.py / _restore_all.py / watch_runner.py), 不是库。装成包反而给了它一个

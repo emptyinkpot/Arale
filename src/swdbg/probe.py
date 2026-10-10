@@ -284,6 +284,15 @@ class Probe(object):
         self._trace("← 0x%08X [%dB] = %s" % (int(addr), n, out.hex(" ").upper()))
         return out
 
+    def read_symbol(self, name, out, size=None):
+        from swdbg import elf
+        try:
+            addr, length = elf.object_location(name, out, size)
+        except ValueError as exc:
+            raise ProbeError(str(exc)) from exc
+        self._trace('符号 %s → 0x%08X [%dB]' % (name, addr, length))
+        return self.read_abs(addr, length)
+
     def read_many(self, blocks):
         """blocks = [(name, 绝对addr, size)] → {name: bytes|None}。单块失败记 None 不中断其余
         (与 AA80 侧 aa80_ram_snapshots 的容错语义对齐: 读不到就是 None, 由上层判读)。"""

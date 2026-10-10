@@ -37,3 +37,16 @@ def ensure_utf8_stdout():
             sys.stdout = io.TextIOWrapper(so.buffer, encoding="utf-8", errors="replace")
     except Exception:
         pass
+
+
+def show_step(label, stream=None):
+    stream = stream or sys.stdout
+    print('[步骤] %s' % label, file=stream, flush=True)
+
+
+def show_result(label, value, check=None, stream=None):
+    stream = stream or sys.stdout
+    if check is None:
+        print('%s：%s' % (label, value), file=stream, flush=True)
+    else:
+        print('%s：%s 核对：%s' % (label, value, check), file=stream, flush=True)

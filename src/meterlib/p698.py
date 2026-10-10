@@ -245,11 +245,23 @@ def validate_698(b, allow_fe=True):
 
 # ============================ 应答解码 ============================
 def split_apdu(rx):
-    """从应答帧里切出 APDU(去掉 68 L C 8addr HCS 与 FCS+16)。失败返回 b''."""
-    i = rx.find(b"\x68")
-    if i < 0 or len(rx) - i < 15:
-        return b""
-    return rx[i + 14: len(rx) - 3]
+    """从应答帧里切出 APDU(去掉 68 L C 8addr HCS 与 FCS+16)。失败返回 b''.
+
+    **整帧先过 `validate_698` 才切**(HCS/FCS/长度/尾16) —— 与 `application/frame_dispatch.py:323-332`
+    同一做法。逐个 `68` 按帧自己的 L 切 `L+2` 字节试, 取第一条合法的: 收帧缓冲前面可能是模组外壳
+    (`68 | u16len | … | 68`)或上一包残尾, 只认 `find(0x68)` 那一个会把**没校验过**的字节当 APDU 上送。"""
+    rx = bytes(rx or b"")
+    for i in range(len(rx)):
+        if rx[i] != 0x68 or i + 4 > len(rx):
+            continue
+        n = (rx[i + 1] | (rx[i + 2] << 8)) + 2
+        if n < 17 or i + n > len(rx):
+            continue
+        ok, _ = validate_698(rx[i:i + n])
+        if not ok:
+            continue
+        return rx[i + 14:i + n - 3]
+    return b""
 
 
 def decode_action_ack(rx):

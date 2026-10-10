@@ -323,6 +323,30 @@ def run(name, logdir=None):
     return _RunLog(name, logdir=logdir)
 
 
+def store():
+    """本次跑的**贯通存储区**(一块普通 `dict`; 见 `events.store` 的 ⚠)。没在跑 ⇒ `None`。
+
+    脚本在段里往它放"要留到收尾才汇总"的原始数据, 收尾那一段再读出来打 —— 于是这类数据
+    **不必借账本传**(借了就会被判定照单收走, 见 `events.store` 那段 ⚠)。
+    """
+    return events.store()
+
+
+def keep_breakpoint(rec):
+    """保存本轮断点原始记录并返回它；未绑定时打印提示。"""
+    bag = store()
+    if bag is None:
+        print("   !! 断点留痕没处可放(本次跑那一层没绑上) ⇒ 这一条只在上面那行日志里")
+        return rec
+    bag.setdefault("bp", []).append(rec)  # 原始留痕只进运行存储区。
+    return rec
+
+
+def kept_breakpoints():
+    """返回本轮断点原始记录的列表副本；未绑定时返回空列表。"""
+    return list((store() or {}).get("bp") or [])
+
+
 # ============================ 读侧(2026-09-11 加) ============================
 # ⚠ 行首墙钟前缀的**格式**不在这一组里 —— 它由上面那段(`TS_PREFIX` / `strip_ts`)定, 因为写侧
 #   `_Tee` 也要用它; 本组只管"头部/尾部/标记"这些**每行内容**的字面量。

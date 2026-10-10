@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 _test_12_2_lcd_relay.py —— 12-2「保电功能·液晶是否显示拉闸」测试脚本(串口观测 + 断点观测)
 
@@ -49,16 +49,7 @@ _test_12_2_lcd_relay.py —— 12-2「保电功能·液晶是否显示拉闸」�
     **本脚本没有 dry 开关** —— 要只验语法/装配用 `ast.parse`(见 CLAUDE.md 工作约定)。
 退出码: 通过→0 / 失败(有 ok=False 证据)→1 / 未定论(条目未证 / 观测没做成)→2。
 """
-import time
-from functools import partial
-
-from common import judge            # 观测种类常量(断点那几条证据标 DEBUG)
-from common import trial            # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木箱(每步自带打印)
-from meterlib import watch           # AA80 读内存(本脚本显式读的那几步就用它)
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读局部量); 没接 J-Link → open_or_none→None
-from swdbg import gdbinit            # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 WAIT = 2.0                                # 每次 AA80 直读等应答的上限(秒)
 SETTLE = 8.0                              # 发完一帧之后等 g_RelayCmd[0] 落进目标态的上限(秒)
@@ -66,27 +57,23 @@ SETTLE = 8.0                              # 发完一帧之后等 g_RelayCmd[0] 
 # ---- 断点: 模块级**字面量元组** ---------------------------------------------------
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠这两个名字, 逐条对源码核"要读的变量在断点
 #   那一行赋过值没有"; 写成 `CB.SOMETHING` 那种表达式就抠不出来, 等于那种观测静默地没人核过。
-BP_DRAW = ("TaskDisplay.c", 3872)
-VARS_DRAW = ("Curr_Value",)
-BP_BLINK = ("TaskDisplay.c", 1461)
-VARS_BLINK = ("b_Blink",)
 
 # ---- 五态阶梯(纯数据; 顺序即步骤)---------------------------------------------------
 # 每步 = (档名, 645 0x1C 操作字, 该落进哪些现态)。`want` 给一组而不是一个数: 拉闸那一步先落
 # ST_WaitOffR(10) 再倒计时翻 1, 而这两态在显示闸上结论相反 ⇒ 它要的是"落进非合闸侧这一整片"。
 LADDER = (
-    ("非合闸侧(拉闸后)", cmd_bank.KP_CMD_OFF,     cmd_bank.LCD_LOW_STATES),
-    ("合闸允许",        cmd_bank.KP_CMD_INDIR,   (cmd_bank.KP_ST_ALLOWON,)),
-    ("保电允许",        cmd_bank.KP_CMD_KEEP,    (cmd_bank.KP_ST_ALLOWONKP,)),
-    ("合闸保电",        cmd_bank.KP_CMD_ON,      (cmd_bank.KP_ST_RELAYONKP,)),
-    ("合闸",            cmd_bank.KP_CMD_KEEPOFF, (cmd_bank.KP_ST_RELAYON,)),
+    ("非合闸侧(拉闸后)", application.keep.KP_CMD_OFF,     application.lcd.LCD_LOW_STATES),
+    ("合闸允许",        application.keep.KP_CMD_INDIR,   (application.keep.KP_ST_ALLOWON,)),
+    ("保电允许",        application.keep.KP_CMD_KEEP,    (application.keep.KP_ST_ALLOWONKP,)),
+    ("合闸保电",        application.keep.KP_CMD_ON,      (application.keep.KP_ST_RELAYONKP,)),
+    ("合闸",            application.keep.KP_CMD_KEEPOFF, (application.keep.KP_ST_RELAYON,)),
 )
 
 # ---- 本子项的 falsify(纯数据, 逐条对着 crit 用)-------------------------------------
 FALSIFY = {
     "①": "645 0x1C 被受理(9C)而 g_RelayCmd[0] 不动或落到别的态 ⇒ 某一级没到位",
     "②": "非合闸态停在 %s 读到 Curr_Value != 85 ⇒ 画的是别的偏移(或 :3871 被改); "
-          "压根没命中 ⇒ :3872 没被执行" % breakpoint.text(BP_DRAW),
+          "压根没命中 ⇒ :3872 没被执行" % breakpoint.text(("TaskDisplay.c", 3872)),
     "③": "命令态 ≥ ST_RelayOn(8) 时 :3871/:3872 还被执行 ⇒ 那道闸 `Get_RelayCmd() < ST_RelayOn` "
           "没起作用(合闸了还在画“拉闸”)",
     "④a": "非合闸态该画“拉闸”, 却读到 48B 全 0 ⇒ :3869 那道闸判反了/画字被去掉; 或同一命令态两次"
@@ -96,7 +83,7 @@ FALSIFY = {
     "⑤": "对照区是**无条件**画的(:3877 不在 volt 块里), 它全 0 ⇒ 整条显示路径没跑"
           "(Clear_DispBuf→Disp_Others→Refresh 断在半路)或 :3877 被去掉 —— 此时 ④b 的『全 0』不作数",
     "⑥": "合闸允许态(:1458/:1459 那一支成立)却走不到 %s 的 `return b_Blink` ⇒ Get_RelayTimer "
-          "的判链被改, 拉闸灯不闪" % breakpoint.text(BP_BLINK),
+          "的判链被改, 拉闸灯不闪" % breakpoint.text(("TaskDisplay.c", 1461)),
 }
 
 # ---- 半途中止时要一次记全的条目(纯数据; 与正常路径同名同号**同观测**, 少记一条 = 分母变小)----
@@ -141,18 +128,18 @@ def _ladder_step(ser, tag, op, want):
         if time.time() - t0 >= SETTLE:
             break
         time.sleep(0.4)
-    return cmd_bank.lcd_ladder_decode(tag, op, verdict, st, want, SETTLE)
+    return application.lcd.lcd_ladder_decode(tag, op, verdict, st, want, SETTLE)
 
 
 def _read_window(ser, st, tag):
     """AA80 读液晶影子缓冲那两块窗口 → 本态的观察点(读在脚本, 地址折算与拆窗口在库)。"""
-    got = watch.aa80_ram_snapshots(ser, cmd_bank.lcd_window_blocks(tag), tag="lcd_%s" % tag, wait=WAIT)
-    return cmd_bank.lcd_window_obs(got, st, tag)
+    got = watch.aa80_ram_snapshots(ser, application.lcd.lcd_window_blocks(tag), tag="lcd_%s" % tag, wait=WAIT)
+    return application.lcd.lcd_window_obs(got, st, tag)
 
 
 def _stop_unproven(ctx, entries, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(cmd_bank.unproven_records(entries, why, FALSIFY))
+    ctx.J.extend(application.energy.unproven_records(entries, why, FALSIFY))
     ctx.J.note("12-2 拉闸字/拉闸灯段: 半途中止(这一次没做成) —— %s" % why)
     raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
@@ -171,17 +158,17 @@ def part_lcd(ctx):
     nohit = partial(breakpoint.expect_no_hit, g) if g is not None else None
     trig = _trig(ser)                                    # 白盒那两次的触发动作(读 g_RelayCmd[0])
 
-    cmd_bank.lcd_relay_intro(fire is not None, ctx.waived)     # 开场: 本次走哪两种观测
-    cmd_bank.enter_factory(ser)                                # 进厂内(645 0x1C 的密码判定 :3456)
+    application.lcd.lcd_relay_intro(fire is not None, ctx.waived)     # 开场: 本次走哪两种观测
+    ctx.enter_factory()                                # 进厂内(645 0x1C 的密码判定 :3456)
     _disp = _read_byte(ser, "g_DispStatus", "显示状态机前置")   # 前置: 显示状态机在哪个态
-    _disp, gate_ok = cmd_bank.lcd_disp_decode(_disp)           # 在不在运行窗口(1..6)
+    _disp, gate_ok = application.lcd.lcd_disp_decode(_disp)           # 在不在运行窗口(1..6)
     if not gate_ok:
         _stop_unproven(ctx, ENTRIES_ALL,
                        "显示路径整条不跑(或 g_DispStatus 读不到)⇒ 影子缓冲不会更新, 本次没做成")
 
     st0 = _read_byte(ser, "g_RelayCmd", "起点")          # 归一: 起点在 9 时先解除保电, 否则第 1 级走不下去
-    if cmd_bank.lcd_norm_needed(st0):
-        _ladder_step(ser, "归一(解除保电)", cmd_bank.KP_CMD_KEEPOFF, (cmd_bank.KP_ST_RELAYON,))
+    if application.lcd.lcd_norm_needed(st0):
+        _ladder_step(ser, "归一(解除保电)", application.keep.KP_CMD_KEEPOFF, (application.keep.KP_ST_RELAYON,))
 
     landed, missed, obs = [], [], []
     for tag, op, want in LADDER:
@@ -190,23 +177,23 @@ def part_lcd(ctx):
         (landed if ok else missed).append(tag)
         if not ok:
             continue                                             # 这一态没到位 ⇒ 它的判据本次不做
-        ctx.J.extend(cmd_bank.lcd_probe_draw(fire, nohit, trig, BP_DRAW, VARS_DRAW, st,
+        ctx.J.extend(application.lcd.lcd_probe_draw(fire, nohit, trig, ("TaskDisplay.c", 3872), ("Curr_Value",), st,
                                        "②", "③", FALSIFY["②"], FALSIFY["③"], SETTLE))   # 断[A]: 画没画
-        ctx.J.extend(cmd_bank.lcd_probe_blink(fire, trig, BP_BLINK, VARS_BLINK, st,
+        ctx.J.extend(application.lcd.lcd_probe_blink(fire, trig, ("TaskDisplay.c", 1461), ("b_Blink",), st,
                                         "⑥", FALSIFY["⑥"], SETTLE))                     # 断[B]: 灯闪没闪
         obs.append(_read_window(ser, st, tag))                                       # 影子缓冲两块窗口
 
     ctx.J.add("① 五态阶梯逐级到位: 645 0x1C 的 0x1A/0x1B/0x3A/0x1C/0x3B 各发一次, g_RelayCmd[0] "
               "依次落进 非合闸侧→ST_AllowOn(6)→ST_AllowOnKp(7)→ST_RelayOnKp(9)→ST_RelayOn(8)",
-              *cmd_bank.lcd_judge_ladder(landed, missed), crit="①", falsify=FALSIFY["①"])
+              *application.lcd.lcd_judge_ladder(landed, missed), crit="①", falsify=FALSIFY["①"])
     ctx.J.add("④a 影子缓冲拉闸区(两页各前 24B, 共 48B; 页0 只取高 4 位)在**非合闸态**非全 0 且各态逐字节相同",
-              *cmd_bank.lcd_judge_lz_low(obs), crit="④a", falsify=FALSIFY["④a"])
+              *application.lcd.lcd_judge_lz_low(obs), crit="④a", falsify=FALSIFY["④a"])
     ctx.J.add("④b 影子缓冲拉闸区在**合闸态**(8/9)该 48B **全 0**",
-              *cmd_bank.lcd_judge_lz_high(obs), crit="④b", falsify=FALSIFY["④b"])
+              *application.lcd.lcd_judge_lz_high(obs), crit="④b", falsify=FALSIFY["④b"])
     ctx.J.add("⑤ 对照区(两页各后 8B, 共 16B, “阶梯T1”那块 8×12 —— 它无条件画)在每一个观察态都非全 0 "
               "⇒ 显示路径整条在跑, ④ 的『全 0』不是「没画」与「没跑」混在一起",
-              *cmd_bank.lcd_judge_ctrl(obs), crit="⑤", falsify=FALSIFY["⑤"])
-    cmd_bank.lcd_relay_end_notes(fire is not None, ctx.waived)   # 收尾: 本次够不到的那两块
+              *application.lcd.lcd_judge_ctrl(obs), crit="⑤", falsify=FALSIFY["⑤"])
+    application.lcd.lcd_relay_end_notes(fire is not None, ctx.waived)   # 收尾: 本次够不到的那两块
 
 
 def _banner():
@@ -214,13 +201,13 @@ def _banner():
             ".. 触发=645 0x1C 五态阶梯(0x1A/0x1B/0x3A/0x1C/0x3B); "
             "白盒停 %s 读 Curr_Value, %s 读 b_Blink"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
-               breakpoint.text(BP_DRAW), breakpoint.text(BP_BLINK)))
+               breakpoint.text(("TaskDisplay.c", 3872)), breakpoint.text(("TaskDisplay.c", 1461))))
 
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "12-2 液晶是否显示拉闸(五态阶梯 × 影子缓冲窗口 × 断点看 :3872/:1461)",
-        cmd_bank.lcd_relay_criteria,
+        application.lcd.lcd_relay_criteria,
         name="12_2_lcd_relay",
         parts=[("12-2 拉闸字/拉闸灯段", part_lcd)],
         gdb=breakpoint, banner=_banner(),

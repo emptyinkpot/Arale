@@ -1,32 +1,12 @@
-# -*- coding: utf-8 -*-
-from functools import partial
-
-
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木箱(每步自带打印/判 PASS·TBD·FAIL)
-from common import trial           # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读函数内局部量); 没接 J-Link → None
-# 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它(见 swdbg/gdbinit.py 文件头)
-from swdbg import gdbinit
+﻿# -*- coding: utf-8 -*-
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 断点: 模块级**字面量元组** ----
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 这对名字逐条对源码
 # (变量在断点那一行赋过值没有); 写成 `CB.SOMETHING` 那种表达式就抠不出来, 等于没人核过。
-BP_GATE = ("TaskFreeze.c", 875)           # 风格判定: 判定体本身, 本行无调用(同 4-7) @TaskFreeze.c:875
-VARS_GATE = ("TAB_MeterSty.style",)       # 那刻的风格值(判据①的硬证)
-BP_INJ = ("TaskFreeze.c", 887)            # 注入停点 `dateNum = 0;`: 本行无调用(同 4-7) @TaskFreeze.c:887
 # 停点处的**注入前对照量**(证注入确实改了状态)。⚠ **不收 `flag`**: 位置表说它在 `$sp-124` 可读,
 # 但 :887 那一停它还没被赋过 —— 声明 `BOOL flag = OTHER;` 在 :871, 真值要到 :895/:903 才写,
 # 读回来恒是那个占位值 ⇒ 它做对照量**不带任何信息**(断点体检会照实点出来)。
-VARS_INJ = ("g_CurTime", "g_HisTime", "buff")
-BP_OVER = ("TaskFreeze.c", 1008)          # `if (over == TRUE)`: 结转趟与超档趟**两趟都要停** —— 行首在 `cmp over,#170` 之前, 换到附近那条 Sch_FrezObj 调用会只剩 TRUE 那一趟 @TaskFreeze.c:1008
-VARS_OVER = ("frezNum", "buff")
-BP_CLEAR = ("prev", "Check_BillFrezY", "Set_Data", 1)        # 清零句 `Set_Data(&buff[off], 0x00, 4);`, off 是这次调用的实参 @TaskFreeze.c:1012
-VARS_CLEAR = ("frezNum", "buff", "off")   # `off` 在 `$r0`, 位置区间 0x33206-0x33210 ⇒ 这一停可读
-BP_MONTH = ("prev", "Check_BillFrezY", "Write_FrezData", 1)  # 月支写点 @TaskFreeze.c:1041
-VARS_MONTH = ("frezNum", "buff")
-BP_YEAR = ("prev", "Check_BillFrezY", "Write_FrezData", 2)   # 年支写点 @TaskFreeze.c:1075
-VARS_YEAR = ("frezNum", "buff")
 # ⚠ `frezNum`/`buff` 在 `:1008`/`:1012`/`:1041`/`:1075` 四处都落在同一个可读区间
 #   `0x331ec-0x33418` 里(由 `info scope Check_BillFrezY` 的位置表逐区间核过)。
 #   **别把 `flag`/`over`/`flg` 加进来** —— 它们在那些断点处是**空洞区间**, 读回来是"读不到",
@@ -63,42 +43,42 @@ def part_year_step(ctx):
     g = ctx.g
     # 递**断点元组**而不是已挂好的 bpno: 库原语见到元组都会自己挂、**命中与没命中两条路都撤**。
     wb = {"arm": lambda a: ctx.bp(a),
-          "wait": partial(breakpoint.wait_hit, g),
+          "wait": partial(breakpoint.wait_at, g),
           "neq": partial(breakpoint.expect_no_hit, g),
           "inj": partial(breakpoint.inject_hit, g)} if g is not None else None
-    cmd_bank.year_step_intro(wb is not None, ctx.waived)              # 开场: 本段在造什么
-    cmd_bank.enter_factory(ser)                                       # 发送 → 管理芯: 进厂内(记录读回受安全判定管)
-    pre = cmd_bank.year_step_read_row(ser, "基线")                     # 读: 记录最新一条(② 与它比推进)
-    base_raw = cmd_bank.year_step_read_raw(ser, "基线")                # 读: 那一列原始字节(③④ 与它比剂量)
+    application.frez_yearstep.year_step_intro(wb is not None, ctx.waived)              # 开场: 本段在造什么
+    ctx.enter_factory()                                       # 发送 → 管理芯: 进厂内(记录读回受安全判定管)
+    pre = application.frez_yearstep.year_step_read_row(ser, "基线")                     # 读: 记录最新一条(② 与它比推进)
+    base_raw = application.frez_yearstep.year_step_read_raw(ser, "基线")                # 读: 那一列原始字节(③④ 与它比剂量)
     # ② 白盒半边: 普通分钟步进里两个写点都不该命中(窗口 70s, 必然含一个自然分钟步进)
-    ctx.J.extend(cmd_bank.year_step_neg(wb, bp_month=BP_MONTH, bp_year=BP_YEAR, write_vars=VARS_MONTH,
+    ctx.J.extend(application.frez_yearstep.year_step_neg(wb, bp_month=("prev", "Check_BillFrezY", "Write_FrezData", 1), bp_year=("prev", "Check_BillFrezY", "Write_FrezData", 2), write_vars=("frezNum", "buff"),
                                   crit="②", falsify=FALSIFY["②"]))
     # ① 风格判定方向: 等 :875 自然命中, 读那刻的 TAB_MeterSty.style
-    ctx.J.extend(cmd_bank.year_step_gate(wb, bp_gate=BP_GATE, gate_vars=VARS_GATE, crit="①",
+    ctx.J.extend(application.frez_yearstep.year_step_gate(wb, bp_gate=("TaskFreeze.c", 875), gate_vars=("TAB_MeterSty.style",), crit="①",
                                    falsify=FALSIFY["①"], label=LABEL_GATE))
-    mid = cmd_bank.year_step_read_row(ser, "普通分钟步进走完")          # ② 黑盒半边: 没推进才算达成
-    ctx.J.extend(cmd_bank.year_step_advance(pre, mid, crit="②", falsify=FALSIFY["②"], label=LABEL_ADV))
+    mid = application.frez_yearstep.year_step_read_row(ser, "普通分钟步进走完")          # ② 黑盒半边: 没推进才算达成
+    ctx.J.extend(application.frez_yearstep.year_step_advance(pre, mid, crit="②", falsify=FALSIFY["②"], label=LABEL_ADV))
     # ③ 结转那趟: 停 :887 注入年份 −1 ⇒ 等 :1008 那一停写非零剂量
     # ⚠ 为什么非注入不可: 跨年边界帧通道造不出(没有口能写 `g_HisTime`, 也没有口写记录正文那一列);
     #   本台那一列当前值是 0, 源为 0 时「结转」与「清零」写出来一模一样 ⇒ 光读记录分不开。
     # ⚠ 剂量只能写在 :1008 那一停 —— :1004 `Prep_ObjData` 会把记录正文重新填一遍, 写在 :887 会被它覆盖。
-    recs, r3 = cmd_bank.year_step_carry(wb, bp_inj=BP_INJ, bp_over=BP_OVER, at_vars=VARS_INJ,
-                                  write_vars=VARS_MONTH, assigns=cmd_bank.BFY_INJ_ASSIGN,
-                                  dose=cmd_bank.YST_DOSE_ASSIGN, crit="③", falsify=FALSIFY["③"],
+    recs, r3 = application.frez_yearstep.year_step_carry(wb, bp_inj=("TaskFreeze.c", 887), bp_over=("TaskFreeze.c", 1008), at_vars=("g_CurTime", "g_HisTime", "buff"),
+                                  write_vars=("frezNum", "buff"), assigns=application.frez_year.BFY_INJ_ASSIGN,
+                                  dose=application.frez_yearstep.YST_DOSE_ASSIGN, crit="③", falsify=FALSIFY["③"],
                                   label=LABEL_CARRY)
     ctx.J.extend(recs)
-    ctx.J.extend(cmd_bank.year_step_judge_carry(ser, r3, base_raw, crit="③", falsify=FALSIFY["③"],
+    ctx.J.extend(application.frez_yearstep.year_step_judge_carry(ser, r3, base_raw, crit="③", falsify=FALSIFY["③"],
                                           label=LABEL_CARRY))
     # ④ 超档那趟: 停 :887 注入年份 −5 ⇒ 等清零句 :1012 命中
     # ⚠ 不另开一个「清零点未命中」的否定期望: `inject_hit` 在 :1008 写完剂量就放行了, 那时 :1012 的
     #   断点还没挂上 ⇒ 那种窗口必然「超时达成」, 是静默无效的。改用等价的黑盒读数 —— 唯一能抹掉那
     #   4 个字节的地方就是 :1012(:1075 只读不写) ⇒ 「记录尾部还找得到剂量」与「:1012 没被执行」同一件事。
-    recs4, r4 = cmd_bank.year_step_over(wb, bp_inj=BP_INJ, bp_clear=BP_CLEAR, at_vars=VARS_INJ,
-                                  clear_vars=VARS_CLEAR, assigns=cmd_bank.BFY_INJ_ASSIGN,
-                                  dose=cmd_bank.YST_DOSE_ASSIGN, crit="④", falsify=FALSIFY["④"],
+    recs4, r4 = application.frez_yearstep.year_step_over(wb, bp_inj=("TaskFreeze.c", 887), bp_clear=("prev", "Check_BillFrezY", "Set_Data", 1), at_vars=("g_CurTime", "g_HisTime", "buff"),
+                                  clear_vars=("frezNum", "buff", "off"), assigns=application.frez_year.BFY_INJ_ASSIGN,
+                                  dose=application.frez_yearstep.YST_DOSE_ASSIGN, crit="④", falsify=FALSIFY["④"],
                                   label=LABEL_OVER)
     ctx.J.extend(recs4)
-    ctx.J.extend(cmd_bank.year_step_judge_over(ser, r4, crit="④", falsify=FALSIFY["④"], label=LABEL_OVER))
+    ctx.J.extend(application.frez_yearstep.year_step_judge_over(ser, r4, crit="④", falsify=FALSIFY["④"], label=LABEL_OVER))
 
 
 def _banner():
@@ -107,19 +87,19 @@ def _banner():
             "白盒停 %s(风格判定)/%s(月支写点否定期望)/%s(年支写点否定期望); "
             "两趟靠停 %s 注入造(年字节回退 + 12B 日期表写在栈上 `buff`, 参数区一个字节都不动), "
             "剂量写在 %s 那一停(等 %s 命中)"
-            % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(), cmd_bank.BFY_FREZ_ADD, cmd_bank.BFY_FREZ_ADD + 1,
-               breakpoint.text(BP_GATE), breakpoint.text(BP_MONTH), breakpoint.text(BP_YEAR),
-               breakpoint.text(BP_INJ), breakpoint.text(BP_OVER),
-               breakpoint.text(BP_CLEAR)))
+            % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(), application.frez_year.BFY_FREZ_ADD, application.frez_year.BFY_FREZ_ADD + 1,
+               breakpoint.text(("TaskFreeze.c", 875)), breakpoint.text(("prev", "Check_BillFrezY", "Write_FrezData", 1)), breakpoint.text(("prev", "Check_BillFrezY", "Write_FrezData", 2)),
+               breakpoint.text(("TaskFreeze.c", 887)), breakpoint.text(("TaskFreeze.c", 1008)),
+               breakpoint.text(("prev", "Check_BillFrezY", "Set_Data", 1))))
 
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "11-1 年阶梯(未超档结转/超档清零/698 读回那一列)",
-        cmd_bank.year_step_criteria,
+        application.frez_yearstep.year_step_criteria,
         name="11_1_year_step",
         parts=[("11-1 年阶梯段", part_year_step)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=cmd_bank.year_step_inject_allow())))
+                        inject_allow=application.frez_yearstep.year_step_inject_allow())))

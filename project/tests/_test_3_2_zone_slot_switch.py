@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """在证什么: 两套时区表/时段表的切换 —— 到点自动切套(②a) / 切后当前套内容 == 原备用套(②b) /
   时区、时段各出一帧对应的切换冻结(③) / 切后费率归属按新套(④) / 设定被清故不重复切(⑤a) /
   未到点不误切(⑤b)。每一条 zone、slot 两支各判一次, 所以同一段跑两遍。
@@ -9,16 +9,7 @@
 跑法: `python project/tests/_test_3_2_zone_slot_switch.py`(真串口 + 真探针; 没接探针只做黑盒)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=6; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-import datetime
-import time
-
-from common import judge            # 观测种类常量(断点那几条证据标 DEBUG)
-from common import trial            # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木箱(每步自带打印)
-from meterlib import watch           # AA80 读内存(读 g_ZoneSwNo/g_SlotSwNo 就用它)
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读函数内局部量); 没接 J-Link → None
-from swdbg import gdbinit            # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
 KINDS = ("zone", "slot")        # 时区表切换 → 时段表切换(判据③要求"各出一帧", 故两支都要跑)
@@ -28,8 +19,6 @@ NEG_WIN = WAIT * 4 + 10         # 写未来那一次等"断[B] 不该命中"的�
 WAIT_MINSTEP = 70               # 断[A] 等一个分钟步进汇合点的最长秒数(Run_TaskRate 约 1 次/分进一次)
 
 # 断点。**行号都核过断点**(gdb info line/scope):
-BP_A = ("prev", "Run_TaskRate", "Check_Switch", 1)   # Run_TaskRate 出口 g_ZoneSwNo = Check_Switch(0) @TaskRate.c:82
-BP_B = ("prev", "Check_Switch", "Save_FrezData", 1)   # Check_Switch 切换体 Save_FrezData(TAB_Switch[id].idFrez, &swTime[0]) @TaskRate.c:323
 # ⚠ 规格 F 列原写 TaskFreeze.c:1244 读 idFrez —— 那一断点**没用**在这里: 它是 Save_FrezData 体内,
 #   而 :323 的实参表达式 `TAB_Switch[id].idFrez` 就是同一个值的来源, 在同一栈帧里现读现取即可
 #   ⇒ 少占一个 Cortex-M0 硬件断点槽(共 4 个), 也避开"断[C] 命中时无人等在等、被 ensure_running
@@ -40,12 +29,9 @@ BP_B = ("prev", "Check_Switch", "Save_FrezData", 1)   # Check_Switch 切换体 S
 # **逐元素读 swTime, 不整条读** —— 它是 INT8U[5](实为 char), gdb 对 char 数组按字符串打印
 # (`"0\016\n\t\032"`), 又难解又不稳; 逐元素读的是标量, 打印必为整数。这一条 + 下一条口径
 # 的完整依据见 CB 里 `_ID_SW_FREZ` 上方那段注释(gdb 打印三坑的亲历记录)。
-VARS_A = ("backup",)
 # 断[A] 只判"命中"、值为辅(证 ID_TaskRate 汇合点真被消息调到, 与 4-6 断[A] 同义)。挑 `backup`
 # 是因为它在 :82 的活跃区间内(0x21e68-0x21f24); ⚠ **`msg` 不能读** —— 核对断点实测它在 :82(0x21ea0)
 # 已出活跃区间(只在 0x21e6e-0x21e72), 读回来是栈垃圾, 与 4-6 断[A] 的 `normal` 同类的"假通过"。
-VARS_B = ("id", "swTime[0]", "swTime[1]", "swTime[2]", "swTime[3]", "swTime[4]",
-          "TAB_Switch[id].idFrez")
 # ⚠ **对拍用二进制, 不用线上 BCD**: 固件内部 swTime 是二进制(写路 DLT645App.c:1664 `Is_nBCD`+
 #   `nBCD_nHEX` 转过, 读路 :5365/:5382 `nHEX_nBCD` 转回), 所以期望值是 `CB.swset_tuple(时刻)`
 #   (分,时,日,月,年) 的**二进制**形态 —— 拿线上 BCD 字节去比会恒 FAIL。
@@ -108,7 +94,7 @@ def _one_kind(ctx, kind, bp_b):
     if not clock:
         # 记 `ok=None`(没做成)而不是 False: **没跑成不是"固件不对"**, 于是它只让这一项变未定论。
         why = "%s段 表钟读不出, 无法定位过去/未来时刻 —— 中止(黑盒观测未跑完, 白盒观测未开始)" % name
-        J.extend(cmd_bank.unproven_records(ENTRIES_ALL, why, FALSIFY_ALL))
+        J.extend(application.energy.unproven_records(ENTRIES_ALL, why, FALSIFY_ALL))
         raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
     now = datetime.datetime.strptime(clock[:19], "%Y-%m-%d %H:%M:%S")
     t_future, t_past = now + datetime.timedelta(minutes=LEAD_MIN), now - datetime.timedelta(minutes=2)
@@ -149,7 +135,7 @@ def _one_kind(ctx, kind, bp_b):
         r_f = breakpoint.expect_no_hit(ctx.g, bp_b, NEG_WIN,
                                label="写未来: 断[B] 未命中 ⇒ 切换体那条语句没被执行到",
                                trigger=cmd_bank.set_zone_slot_switch,
-                               trigger_args=(ser, kind, t_future, WAIT), vars=VARS_B, join=WAIT,
+                               trigger_args=(ser, kind, t_future, WAIT), vars=("id", "swTime[0]", "swTime[1]", "swTime[2]", "swTime[3]", "swTime[4]",           "TAB_Switch[id].idFrez"), join=WAIT,
                                crit="⑤b", falsify="固件在未到点时也执行切换体 ⇒ 会停在 %s" % AT_B)
     else:
         # 没会话: `expect_no_hit` 照样把触发帧发出去(降级只降白盒, 不降黑盒), 只是不产出记录。
@@ -181,7 +167,7 @@ def _one_kind(ctx, kind, bp_b):
     snap_bak_before = cmd_bank.read_tab_whole(ser, kind, "bak", wait=WAIT) if plant_ok else b""
     r_p = breakpoint.fire_hit(ctx.g, bp_b, cmd_bank.set_zone_slot_switch, ser, kind, t_past,
                       label="断[B] 命中 ⇒ 到点判定成立 + 切换体真被执行",
-                      timeout=40.0, vars=VARS_B, wait=WAIT, crit="③",
+                      timeout=40.0, vars=("id", "swTime[0]", "swTime[1]", "swTime[2]", "swTime[3]", "swTime[4]",           "TAB_Switch[id].idFrez"), wait=WAIT, crit="③",
                       falsify="到点判定不成立 / 切换体那条语句没被执行 ⇒ 不会停在 %s" % AT_B)
     time.sleep(WAIT)                     # 等分节拍消息被任务循环消费(Post_Message 是异步的)
     p_set = cmd_bank.read_zone_slot_switch(ser, kind, wait=WAIT)
@@ -294,7 +280,7 @@ def _one_kind(ctx, kind, bp_b):
                 # (表象: "写无 0x94 应答" + 表钟读不出)。走 trigger 就把停点接住。
                 # 不用 `_drop` —— 断[B] 后一个 kind 的 ③ 还要用。
                 _rc = breakpoint.trigger(ctx.g, bp_b, cmd_bank.set_zone_slot_switch, ser, kind, t_past,
-                                 wait=4.0, timeout=40.0, _vars=VARS_B)
+                                 wait=4.0, timeout=40.0, _vars=("id", "swTime[0]", "swTime[1]", "swTime[2]", "swTime[3]", "swTime[4]",           "TAB_Switch[id].idFrez"))
                 sw_msg = ("触发动作报错: %s" % _rc["error"] if _rc.get("error") is not None
                           else ("断[B] 命中(第2次切也真走了切换体)" if _rc.get("hit") is not None
                                 else "断[B] 未命中"))
@@ -326,8 +312,8 @@ def part_switch(ctx):
         gdbinit.build(ctx.g)
     # `ctx.bp()`: 没会话 → None。⚠ **原先这里还有一句"调试会话在、但断点没下上 → 断点观测同样不做"
     # 的打印 —— 它是死码**: `Session.break_at` 下不上就**抛 `GdbError`**, 从不返回 None。
-    bp_a = ctx.bp(BP_A)        # 断点 → TaskRate.c:82
-    bp_b = ctx.bp(BP_B)        # 断点 → TaskRate.c:323
+    bp_a = ctx.bp(("prev", "Run_TaskRate", "Check_Switch", 1))        # 断点 → TaskRate.c:82
+    bp_b = ctx.bp(("prev", "Check_Switch", "Save_FrezData", 1))        # 断点 → TaskRate.c:323
     if bp_a is not None or bp_b is not None:
         # ⚠ 两个都挂好才放行 —— 挂第二个断点那一步会把核停住; 不放行的话后面每一帧 645 都没有应答,
         #   现象与"串口坏了"一模一样(见 4-4 的同名一行)。
@@ -339,9 +325,7 @@ def part_switch(ctx):
     # `crit=None`: 它是**旁证**(路径通不通), 不认领任何预设条目 —— 所以它红也不会把某条判据记成失败,
     # 但会进记录、进日志, 人要能看见。
     if bp_a is not None:
-        ctx.take([breakpoint.wait_hit(ctx.g, bp_a, WAIT_MINSTEP, VARS_A,
-                              "断[A] 汇合点 Run_TaskRate:82",
-                              falsify="分钟步进消息没投到该任务 ⇒ 不会停在 :82")])
+        ctx.take([breakpoint.wait_at(ctx.g, bp_a, WAIT_MINSTEP, fields={"backup": ("backup", "int")}, label="断[A] 汇合点 Run_TaskRate:82", falsify="分钟步进消息没投到该任务 ⇒ 不会停在 :82")])
 
     # ---- 串口观测 + 断点观测 ②③④⑤: 写未来(应不命中) / 写过去(应当场切并命中断[B]) ----
     for kind in KINDS:
@@ -361,7 +345,7 @@ def _banner():
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
-        "3-2 两套费率时段切换(zone/slot)", cmd_bank.zone_slot_switch_criteria,
+        "3-2 两套费率时段切换(zone/slot)", application.rate.zone_slot_switch_criteria,
         name="3_2_zone_slot_switch", parts=[("3-2 切换段", part_switch)],
         gdb=breakpoint, banner=_banner(),
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV)))

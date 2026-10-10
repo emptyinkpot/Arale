@@ -592,7 +592,7 @@ SETTLE_AFTER_RUN = 0.4    # 收到 `^running` 之后还要静默几秒才算"表
 __all__ = ["Session", "Hit", "GdbError", "session", "trigger", "open_or_none", "report",
            "parse_mi", "mi_fields", "mi_unescape", "GDB_SERVER", "GDB", "SN", "DEVICE",
            "IFACE", "SPEED", "PORT", "DAP_TARGET", "MAX_HW_BREAK", "addr_tok",
-           "to_bpno", "break_at_or_none", "fire_hit", "wait_hit", "expect_no_hit",
+           "to_bpno", "break_at_or_none", "fire_hit", "wait_hit", "wait_at", "expect_no_hit",
            "ANCHOR_KINDS", "anchor_spec_txt",
            # 写法与源码侧事实(一二两段) —— 不连探针, 静态核对器共用这一份
            "KINDS", "normalize", "text", "facts", "render", "checks"]
@@ -830,7 +830,7 @@ class Session(object):
     上下文管理器; 出 with 保证放行核心。
 
         with Session(out=P.OUT_PATH, watchdog=P.IWDT_SERV, inject_allow=()) as g:
-            g.break_at("TaskFreeze.c", 625)
+            g.set_break(("line", "TaskFreeze.c", 625))
             g.go()                      # 非阻塞: 核心跑起来, 串口这才能通
             CB.write_billday(ser, alt)  # ← 串口触发(同进程!)
             hit = g.wait_hit(10)        # 命中即停; 停那刻 gdb 侧已喂过狗
@@ -1675,78 +1675,62 @@ class Session(object):
         return True
 
     # ---------------------------- 断点 ----------------------------
-    def break_at(self, srcfile, line):
-        """按**源码行**下断点 → bp 号。**断言 gdb 真的落在了地址上**(不是 pending 悬空)。
-
-        行 → 地址**由地图的行表算**(`gdbinit.line_addr`), 拿到地址后再 `-break-insert "*0x…"`,
-        不走 gdb 的 `file:line` 那条路 —— 那条路碰到没编译出指令的行会**顺手滑到下一行**,
-        断点就落在一条没打算测的语句上, 而日志里只有文件名与行号, 看不出来。所以本方法
-        **要求会话上已建地图**(脚本开头 `gdbinit.build(ctx.g)`); 没建就抛, 不前退到 gdb 行表。
-
-        ⚠ Cortex-M0 只有 4 个硬件槽, 第 5 个会报错 —— 本模块**把错误抛出来, 不静默降级成
-        软件断点**(软件断点要写 Flash, 那是另一回事)。"""
+    def set_break(self, spec):
+        # 四种模式共用设置、地址核验和登记流程；函数模式可用于建图前自检。
         if not self.watchdog:
-            raise GdbError("没配 watchdog 就不许下断点 —— 停住超过约 8s 表会被 IWDT 复位。\n"
-                           "  Session(out=..., watchdog=(IWDT_SERV地址, 0x12345A5A))")
+            raise GdbError("没配 watchdog 就不许下断点")
         if len(self._bps) >= MAX_HW_BREAK:
-            raise GdbError("已有 %d 个硬件断点, Cortex-M0 只有 %d 个槽。先 clear_breaks()。"
-                           % (len(self._bps), MAX_HW_BREAK))
-        self.ensure_stopped()          # ⚠ 下断点只能趁停住 —— 上一次的收尾可能是 resume(见 ensure_stopped)
-        base, ln = os.path.basename(str(srcfile)), int(line)
-        spec = "%s:%d" % (base, ln)
-        want = gdbinit.line_addr(self, base, ln)
-        r = self._cmd('-break-insert "*0x%X"' % want)
+            raise GdbError("已有 %d 个硬件断点，最多 %d 个" % (len(self._bps), MAX_HW_BREAK))
+        self.ensure_stopped()
+        if isinstance(spec, dict) and "loc" in spec and "addr" in spec:
+            anchor = spec
+            mode = None
+        else:
+            if isinstance(spec, dict):
+                spec = ("line", spec.get("srcfile") or spec.get("file"), spec.get("line"))
+            try:
+                spec = normalize(spec)
+            except (ValueError, TypeError) as exc:
+                raise GdbError(str(exc)) from exc
+            mode = spec[0]
+            anchor = None if mode == "func" and getattr(self, "_elfmap", None) is None else gdbinit.map_of(self, spec)
+        if anchor is None:
+            loc, want = spec[1], None
+            command = '-break-insert "%s"' % loc
+            row = (loc, 0)
+        else:
+            loc, want = anchor["loc"], int(anchor["addr"])
+            command = '-break-insert "*0x%X"' % want
+            row = (os.path.basename(str(spec[1])), int(spec[2])) if mode == "line" else (loc, 0)
+        r = self._cmd(command)
         if not r or r.get("_class") != "^done":
-            raise GdbError("下断点失败 %s: %s" % (spec, (r or {}).get("msg", "无应答")))
+            raise GdbError("下断点失败 %s: %s" % (loc, (r or {}).get("msg", "无应答")))
         bk = r.get("bkpt") or {}
-        addr = bk.get("addr")
-        if not addr or int(str(addr), 16) == 0:
-            raise GdbError("断点 %s 没落到地址上(pending?) —— 文件名/行号对不上 DWARF?" % spec)
-        if int(str(addr), 16) != want:
-            raise GdbError("断点 %s 要下在 0x%X(行表给的), gdb 却落在 0x%s —— 行表与 gdb 对不上了, "
-                           "别照它跑" % (spec, want, str(addr).replace("0x", "")))
-        no = str(bk.get("number"))
-        self._bps[no] = (base, ln, "0x%X" % want)
-        # ★ 事件流: "某个断点落到了哪个地址"。放在 `quiet` 判据**之外** —— `quiet` 是"少打点给人看"
-        #   的取舍(见模块头), 与"这件事有没有发生"无关; 事件流少了它, "断点到底下没下上"又回到
-        #   只能靠人读日志猜。**`spec` 是 `basename:line`**, 落盘前再核一次地址。
-        events.emit("bp.set", no=no, spec=spec, addr="%X" % want)
+        no = bk.get("number")
+        try:
+            actual = int(str(bk.get("addr")), 16)
+            valid = no is not None and actual != 0 and (want is None or actual == want)
+        except (TypeError, ValueError):
+            actual, valid = 0, False
+        if not valid:
+            if no is not None:
+                self._cmd('-break-delete %s' % no)
+            raise GdbError("断点 %s 地址核验失败: 期望 %r，返回 %r" % (loc, want, bk.get("addr")))
+        no = str(no)
+        self._bps[no] = (*row, "0x%X" % actual)
+        if anchor is not None:
+            events.emit("bp.anchor", spec=anchor_spec_txt(spec) if mode else loc,
+                        loc=loc, addr="%08X" % actual, insn=anchor.get("insn", ""))
+        events.emit("bp.set", no=no, spec=loc, addr="%X" % actual)
         if not self.quiet:
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "断点 %s → %s @0x%X" % (no, spec, want)))
+            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "断点 %s → %s @0x%X" % (no, loc, actual)))
         return no
+
+    def break_at(self, srcfile, line):
+        return self.set_break(("line", srcfile, line))  # 兼容旧调用
 
     def break_at_func(self, name):
-        """按**函数入口**下断点 → bp 号。判"断点单元还能不能比中"用这个, 不用源码行。
-
-        ⚠ 为什么不能拿源码行当判据: **行号跑不跑得到, 看的是表此刻跑到哪**。
-        2026-09-20 实测(同一颗表、同一版 .out、一次会话内): `TaskRate.c:85`(在 Run_TaskRate 体内)
-        3.42s 一分不中, 而同一函数的**入口**每次都中。拿行号验 FPB ⇒ 表一换状态就假报"断点单元不通"。
-        函数入口没有这个问题: 调用关系在, 入口就在。
-
-        `name` 是**符号名**(如 `Run_TaskRate`), 不是文件名, 也不是地址 —— 别在这里手抄地址,
-        地址要由 gdb 从 .out 推出来并写进事件流。
-        """
-        if not self.watchdog:
-            raise GdbError("没配 watchdog 就不许下断点 —— 停住超过约 8s 表会被 IWDT 复位。\n"
-                           "  Session(out=..., watchdog=(IWDT_SERV地址, 0x12345A5A))")
-        if len(self._bps) >= MAX_HW_BREAK:
-            raise GdbError("已有 %d 个硬件断点, Cortex-M0 只有 %d 个槽。先 clear_breaks()。"
-                           % (len(self._bps), MAX_HW_BREAK))
-        self.ensure_stopped()          # ⚠ 下断点只能趁停住(见 ensure_stopped)
-        spec = str(name).strip()
-        r = self._cmd('-break-insert "%s"' % spec)
-        if not r or r.get("_class") != "^done":
-            raise GdbError("下断点失败 %s: %s" % (spec, (r or {}).get("msg", "无应答")))
-        bk = r.get("bkpt") or {}
-        addr = bk.get("addr")
-        if not addr or int(str(addr), 16) == 0:
-            raise GdbError("断点 %s 没落到地址上(pending?) —— .out 里没有这个符号?" % spec)
-        no = str(bk.get("number"))
-        self._bps[no] = (spec, 0, str(addr))
-        events.emit("bp.set", no=no, spec=spec, addr=str(addr).replace("0x", ""))
-        if not self.quiet:
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "断点 %s → %s @0x%s" % (no, spec, str(addr).replace("0x", ""))))
-        return no
+        return self.set_break(("func", name))  # 兼容旧调用
 
     def clear_breaks(self, timeout=5.0):
         """删掉所有断点。**⚠ 只在核心停住时能删。**
@@ -1774,6 +1758,10 @@ class Session(object):
         if not r or r.get("_class") != "^done":
             raise GdbError("撤断点 %s 失败: %s" % (no, (r or {}).get("msg", "无应答")))
         self._bps.pop(no, None)
+
+    def disarm(self, bpno):
+        """撤除一个临时断点并放行核心；返回是否撤除。"""
+        return self._disarm(bpno)
 
     def _disarm(self, bpno):
         """撤掉**这一次临时挂上**的断点(核未必停着 ⇒ 先叫停再撤, 撤完放行)。
@@ -2230,6 +2218,61 @@ class Session(object):
             self.resume()
         return {"hit": hit, "vars": vals, "result": None, "error": None, "trigger_alive": False}
 
+    def wait_at(self, at, timeout=10.0, vars=(), label="断点", crit=None,
+                falsify=None, drop=True, fields=None, trigger=None,
+                trigger_args=(), trigger_kwargs=None, join=5.0):
+        from common.gdbvalue import gdb_bytes, gdb_ints
+        fields = fields or {}
+        expressions = list(vars)
+        requested = {}
+        for alias, (expression, kind) in fields.items():
+            if alias in ('vars', 'result', 'matched', 'timed_out', 'hit', 'error', 'trigger_alive', 'verdict', 'reason', 'ok', 'detail', 'field_errors', 'fields_ok', 'name', 'crit', 'obs', 'falsify', 'trig'):
+                raise ValueError('现场字段名与状态字段冲突: %s' % alias)
+            if kind not in ('int', 'ints', 'bytes', 'text'):
+                raise ValueError('未知现场类型: %s' % kind)
+            requested[alias] = '(long long)(%s)' % expression if kind == 'int' else expression
+            if requested[alias] not in expressions:
+                expressions.append(requested[alias])
+        if trigger is None:
+            rec = wait_hit(self, at, timeout, vars=tuple(expressions), label=label,
+                           crit=crit, falsify=falsify, drop=drop)
+        else:
+            if not callable(trigger):
+                raise TypeError('trigger 必须可调用')
+            bpno, own = to_bpno(self, at)
+            try:
+                result = self.with_trigger(bpno, trigger, *trigger_args,
+                                           timeout=timeout, _vars=tuple(expressions),
+                                           _drop=(drop or own), _join=join,
+                                           _pair_name=label, **(trigger_kwargs or {}))
+            finally:
+                if (drop or own) and str(bpno) in self._bps:
+                    self._disarm(bpno)
+            rec = _hit_rec(label, result, crit, falsify)
+        rec = rec or {}
+        raw = rec.get('vars') or {}
+        rec.setdefault('matched', False)
+        rec.setdefault('timed_out', False)
+        rec['field_errors'] = {}
+        for alias, (expression, kind) in fields.items():
+            value = raw.get(requested[alias])
+            raw.setdefault(expression, value)  # 共用旧判据仍可按表达式读取原始现场
+            if value is not None and any(token in str(value) for token in ('optimized out', 'No symbol', '<unavailable>', 'Cannot access memory')):
+                value = None
+            if kind == 'int':
+                match = re.match(r'^\s*(-?0x[0-9a-fA-F]+|-?\d+)\b', str(value or ''))
+                value = int(match.group(1), 16 if '0x' in match.group(1).lower() else 10) if match else None
+            elif kind == 'bytes':
+                value = bytes(gdb_bytes(value)) if value is not None and ('{' in value or value.strip().startswith('"')) else None
+            elif kind == 'ints':
+                value = gdb_ints(value) if value is not None else None
+            rec[alias] = value
+            if value is None:
+                rec['field_errors'][alias] = '未命中断点' if not rec['matched'] else '表达式读取或类型转换失败: %s (%s)' % (expression, raw.get(requested[alias]))
+        rec['vars'] = raw
+        rec['fields_ok'] = rec['matched'] and not rec['field_errors']
+        return rec
+
     def with_trigger(self, bpno, fn, *args, **kw):
         """**串口触发 + 断点取证的标准交错** —— 支路B 脚本的基本盘。
 
@@ -2470,45 +2513,7 @@ class Session(object):
         return gdbinit.func_entry(self, func)
 
     def break_at_anchor(self, anchor):
-        """按**锚点**下断点 —— 收 `inject_anchor()` 的产物(dict), 或**字面量**
-        (`("call"|"prev", 函数, 被调, n)` / `("func", 函数名)` / `("文件", 行号)`,
-        一律由 `gdbinit.map_of` 从地图上解出); 不收手抄的地址。"""
-        if isinstance(anchor, (tuple, list)):
-            try:
-                spec = normalize(anchor)          # 认不出当场 ValueError(写法只由那一处定义)
-            except ValueError as exc:
-                raise GdbError("%s" % exc)
-            anchor = gdbinit.map_of(self, spec)
-            if not self.quiet:
-                print("   %s" % loglabel.debug_line(
-                    loglabel.DEBUG_GDB, "锚点 %s @0x%08X  %s   (%s)"
-                    % (anchor["loc"], anchor["addr"], anchor["insn"], anchor["why"])))
-            events.emit("bp.anchor", spec=anchor_spec_txt(spec), loc=anchor["loc"],
-                        addr="%08X" % anchor["addr"], insn=anchor["insn"])
-        if not isinstance(anchor, dict) or "loc" not in anchor or "addr" not in anchor:
-            raise GdbError(
-                "break_at_anchor 只收 inject_anchor() 的产物(带 loc/addr 的 dict), 收到 %r\n"
-                "  别在这里手抄地址/行号: 地址要由 .out 推出来、并打印进证据(见 inject_anchor 的 docstring)"
-                % (anchor,))
-        if not self.watchdog:
-            raise GdbError("没配 watchdog 就不许下断点 —— 停住超过约 8s 表会被 IWDT 复位。\n"
-                           "  Session(out=..., watchdog=(IWDT_SERV地址, 0x12345A5A))")
-        if len(self._bps) >= MAX_HW_BREAK:
-            raise GdbError("已有 %d 个硬件断点, Cortex-M0 只有 %d 个槽。先 clear_breaks()。"
-                           % (len(self._bps), MAX_HW_BREAK))
-        self.ensure_stopped()              # 下断点只能趁停住(见 ensure_stopped 的 ⚠)
-        r = self._cmd('-break-insert "*0x%X"' % anchor["addr"])
-        if not r or r.get("_class") != "^done":
-            raise GdbError("下断点失败 *0x%X(%s): %s"
-                           % (anchor["addr"], anchor["loc"], (r or {}).get("msg", "无应答")))
-        bk = r.get("bkpt") or {}
-        if not bk.get("addr") or int(str(bk.get("addr")), 16) == 0:
-            raise GdbError("断点 %s 没落到地址上(pending?)" % anchor["loc"])
-        no = str(bk.get("number"))
-        self._bps[no] = (anchor["loc"], 0, "0x%08X" % anchor["addr"])
-        if not self.quiet:
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "断点 %s → %s @0x%08X" % (no, anchor["loc"], anchor["addr"])))
-        return no
+        return self.set_break(anchor)  # 兼容旧调用
 
     # 配对窗口的名字 = 注入点(三个注入原语的断点都在第 2 个位置参数上, 见 `_pair_window`)。
     # 断点在名字里是**承重的**: 同一个脚本会把同一段跑好几遍, "这次注的是哪个断点"只有它答得了。
@@ -2902,6 +2907,20 @@ class Session(object):
             else:
                 out[name] = None
         return out
+
+    def read_symbol(self, name, size=None):
+        from swdbg import elf
+        addr, length = elf.object_location(name, self.out, size)
+        was_running = not self.stopped()
+        try:
+            self.ensure_stopped()
+            data = self._read_mem(addr, length)
+            if data is None or len(data) != length:
+                raise GdbError('符号 %s 内存读取失败: 0x%X [%dB]' % (name, addr, length))
+            return data
+        finally:
+            if was_running and self.stopped():
+                self.resume()
 
     def read_regs(self, names):
         """读一组**CPU 寄存器** → {名: int|None}。仅停住态可用; 取不到给 None(不抛)。
@@ -3358,6 +3377,11 @@ def _hit_rec(label, res, crit, falsify):
     r = record(label, res, crit=crit, falsify=falsify)
     r["vars"] = dict((res or {}).get("vars") or {})
     r["result"] = (res or {}).get("result")
+    r['matched'] = (res or {}).get('hit') is not None
+    r['timed_out'] = not r['matched'] and (res or {}).get('error') is None
+    r['hit'] = (res or {}).get('hit')
+    r['error'] = (res or {}).get('error')
+    r['trigger_alive'] = (res or {}).get('trigger_alive', False)
     return r
 
 def break_at_or_none(sess, srcfile, line):
@@ -3369,7 +3393,7 @@ def break_at_or_none(sess, srcfile, line):
     于是脚本里不必再写 `g.break_at(...) if g is not None else None` 那句守卫
     (那守卫散在 3-2/4-6/5-4 里共四处, 且**判空逻辑本来就该跟 break_at 住一起**)。
     """
-    return None if sess is None else sess.break_at(srcfile, line)
+    return None if sess is None else sess.set_break(("line", srcfile, line))
 
 def to_bpno(sess, at):
     """把脚本里给的**断点写法**统一解成一个 bp 号 → `(bpno, own)`。
@@ -3390,25 +3414,18 @@ def to_bpno(sess, at):
         {"srcfile":…, "line":…}        行锚点的另一种写法
         "<bpno>"                       已挂好的断点号(`break_at_or_none` 给的) —— `own=False`
 
-    ⚠ **三种字面量写法都归 `break_at_anchor`**(它 `normalize` 之后一律查地图), 不走 gdb 自己解 ——
-      所以哪一个都要求会话上已建地图。
+    ⚠ **字面量写法都归 `set_break`**(它 `normalize` 之后一律查地图), 不走 gdb 自己解 ——
+      行和调用锚点要求已建地图；函数模式允许建图前自检。
 
     为什么收敛到这一个口: 这件事原先在 `fire_hit` / `wait_hit` / `expect_no_hit` / `with_trigger` /
     `inject_hold` 里**各写了一遍**, 而其中 `wait_hit` 那一份一直是死的(见它 docstring 的 ⚠) ——
     同族五兄弟里漏一个, 漏掉的那条路不报错, 只静默地什么都不做。再加一种锚点写法就要再改五处,
     必然再漏一次; 所以只留这一处, 别处调它。
     """
-    if isinstance(at, dict):
-        if "loc" in at and "addr" in at:
-            return sess.break_at_anchor(at), True
-        f = at.get("srcfile") or at.get("file")
-        if f is None:
-            raise GdbError("认不出的断点写法: %r\n"
-                           "  锚点要带 loc/addr, 行锚点要带 srcfile+line" % (at,))
-        return sess.break_at(f, at.get("line")), True
-    if isinstance(at, (tuple, list)):
-        return sess.break_at_anchor(tuple(at)), True      # 归一 + 查地图, 四种写法同一处
+    if isinstance(at, (dict, tuple, list)):
+        return sess.set_break(at), True
     return at, False
+
 
 def fire_hit(sess, bp, fn, *args, label="断点", timeout=30.0, vars=(), drop=False,
              crit=None, falsify=None, join=5.0, **kw):
@@ -3473,6 +3490,10 @@ def fire_hit(sess, bp, fn, *args, label="断点", timeout=30.0, vars=(), drop=Fa
         sess._disarm(bpno)               # 没命中 ⇒ 还在槽里, 补撤(命中那支已由 _drop=True 撤掉)
     return _hit_rec(label, res, crit, falsify)
 
+def wait_at(sess, *args, **kwargs):
+    return None if sess is None else sess.wait_at(*args, **kwargs)  # 可选调试会话的适配入口
+
+
 def wait_hit(sess, bpno, timeout, vars=(), label="断点", crit=None, falsify=None, drop=True):
     """等一个**自然到达**的断点(没有可发的触发帧)并包成证据记录 —— `trigger` 的对偶。
 
@@ -3517,7 +3538,7 @@ def wait_hit(sess, bpno, timeout, vars=(), label="断点", crit=None, falsify=No
     res = sess.wait_only(bpno, timeout, vars=vars, drop=(drop or own_bp is not None))
     # ⚠ 本次自己挂的、**又没命中** ⇒ 超时那一路不会撤(`wait_break` 的 `drop` 只在命中支用),
     #   它留在槽里、核跑着, 自己就会命中把核撂停(见 `_disarm` 的 ⚠)。补撤。
-    if own_bp is not None and res.get("hit") is None:
+    if (own_bp is not None or drop) and res.get("hit") is None:
         sess._disarm(bpno)
     return _hit_rec(label, res, crit, falsify)
 

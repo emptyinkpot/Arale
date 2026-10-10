@@ -44,18 +44,12 @@ project/tests/_suite.py —— 把在册的子项脚本装订成一册: 一处�
 (有凭据说真 / 有凭据说假 / 一条凭据都没读到=判不出来)。**干跑与真跑在对端不答时都是 `RX(0)`**,
 从别处分不开 ⇒ 这个量只有一个出处, 本文件不自己判(见 `common/runlog.real_run_of`)。
 """
-import os
-import subprocess
-import sys
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 仓根(向上找含 src/ 的那一级), **只用来定位文件** ----
 _p = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isdir(os.path.join(_p, "src")) and os.path.dirname(_p) != _p:
     _p = os.path.dirname(_p)
-
-from common.cli import guard_argv                   # noqa: E402
-from common.console import ensure_utf8_stdout       # noqa: E402
-from common import runlog                           # noqa: E402
 
 ROOT = _p                                            # 仓根(= 含 src/ 的那一级)
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -349,19 +343,26 @@ def _roundtrip_needs():
     而本检查存在的全部意义就是**发现脚本少给了库要用的东西**。
     委托只跟一层: 那几个 `*_roundtrip` 要么自己读(`wb.get`), 要么 `return _meas_event_roundtrip(...)`
     (5-2 过载 / 9-2 反向 / 9-3 复验走的就是这条) —— 一层不够时这里会报不出来, 那就把遍历加深。
+
+    扫的是**两个地方**: 机制还在 `src/meterlib/cmd_bank.py`, 而各子项的 `*_roundtrip`
+    2026-09-30 拆去了 `application/`。只扫 cmd_bank 的话这里会一个都抠不到 —— 那反而是最坏的结果:
+    检查不报错, 却再也不发现"脚本少给了库要用的键"。
     """
     import ast as _ast
+    import glob as _glob
     import re
-    p = os.path.join(ROOT, "src", "meterlib", "cmd_bank.py")
-    txt = open(p, encoding="utf-8").read()
-    lines = txt.split("\n")
+    files = [os.path.join(ROOT, "src", "meterlib", "cmd_bank.py")]
+    files += sorted(_glob.glob(os.path.join(ROOT, "application", "*.py")))
     body, deleg = {}, {}
-    for n in _ast.walk(_ast.parse(txt)):
-        if not isinstance(n, _ast.FunctionDef):
-            continue
-        src = "\n".join(lines[n.lineno - 1:n.end_lineno])
-        body[n.name] = set(re.findall(r"wb(?:\.get\(\"|\[\")([a-z_]+)", src))
-        deleg[n.name] = sorted(set(re.findall(r"\b(_[a-z_]*roundtrip)\(", src)))
+    for p in files:
+        txt = open(p, encoding="utf-8").read()
+        lines = txt.split("\n")
+        for n in _ast.walk(_ast.parse(txt)):
+            if not isinstance(n, _ast.FunctionDef):
+                continue
+            src = "\n".join(lines[n.lineno - 1:n.end_lineno])
+            body[n.name] = set(re.findall(r"wb(?:\.get\(\"|\[\")([a-z_]+)", src))
+            deleg[n.name] = sorted(set(re.findall(r"\b(_[a-z_]*roundtrip)\(", src)))
     out = {}
     for name in list(body):
         k = set(body[name])

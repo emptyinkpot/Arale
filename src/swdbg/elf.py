@@ -384,3 +384,20 @@ from common.console import ensure_utf8_stdout
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def object_location(name, out=None, size=None):
+    matches = set()
+    for section in load(out).iter_sections():
+        if section['sh_type'] == 'SHT_SYMTAB':
+            for symbol in section.iter_symbols():
+                if (symbol.name == name and symbol['st_info']['type'] == 'STT_OBJECT'
+                        and isinstance(symbol['st_shndx'], int)):
+                    matches.add((int(symbol['st_value']), int(symbol['st_size'])))
+    if len(matches) != 1:
+        raise ValueError('ELF 数据符号 %r 匹配数量为 %d，无法唯一定位' % (name, len(matches)))
+    addr, symbol_size = matches.pop()
+    length = symbol_size if size is None else int(size)
+    if length <= 0 or (symbol_size > 0 and length > symbol_size):
+        raise ValueError('符号 %r 长度=%d，请求长度=%d' % (name, symbol_size, length))
+    return addr, length

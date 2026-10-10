@@ -1,10 +1,5 @@
-# -*- coding: utf-8 -*-
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木箱(每步自带打印/判 PASS·FAIL)
-from common import trial           # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from common import judge            # 三态判定 + 观测通道/触发通道那两个常量(记进账本用)
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读函数内局部量); 没接 J-Link 会自动降级
-from swdbg import gdbinit            # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
+﻿# -*- coding: utf-8 -*-
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
 EVENT = "电表清零"            # 事件编码 0x13, 记录 OAD 30130B0A —— 判据①/第 4 步的观测对象
@@ -44,18 +39,14 @@ REC_IDX_BASE = 0x4947        # 索引区首址(外部存储绝对地址)
                              #   ⚠ 头 3 字节是**不封顶**的总次数, 后 2 字节才是**封顶在 10** 的条数
 
 # ---- 断点 ----
-BP_CMD = ("line", "DLT645App.c", 3148)   # CMD_ClearMeter 命令体第一句 if(md 第 2 步的落点一)
-BP_MAIN = ("call", "Clear_MeterData", "Is_EnablePrg", 2)
 # 落点 = :9247 那句 `if (TRUE != Is_EnablePrg())` —— 正是 md 第 2 步要停的那一行(`offline_map` 换算实测)。
 #   ⚠ 别改成 `("prev", …, 2)`: 那个落在 :9244 —— 正是 `id = Is_EnablePrg()? …` 那条赋值语句自己,
 #     停在那儿 `id` 还没存进去, 读回来是栈垃圾(脚本里 `id` 的判据会静默失准)。
-VARS_CMD = ("pFrame", "pFrame[0]", "pFrame[1]")
 #   pFrame       = 形参(收到帧的指针 —— 证明命令真的收到了)
 #   pFrame[0]    = 帧长字节(LEN 宏所指的那一格), md 第 2 步要核它是 0x08
 #   pFrame[1]    = 第一DI 字节(DI0 宏所指的那一格), md 第 2 步要核它是 0x02
 #   ⚠ 这两格用数字下标是**帧是字节数组**这一件事本身决定的(宏名在 gdb 里不一定展开),
 #     不是拿位置当身份 —— 帧长度字节永远在第 0 格, 见 DLT645App.c 的 pFrame[LEN]/pFrame[DI0] 用法。
-VARS_MAIN = ("id", "pOper")
 #   id    = :9244 的赋值(枚举 ID_AllRecd/ID_AllMeter, 它编码了 Is_EnablePrg())
 #   pOper = 形参(清零帧数据域指针 —— 证明触发帧的载荷真的到了主体)
 WAIT_BP = 30.0               # 等断点命中的最长秒数。**不是发帧等待** —— 发帧等待在 CB.clear_meter 里;
@@ -155,7 +146,7 @@ def part_clear(ctx):
 
     pre_evt = cmd_bank.read_event_row(ctx.ser, EVENT, 1)               # 判据①/第 4 步: 电表清零记录
     pre_prg = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)          # 判据④: 编程(分水岭)
-    pre_n = cmd_bank.event_area_count(ctx.ser, EVENT)                  # 第 4 步: 记录口**条数**
+    pre_n = application.event_rows.event_area_count(ctx.ser, EVENT)                  # 第 4 步: 记录口**条数**
     pre_frz = {s: cmd_bank.read_freeze_row(ctx.ser, s, 1) for s in (SUB_SETTLE, SUB_HOUR)}   # 判据③
     pre_elec = cmd_bank.read_param_di(ctx.ser, ELEC_DI)                # 判据②
     pre_oad = _read_oads(ctx.ser)                                      # 第 1 步: 六样参数量
@@ -173,14 +164,14 @@ def part_clear(ctx):
     #   判据④ 的认领只在 CB.clear_library_evidence() 那一处(它要求黑盒白盒两种观测都在)。
     wb_id = None                       # 断[B] 读回的 `id` 原文; 没接 J-Link 时保持 None
     for tag, bp, vars_, note, fals in (
-            ("A", BP_CMD, VARS_CMD, "命令(645 0x1A 进了 CMD_ClearMeter 没有; pFrame[0]=帧长, pFrame[1]=DI0)",
+            ("A", ("line", "DLT645App.c", 3148), ("pFrame", "pFrame[0]", "pFrame[1]"), "命令(645 0x1A 进了 CMD_ClearMeter 没有; pFrame[0]=帧长, pFrame[1]=DI0)",
              "645 0x1A 没进命令 ⇒ 不会停在 :3148"),
-            ("B", BP_MAIN, VARS_MAIN, "清零主体(过了 :3178 那道判定、进了 Clear_MeterData 没有)",
+            ("B", ("call", "Clear_MeterData", "Is_EnablePrg", 2), ("id", "pOper"), "清零主体(过了 :3178 那道判定、进了 Clear_MeterData 没有)",
              "清零不走 Clear_MeterData(被 :3178 那道判定挡回) ⇒ 不会停在 :9247")):
         # 一行一次: 下断点 → 发帧 → 等命中 → 读量 → 包成证据记录, 全在 `GD.fire_hit` 里。
         # `drop=True`: 趁停住把断点撤了再放行 —— 腾槽(Cortex-M0 只有 4 个), 也让下一次的断点
         #   一定是新下的, 不靠上一次残留。
-        rec = breakpoint.fire_hit(ctx.g, bp, cmd_bank.clear_meter, ctx.ser, timeout=WAIT_BP,
+        rec = breakpoint.fire_hit(ctx.g, bp, application.clear_meter.clear_meter, ctx.ser, timeout=WAIT_BP,
                                   vars=vars_, drop=True,
                                   label="断[%s] %s %s" % (tag, breakpoint.text(bp), note), falsify=fals)
         # `rec is None` = 台面没接 J-Link(或 `--no-gdb`), **不是"没命中"**: 这一次的清零帧
@@ -199,7 +190,7 @@ def part_clear(ctx):
     # ---- 阶段三(第 3 步): 与第 1 步记下的数逐一比 ----
     post_evt = cmd_bank.read_event_row(ctx.ser, EVENT, 1)
     post_prg = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)
-    post_n = cmd_bank.event_area_count(ctx.ser, EVENT)
+    post_n = application.event_rows.event_area_count(ctx.ser, EVENT)
     post_frz = {s: cmd_bank.read_freeze_row(ctx.ser, s, 1) for s in (SUB_SETTLE, SUB_HOUR)}
     post_elec = cmd_bank.read_param_di(ctx.ser, ELEC_DI)
     post_oad = _read_oads(ctx.ser)
@@ -212,13 +203,13 @@ def part_clear(ctx):
     ctx.J.add("电表清零记录 %s" % ("落了" if adv else "未新增"), True if adv else None, why,
               crit=None, falsify="清零受理了却没落记录 ⇒ 与『永久记录必落』不符")
     # 判据④: 黑盒(分水岭在不在) × 白盒(:9247 的 id 是哪个分区) 是否自洽
-    ctx.take([cmd_bank.clear_library_evidence(pre_prg, post_prg, cmd_bank.clear_partition(wb_id),
+    ctx.take([application.clear_meter.clear_library_evidence(pre_prg, post_prg, application.clear_meter.clear_partition(wb_id),
                                               tag="记录库清空范围(黑盒×白盒)")])
     # 判据③ ×2: 结算/小时冻结 序号 清前→清后
     for s, name in ((SUB_SETTLE, "结算"), (SUB_HOUR, "小时")):
-        ctx.take([cmd_bank.clear_freeze_evidence(name, pre_frz[s], post_frz[s], tag="%s冻结被清" % name)])
+        ctx.take([application.clear_meter.clear_freeze_evidence(name, pre_frz[s], post_frz[s], tag="%s冻结被清" % name)])
     # 判据②: 电量归零(0 负载台面上本就没有区分力, 库里会如实记未证)
-    ctx.take([cmd_bank.clear_elec_evidence(pre_elec, post_elec, ELEC_DI)])
+    ctx.take([application.clear_meter.clear_elec_evidence(pre_elec, post_elec, ELEC_DI)])
     # 第 3 步余下的参数量(六样 OAD + 需量): 逐样一条只进日志, 合起来那条认领判据 ⑥
     _oad_rows(pre_oad, post_oad, ctx, pre_dmd, post_dmd)
 
@@ -249,7 +240,7 @@ def part_clear(ctx):
     pre_prog2 = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)
     write_ok, _d0 = cmd_bank.billday_rw_roundtrip(ctx.ser)
     post_prog2 = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)
-    ctx.take([cmd_bank.clear_rebuild_evidence(pre_prog2, write_ok, post_prog2,
+    ctx.take([application.clear_meter.clear_rebuild_evidence(pre_prog2, write_ok, post_prog2,
                                               tag="清后记录库重建(写参量→读编程记录)")])
 
 
@@ -260,7 +251,7 @@ def _banner():
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "5-4 电表清零(电量/需量/冻结被清, 清零事件永久保留)",
-        cmd_bank.clear_meter_criteria,
+        application.clear_meter.clear_meter_criteria,
         name="5_4_clear_meter",
         parts=[("5-4 清零段", part_clear)],
         gdb=breakpoint, banner=_banner(),

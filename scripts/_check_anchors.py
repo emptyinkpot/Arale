@@ -66,7 +66,7 @@ def anchors_of(py):
     换算成 `文件:行` 是 `SrcIndex.resolve` 的事 —— 因为 `("call", …)` 那种写法**不写文件名**,
     得先去源码根里找出定义那个函数的 `.c`。
     """
-    with open(py, encoding="utf-8") as f:
+    with open(py, encoding="utf-8-sig") as f:
         tree = ast.parse(f.read(), filename=py)
     const = {}
     for node in tree.body:
@@ -92,6 +92,35 @@ def anchors_of(py):
         if not vs:
             problems.append("%s 的 %s 是空的(断点没说要读什么)" % (name, vname)); continue
         out.append((suffix, spec, tuple(str(v) for v in vs)))
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        keywords = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+        candidates = list(call.args) + list(keywords.values())
+        for node in candidates:
+            try:
+                value = ast.literal_eval(node)
+                if not isinstance(value, (tuple, list)):
+                    continue
+                spec = normalize(value)
+            except (ValueError, TypeError):
+                continue
+            var_node = keywords.get('vars', keywords.get('at_vars'))
+            if any(keywords.get(key) is node for key in ('watch', 'watch_at')):
+                var_node = keywords.get('watch_vars')
+            try:
+                variables = ast.literal_eval(var_node) if var_node is not None else ()
+            except (ValueError, TypeError):
+                variables = ()
+            if 'fields' in keywords:
+                try:
+                    fields = ast.literal_eval(keywords['fields'])
+                    variables = tuple(variables) + tuple(item[0] for item in fields.values())
+                except (ValueError, TypeError):
+                    pass
+            item = ('调用行%d' % call.lineno, spec, tuple(str(v) for v in variables))
+            if item not in out:
+                out.append(item)
     return out, problems
 
 

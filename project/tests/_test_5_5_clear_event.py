@@ -1,16 +1,11 @@
-# -*- coding: utf-8 -*-
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木箱(每步自带打印/判 PASS·FAIL)
-from common import trial           # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from common import judge            # 三态判定 + 观测通道/触发通道那两个常量(记进账本用)
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读函数内局部量); 没接 J-Link 会自动降级
-from swdbg import gdbinit            # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
+﻿# -*- coding: utf-8 -*-
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
-EVENT_PRG = cmd_bank.CLR_EV_ID_PRG      # 0x12 『编程』—— ③a 的要读的那一条(前置写入)
-EVENT_CLR = cmd_bank.CLR_EV_ID_CLR      # 0x15 『事件清零』—— ③b / ④b 的永久记录
+EVENT_PRG = application.clear_event.CLR_EV_ID_PRG      # 0x12 『编程』—— ③a 的要读的那一条(前置写入)
+EVENT_CLR = application.clear_event.CLR_EV_ID_CLR      # 0x15 『事件清零』—— ③b / ④b 的永久记录
 EVENT_METER = "电表清零"                 # 0x13 —— 第 1 步抄条数时多带一块(它是永久记录, 全清不该动它)
-PART_DIS = cmd_bank.CLR_EV_DIS_PART     # 0x033000FF 部分标识样本(⑤ 的探针; 本台应被 :3321 拒)
+PART_DIS = application.clear_event.CLR_EV_DIS_PART     # 0x033000FF 部分标识样本(⑤ 的探针; 本台应被 :3321 拒)
 EVENT_DMD = 0x14                        # 『需量清零』事件编码(698 记录对象 30140B0A) —— 第 5 步的观测点
 DMD_CMD = 0x19                          # 645 清最大需量的命令字; 应答命令字 = 0x99
 DMD_DATA = bytes.fromhex("02 00 00 00 00 00 00 00")
@@ -29,16 +24,10 @@ REC_IDX_BASE = 0x4942        # 索引区首址(外部存储绝对地址)
 # ---- 断点(纯数据) ----
 # `BP_<X>` ↔ `VARS_<X>` 是**承重的**(scripts/_check_anchors.py 靠它配对, 拿去对源码核
 # "要读的变量在断点那一行赋过值没有"): 名字写歪 = 这种观测静默地没人核过; `VARS_<X>` 必须是**字面量元组**。
-BP_STORE = ("prev", "CMD_ClearEvent", "Recd_ClrEvent", 1)   # 写库位置: Recd_ClrEvent(&DAT4, &DAT0) @DLT645App.c:3399
-VARS_STORE = ("pFrame[18]", "pFrame[19]", "pFrame[20]", "pFrame[21]")
 #   pFrame[18..21] = DAT4..DAT7(帧偏移 DLT645App.c:44-88 的 enum: DAT0=14 ⇒ DAT4=18),
 #   也就是落在记录里那个**数据标识码**。第 2 步要核它被归一成了 `00 05 00 43`。
-BP_GATE = ("line", "DLT645App.c", 3317)                      # 非编程态拒出口 `return ER_PSWD;` —— 旁证那一次
-VARS_GATE = ("pFrame[9]", "pFrame[10]")
 #   pFrame[9] = LEN 格, pFrame[10] = DI0 格 —— 那一帧自己的帧长与第一DI,
 #   把 :3313-3315 那"三道判定"(LEN/DI0/Is_EnablePrg)收窄成读得到的那一条。
-BP_DMD = ("line", "DLT645App.c", 3132)      # 第 5 步: 命令体末尾 `pFrame[LEN] = 0x00;` —— 判定全过了才会到这儿
-VARS_DMD = ("pFrame[9]", "pFrame[10]")
 #   停在这儿即证: 三道判定(LEN/DI0/Is_EnablePrg)全过、命令体走到了收尾那一句。
 #   ⚠ 这一句**之后**没有任何调用了 —— 这正是第 5 步要证的那件事(命令体不含清零、不含落库)。
 WAIT_BP = 30.0                    # 等 STORE 命中: 不是发帧等待, 发帧等待在库里; 命中前发帧线程阻塞
@@ -57,7 +46,7 @@ def _tri(halves):
 
 def _ev_counts(ser):
     """各事件块**条数**(698 读记录区) → {事件名: 条数|None}。第 1 步的基线就是它。"""
-    return dict((nm, cmd_bank.event_area_count(ser, code))
+    return dict((nm, application.event_rows.event_area_count(ser, code))
                 for nm, code in (("编程", EVENT_PRG), ("事件清零", EVENT_CLR), ("电表清零", EVENT_METER)))
 
 
@@ -94,9 +83,9 @@ def part_clear(ctx):
     # `_vars`/`_drop`/`timeout` 是给 with_trigger 的控制参数(没会话时被 trigger 摘净, 不会漏给 fn)。
     # `drop=True`: 命中与没命中都必撤(**不只是腾 4 个硬件槽** —— 留在槽里的断点会自己命中把核撂停,
     # 后面串口全哑)。
-    r1 = ctx.trigger()(BP_STORE, cmd_bank.clr_event_send, ctx.ser, timeout=WAIT_BP,
-                       _vars=VARS_STORE, _drop=True)
-    ctx.take([cmd_bank.clr_event_accept_evidence(r1), cmd_bank.clr_event_id_evidence(r1)])
+    r1 = ctx.trigger()(("prev", "CMD_ClearEvent", "Recd_ClrEvent", 1), application.clear_event.clr_event_send, ctx.ser, timeout=WAIT_BP,
+                       _vars=("pFrame[18]", "pFrame[19]", "pFrame[20]", "pFrame[21]"), _drop=True)
+    ctx.take([application.clear_event.clr_event_accept_evidence(r1), application.clear_event.clr_event_id_evidence(r1)])
 
     # ---- 阶段三(第 3 步): 698 清后回读, 与第 1 步记下的数比 ----
     post_prg = cmd_bank.read_event_row(ctx.ser, EVENT_PRG, 1)          # 期望: 没了
@@ -104,8 +93,8 @@ def part_clear(ctx):
     counts1 = _ev_counts(ctx.ser)
     ctx.J.add("各事件块条数(清后)", None, _count_why(counts1), crit=None,
               falsify="清前后条数一字未动 ⇒ 全清没抹掉事件块")
-    ctx.take([cmd_bank.clr_event_block_evidence(pre_prg, post_prg),
-              cmd_bank.clr_event_keep_evidence(pre_ev, post_ev, t0)])
+    ctx.take([application.clear_event.clr_event_block_evidence(pre_prg, post_prg),
+              application.clear_event.clr_event_keep_evidence(pre_ev, post_ev, t0)])
     if not planted:
         ctx.J.note("5-5: 前置预置基准值(结算日读写闭环)没成功 ⇒ ③a 的要读的那一条可能没写进去, 该条会记未证")
 
@@ -115,19 +104,19 @@ def part_clear(ctx):
     # ⚠ 旁证是 `crit=None`(不认领条目) ⇒ `judge.render` **不会**把它印进汇总
     #   (它只印"认领了条目却没有 falsify"的那种弱证据)。所以这里显式 `note` 出来 ——
     #   不然"旁证取到了没有"这件事在输出里彻底看不见, 只能去翻 log。
-    _probe = cmd_bank.clr_event_partial_probe(ctx.ser, dis=PART_DIS)
+    _probe = application.clear_event.clr_event_partial_probe(ctx.ser, dis=PART_DIS)
     ctx.take([_probe])
     ctx.J.note("旁证(不认领条目) %s: %s" % (_probe["name"], _probe["detail"]))
 
     cmd_bank.exit_factory(ctx.ser)                                     # 退厂内 → 非编程态
-    r2 = ctx.trigger()(BP_GATE, cmd_bank.clr_event_send, ctx.ser, timeout=WAIT_GATE,
-                       _vars=VARS_GATE, _drop=True)
-    _gate = cmd_bank.clr_event_gate_evidence(r2)                       # 旁证(crit=None)
+    r2 = ctx.trigger()(("line", "DLT645App.c", 3317), application.clear_event.clr_event_send, ctx.ser, timeout=WAIT_GATE,
+                       _vars=("pFrame[9]", "pFrame[10]"), _drop=True)
+    _gate = application.clear_event.clr_event_gate_evidence(r2)                       # 旁证(crit=None)
     ctx.take([_gate])
     ctx.J.note("旁证(不认领条目) %s: %s" % (_gate["name"], _gate["detail"]))
     cmd_bank.enter_factory(ctx.ser)                                    # 回厂内: 记录读回要在这儿做
     post_ev2 = cmd_bank.read_event_row(ctx.ser, EVENT_CLR, 1)
-    ctx.take(cmd_bank.clr_event_reject_evidence((r2 or {}).get("result"), post_ev, post_ev2))
+    ctx.take(application.clear_event.clr_event_reject_evidence((r2 or {}).get("result"), post_ev, post_ev2))
 
     # ---- 阶段五(第 5 步): 645 0x19 清最大需量 —— 按规范判, 不按固件现状判 ----
     # **尺子是规范, 不是这份固件的反汇编**:
@@ -145,10 +134,10 @@ def part_clear(ctx):
         return cmd_bank.decode_645_reply(rx)
 
     dmd0 = cmd_bank.read_param_di(ctx.ser, DMD_DI, quiet=True)
-    n_dmd0 = cmd_bank.event_area_count(ctx.ser, EVENT_DMD)
-    r5 = ctx.trigger()(BP_DMD, send_dmd, timeout=WAIT_DMD, _vars=VARS_DMD, _drop=True)
+    n_dmd0 = application.event_rows.event_area_count(ctx.ser, EVENT_DMD)
+    r5 = ctx.trigger()(("line", "DLT645App.c", 3132), send_dmd, timeout=WAIT_DMD, _vars=("pFrame[9]", "pFrame[10]"), _drop=True)
     dmd1 = cmd_bank.read_param_di(ctx.ser, DMD_DI, quiet=True)
-    n_dmd1 = cmd_bank.event_area_count(ctx.ser, EVENT_DMD)
+    n_dmd1 = application.event_rows.event_area_count(ctx.ser, EVENT_DMD)
 
     _res5 = (r5 or {}).get("result")
     _cmd5 = _res5[0] if isinstance(_res5, tuple) else None
@@ -192,7 +181,7 @@ def part_clear(ctx):
                       "⇒ 违反规范 5-5 第 1 条, 本条不满足")
 
     ctx.J.note("第 5 步旁证(不认领条目): 应答命令字=%s(期望 0x99) / 断[%s] %s"
-               % (_cmd5 if _cmd5 is not None else "未读到", breakpoint.text(BP_DMD),
+               % (_cmd5 if _cmd5 is not None else "未读到", breakpoint.text(("line", "DLT645App.c", 3132)),
                   "命中(命令体走到了收尾那一句)" if (r5 or {}).get("ok") is True
                   else ("没停到" if r5 is not None else "无调试会话")))
 
@@ -206,7 +195,7 @@ def _banner():
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "5-5 事件清零(全清抹事件块, 永久记录保留且新增, 非编程态被拒)",
-        cmd_bank.clear_event_criteria,
+        application.clear_event.clear_event_criteria,
         name="5_5_clear_event",
         parts=[("5-5 全清段", part_clear)],
         gdb=breakpoint, banner=_banner(),

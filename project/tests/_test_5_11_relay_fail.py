@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """在证什么: 命令与实测不符 ⇒ 走 Recd_RelayFail 的「记录开始」支落一笔失败事件(序号推进 1、新行结束时刻为空),
    恢复一致 ⇒ 走「记录结束」支把尾巴补进上一行(序号不推进), 两笔时标 == 当时表钟,
    写库那一刻 buff[12] 与当时的开关状态量同向(④a; 「0/1 与合/分同向」那半本台证不了, 见判据表 ④b), 一致时写库调用点 :521 不被走到(不误记),
@@ -13,14 +13,7 @@
 跑法: `python project/tests/_test_5_11_relay_fail.py`(真串口 + 真探针; 断点与注入都要会话)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=6; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-import time
-
-from common import judge              # 观测种类常量(黑盒标 SERIAL, 白盒那几条标 DEBUG)
-from common import trial              # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from meterlib import cmd_bank         # 帧目录 + 语义动词积木箱(每步自带打印/判 PASS·TBD·FAIL)
-from project import CURRENT           # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint          # 断点级白盒(停核 + 注入 + 读函数内局部量); 没接 J-Link → None
-from swdbg import gdbinit            # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 WAIT = 3.0                     # 记录读回 / 读表钟的单次等待
@@ -36,23 +29,14 @@ PASS_WAIT = 4.0                # 第 1、2 步: 等下一拍的上限(拍间隔�
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 这两个名字逐条对源码核
 # (变量在断点那一行赋过值没有); 写成 `CB.SOMETHING` 那种表达式就抠不出来, 等于没人核过。
 # ⚠ 库内 `5-3` 的 `LP_BP_*` 就是反例(断点住在库里 ⇒ 那个扫描器看不见) —— 本项**一个断点都不住库里**。
-BP_JUDGE = ("prev", "Run_TaskRelay", "Get_CompFlag", 4)   # 写库判定那一句 @TaskRelay.c:498(**注入停靠点**)
-VARS_JUDGE = ("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",
-              "g_FailStat[0]", "temp")
 # ⚠ 上面六个量都给的是**注入前**的读数, 用来证明"这一次真把值改掉了"(只看 injects 的话,
 #   "注入生效"与"恰好注在原值上"长得一样)。**不许**把 `stat` 加进来 —— `:498` 那一刻它还没活。
-BP_CALL = ("prev", "Run_TaskRelay", "Recd_RelayFail", 2)   # Recd_RelayFail 调用点 @TaskRelay.c:521
-VARS_CALL = ("stat", "g_RelayCmd[0]", "g_RelayFlg")
 # ⚠ 判据⑥ 要拿 `stat` 与"命令 + g_RelayFlg 低 4 位"现算的值对拍, 所以这两样必须一起读。
-BP_WRS = ("prev", "Recd_RelayFail", "Write_RecdData", 1)   # 发生支**落库那一句**的前一条(checker 报落点 = TaskRecord.c:1330)
-VARS_WRS = ("buff", "g_RelaySta")
 # ⚠ 判据④ 要的就是"写库那一刻 buff[12] 按 g_RelaySta 现写" ⇒ 这两样必须同一次读回。
 # ⚠ 落点选在**落库那一句**的 prev, 不选 `Read_CurkWh#1`: 走到这里 `:1328` 的 buff[12] 与
 #   `:1330/:1331` 的 buff[13..22] 都已经写好 ⇒ 第 4 步要读的字段一次读到。
 #   落在 `Read_CurkWh#1` 上则 buff[13..22] 还没填, 那一段只能空着。
 #   (`buff[23..32]` 是 `:1329` 清零的, 结束支才由 `:1348/:1349` 填 —— 发生支这一停读到的就是 0。)
-BP_WRE = ("prev", "Recd_RelayFail", "Read_CurkWh", 3)   # 恢复支写库语句首行 @TaskRecord.c:1348(真写调用 @0x1ecea ⇒ 同上)
-VARS_WRE = ("buff",)
 # ⚠ `buff` 是 `INT8U` 数组 —— gdb 按**字符串字面量**印(`"\001\002…"`), 不是 `{1,2,3}`。
 #   库里的 `gdb_bytes` 就是为这个单列的(拿 `gdb_ints` 抠会把八进制当十进制、把可打印字符整个丢掉)。
 # ⚠ `end` 在这两个写库位置的 PC 区间里没有位置(死了)⇒ 两个 VARS 里都不许带它。
@@ -119,7 +103,7 @@ def _rfl_rec_ts(b6):
 
 def _stop_unproven(ctx, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(cmd_bank.unproven_records(ENTRIES_ALL, why))
+    ctx.J.extend(application.energy.unproven_records(ENTRIES_ALL, why))
     ctx.J.note("5-11 负荷开关误动作段: 半途中止(这一次没做成) —— %s" % why)
     raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
@@ -160,19 +144,19 @@ def part_relayfail(ctx):
                   "见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
 
     # ---- 前置: 进厂内 —— **读记录同样受 Chk_SafeMode 管**(见文件头) ----
-    cmd_bank.enter_factory(ser)
+    ctx.enter_factory()
 
     # ---- 基线: 表钟 + 负荷开关误动作记录区最新一条 ----
     t0 = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
-    rows0 = cmd_bank.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
+    rows0 = application.relay.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
     if rows0.get(1) is None:
-        # 空表与"读不成"必须分清: 空表是**正常起点**, 不是中止理由(见 cmd_bank.relayfail_list_state)。
-        _lst0 = cmd_bank.relayfail_list_state(ser, wait=WAIT)
+        # 空表与"读不成"必须分清: 空表是**正常起点**, 不是中止理由(见 relayfail_list_state)。
+        _lst0 = application.relay.relayfail_list_state(ser, wait=WAIT)
         if _lst0 is None:
             _stop_unproven(ctx, "表钟或负荷开关误动作记录读**不成**(表钟=%s; 最新一条的读回既不是"
                                 "「有行」也不是「空表应答」)⇒ 基线无对照" % t0)
-    by0 = cmd_bank.rows_by_seq(rows0)
-    seq0 = cmd_bank.rfl_top(by0)
+    by0 = application.event_rows.rows_by_seq(rows0)
+    seq0 = application.relay.rfl_top(by0)
     _sh0 = ("记录区当前为空" if rows0.get(1) is None
             else "序号=%s 发生=%s 结束=%s" % (seq0, rows0[1]["t_start"] or "-",
                                              rows0[1]["t_end"] or "(未结束)"))
@@ -192,17 +176,16 @@ def part_relayfail(ctx):
         print("   第 1、2 步: 连等 %d 拍, 每拍读 g_RelayFlg / g_RelayCmd[0] 并记拍间隔" % PASS_N)
         for k in range(PASS_N):
             _k0 = time.monotonic()
-            r = breakpoint.wait_hit(g, BP_JUDGE, PASS_WAIT, vars=VARS_JUDGE,
-                                    label="断[R] 第 1 步 第 %d/%d 拍" % (k + 1, PASS_N))
+            r = breakpoint.wait_at(g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), PASS_WAIT, fields={'g_RelayCmd[0]': ('g_RelayCmd[0]', 'int'), 'g_RelayFlg': ('g_RelayFlg', 'int'), 'g_CompFlg[2]': ('g_CompFlg[2]', 'int'), 'g_CompFlg[3]': ('g_CompFlg[3]', 'int'), 'g_FailStat[0]': ('g_FailStat[0]', 'int'), 'temp': ('temp', 'text')}, label="断[R] 第 1 步 第 %d/%d 拍" % (k + 1, PASS_N))
             _dt = time.monotonic() - _k0
             _pv = (r or {}).get("vars") or {}
-            _fv = cmd_bank.gdb_ints(_pv.get("g_RelayFlg"))
-            _cv = cmd_bank.gdb_ints(_pv.get("g_RelayCmd[0]"))
-            _pass.append({"ok": (r or {}).get("ok"), "flg": _fv[0] if _fv else None,
-                          "cmd": _cv[0] if _cv else None, "gap": _dt})
+            _fv = (r or {}).get("g_RelayFlg")
+            _cv = (r or {}).get("g_RelayCmd[0]")
+            _pass.append({"ok": (r or {}).get("ok"), "flg": _fv,
+                          "cmd": _cv, "gap": _dt})
             print("      第 %d 拍: g_RelayFlg=%s g_RelayCmd[0]=%s ⇒ 左移第 %s 拍; 与上一拍隔 %.2fs"
                   % (k + 1, _pv.get("g_RelayFlg") or "读不到", _pv.get("g_RelayCmd[0]") or "读不到",
-                     _shift_run(_fv[0] if _fv else None), _dt))
+                     _shift_run(_fv), _dt))
         _tpost = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
     else:
         _tpre = _tpost = None
@@ -245,13 +228,13 @@ def part_relayfail(ctx):
     r_h0 = r_h1 = None
     if have_wb:
         r_h0 = breakpoint.inject_hit(
-            g, BP_JUDGE, cmd_bank.RFL_INJ_DIFF, watch=BP_CALL, watch_vars=VARS_CALL,
-            at_vars=VARS_JUDGE, timeout=SETTLE_TIMEOUT,
+            g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_DIFF, watch=("prev", "Run_TaskRelay", "Recd_RelayFail", 2), watch_vars=("stat", "g_RelayCmd[0]", "g_RelayFlg"),
+            at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=SETTLE_TIMEOUT,
             label="断[A] 归位①: 停 %s 注入 命令=合闸·实测=分闸(不符) ⇒ 等 %s"
                   "(注入前那一停读回 temp / g_FailStat[0], 那是基线的「上一次记下的状态」)"
-                  % (breakpoint.text(BP_JUDGE), breakpoint.text(BP_CALL)),
+                  % (breakpoint.text(("prev", "Run_TaskRelay", "Get_CompFlag", 4)), breakpoint.text(("prev", "Run_TaskRelay", "Recd_RelayFail", 2))),
             falsify="命令与实测不符也不进比对 ⇒ 走不到 %s(即便如此, 归位仍然成立)"
-                    % breakpoint.text(BP_CALL))
+                    % breakpoint.text(("prev", "Run_TaskRelay", "Recd_RelayFail", 2)))
         _h0v = (r_h0.get("at_vals") or {}) if r_h0 is not None else {}
         print("      断[A] 归位①: ok=%s | %s" % ((r_h0 or {}).get("ok"), (r_h0 or {}).get("detail")))
         print("      注入前那一停读到: %s" % _h0v)
@@ -261,12 +244,12 @@ def part_relayfail(ctx):
                    % ((r_h0 or {}).get("ok"),), crit=None)
 
         r_h1 = breakpoint.inject_hit(
-            g, BP_JUDGE, cmd_bank.RFL_INJ_SAME, watch=BP_WRE, watch_vars=VARS_WRE,
-            at_vars=VARS_JUDGE, timeout=SETTLE_TIMEOUT,
+            g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_SAME, watch=("prev", "Recd_RelayFail", "Read_CurkWh", 3), watch_vars=("buff",),
+            at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=SETTLE_TIMEOUT,
             label="断[A] 归位②: 停 %s 注入 命令=合闸·实测=合闸(一致) ⇒ 等「记录结束」"
                   "写库位置 %s(把可能的悬空行补完; 基线本来就干净时这一段等不到, 那不是失败)"
-                  % (breakpoint.text(BP_JUDGE), breakpoint.text(BP_WRE)),
-            falsify="基线有悬空行而「记录结束」支仍走不到 ⇒ 不会停到 %s" % breakpoint.text(BP_WRE))
+                  % (breakpoint.text(("prev", "Run_TaskRelay", "Get_CompFlag", 4)), breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3))),
+            falsify="基线有悬空行而「记录结束」支仍走不到 ⇒ 不会停到 %s" % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)))
         print("      断[A] 归位②: ok=%s | %s" % ((r_h1 or {}).get("ok"), (r_h1 or {}).get("detail")))
         _add(J, "参考: 归位②(注入 命令=合闸·实测=合闸)", None,
              "命中=%s; %s" % ((r_h1 or {}).get("ok"), (r_h1 or {}).get("detail") or "-"), crit=None)
@@ -280,22 +263,22 @@ def part_relayfail(ctx):
     #   那就是"一致却记失败" —— 正是规格「待核」那半句要查的形态。
     # ⚠ ⑤ 的**比较基准取在此刻这一读回**, 不是基线 `seq0` —— 归位① 在"基线 temp 为真"时
     #   会**合法地**落一笔「记录开始」把序号推进一格, 拿基线比会恒判"一致时也记失败"。
-    _seq_pre = cmd_bank.rfl_top(cmd_bank.rows_by_seq(
-        cmd_bank.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT, quiet=True)))
+    _seq_pre = application.relay.rfl_top(application.event_rows.rows_by_seq(
+        application.relay.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT, quiet=True)))
     r_miss = None
     if have_wb:
         r_miss = breakpoint.inject_miss(
-            g, BP_JUDGE, cmd_bank.RFL_INJ_SAME, watch=BP_CALL, window=NEG_WINDOW,
-            timeout=SETTLE_TIMEOUT, at_vars=VARS_JUDGE,
+            g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_SAME, watch=("prev", "Run_TaskRelay", "Recd_RelayFail", 2), window=NEG_WINDOW,
+            timeout=SETTLE_TIMEOUT, at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"),
             label="断[A] 否定期望: 注入 命令=合闸·实测=合闸(一致) ⇒ %.0fs 内 %s **不该**被走到"
-                  % (NEG_WINDOW, breakpoint.text(BP_CALL)),
+                  % (NEG_WINDOW, breakpoint.text(("prev", "Run_TaskRelay", "Recd_RelayFail", 2))),
             crit="⑤",
             falsify="命令与实测一致时也进 stat != temp 那一支(或去抖计时没被复位)"
                     "⇒ :521 照样被走到, 一致状态每拍都在记失败")
     else:
         time.sleep(NEG_WINDOW)
-    rows_a = cmd_bank.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT, quiet=True)
-    _seq_a = cmd_bank.rfl_top(cmd_bank.rows_by_seq(rows_a))
+    rows_a = application.relay.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT, quiet=True)
+    _seq_a = application.relay.rfl_top(application.event_rows.rows_by_seq(rows_a))
     if r_miss is not None:
         print("      断[A] 否定那一趟: ok=%s | %s" % (r_miss.get("ok"), r_miss.get("detail")))
         print("      注入前那一停读到: %s" % (r_miss.get("at_vals") or {}))
@@ -303,7 +286,7 @@ def part_relayfail(ctx):
              r_miss.get("ok"), r_miss.get("detail") or "没做成 —— 未证",
              crit="⑤", obs=judge.DEBUG, trig=judge.TRIG_INJECT,
              falsify="一致时也走到 %s ⇒ 一致状态每拍都在记失败(规格「待核」那一形态)"
-                     % breakpoint.text(BP_CALL))
+                     % breakpoint.text(("prev", "Run_TaskRelay", "Recd_RelayFail", 2)))
     else:
         _add(J, "断[A] 一致时不走到写库调用点", None,
              "没有调试会话(或用户指定只做黑盒)⇒ 白盒这一次没做成", crit="⑤", obs=judge.DEBUG,
@@ -322,12 +305,12 @@ def part_relayfail(ctx):
     r_diff = None
     if have_wb:
         r_diff = breakpoint.inject_hit(
-            g, BP_JUDGE, cmd_bank.RFL_INJ_DIFF, watch=BP_CALL, watch_vars=VARS_CALL,
-            at_vars=VARS_JUDGE, timeout=HIT_TIMEOUT,
+            g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_DIFF, watch=("prev", "Run_TaskRelay", "Recd_RelayFail", 2), watch_vars=("stat", "g_RelayCmd[0]", "g_RelayFlg"),
+            at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=HIT_TIMEOUT,
             label="断[A] 注入 命令=合闸·实测=分闸(不符) ⇒ 等 %s(Recd_RelayFail 调用点, "
-                  "读 stat / 命令 / g_RelayFlg)" % breakpoint.text(BP_CALL),
+                  "读 stat / 命令 / g_RelayFlg)" % breakpoint.text(("prev", "Run_TaskRelay", "Recd_RelayFail", 2)),
             crit="⑥",
-            falsify="命令与实测不符也不进比对 ⇒ 走不到 %s" % breakpoint.text(BP_CALL))
+            falsify="命令与实测不符也不进比对 ⇒ 走不到 %s" % breakpoint.text(("prev", "Run_TaskRelay", "Recd_RelayFail", 2)))
     t_diff1 = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
     if r_diff is not None:
         _dv = r_diff.get("vars") or {}
@@ -338,12 +321,12 @@ def part_relayfail(ctx):
         print("      注入前那一停读到: %s" % (r_diff.get("at_vals") or {}))
         _cmd_v = cmd_bank.gdb_ints(_dv.get("g_RelayCmd[0]"))
         _flg_v = cmd_bank.gdb_ints(_dv.get("g_RelayFlg"))
-        _stat_got = cmd_bank.gdb_bool(_dv.get("stat"))
-        _stat_hope = cmd_bank.rfl_stat_expect(_dv.get("g_RelayCmd[0]"), _dv.get("g_RelayFlg"), None)
+        _stat_got = application.relay.gdb_bool(_dv.get("stat"))
+        _stat_hope = application.relay.rfl_stat_expect(_dv.get("g_RelayCmd[0]"), _dv.get("g_RelayFlg"), None)
         _add(J, "断[A] :501-514 现算的 stat 与「命令 + g_RelayFlg 低 4 位」现算值相同"
                 "(且走的是合闸方向那两条)",
              (_stat_got == _stat_hope) if (_stat_got is not None and _stat_hope is not None
-                                           and _cmd_v == [cmd_bank.RFL_CMD_ON]) else None,
+                                           and _cmd_v == [application.relay.RFL_CMD_ON]) else None,
              "读到 stat=%s; 命令=%s g_RelayFlg=%s ⇒ 现算应为 %s"
              % (_dv.get("stat"), _cmd_v or "读不到", _flg_v or "读不到", _stat_hope),
              crit="⑥", obs=judge.DEBUG, trig=judge.TRIG_INJECT,
@@ -356,20 +339,20 @@ def part_relayfail(ctx):
              falsify="不做这一次时无从判 —— 本记录不作为固件证据")
 
     # ---- ① ③ 串口: 「记录开始」那一笔(序号推进 + 新行未结束 + 时标落窗) ----
-    rows_b = cmd_bank.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
-    by_b = cmd_bank.rows_by_seq(rows_b)
+    rows_b = application.relay.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
+    by_b = application.event_rows.rows_by_seq(rows_b)
     _new_b = sorted(s for s in by_b if s > seq0)
     seq_b = _new_b[-1] if _new_b else None
     t_b = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
     _add(J, "串口 负荷开关误动作序号推进(新落「记录开始」行)且新行未结束",
          None if not by_b else (bool(_new_b) and by_b[seq_b]["t_end"] is None),
          "序号 %s → %s(新行 %s; 新行结束时刻=%s)"
-         % (seq0, cmd_bank.rfl_top(by_b), _new_b or "无",
+         % (seq0, application.relay.rfl_top(by_b), _new_b or "无",
             (by_b[seq_b]["t_end"] if seq_b else "-") or "(未结束)"),
          crit="①",
          falsify="固件在命令与实测不符时不落「记录开始」⇒ 序号不推进 / 新行结束时刻不为空")
     _add(J, "串口 新「记录开始」行的发生时刻落在本次窗口(=当时表钟)",
-         cmd_bank.lp_in_window(by_b[seq_b]["t_start"] if seq_b else None,
+         application.event_rows.lp_in_window(by_b[seq_b]["t_start"] if seq_b else None,
                                t_diff0, cmd_bank.clock_add(t_b or t_diff0, 15)),
          "发生时刻=%s; 窗口=[%s, %s+15s]" % (by_b[seq_b]["t_start"] if seq_b else None,
                                              t_diff0, t_b or t_diff0),
@@ -381,13 +364,13 @@ def part_relayfail(ctx):
     r_end = None
     if have_wb:
         r_end = breakpoint.inject_hit(
-            g, BP_JUDGE, cmd_bank.RFL_INJ_SAME, watch=BP_WRE, watch_vars=VARS_WRE,
-            at_vars=VARS_JUDGE, timeout=HIT_TIMEOUT,
+            g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_SAME, watch=("prev", "Recd_RelayFail", "Read_CurkWh", 3), watch_vars=("buff",),
+            at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=HIT_TIMEOUT,
             label="断[A] 注入 命令=合闸·实测=合闸(一致) ⇒ 等「记录结束」写库位置 %s"
-                  % breakpoint.text(BP_WRE),
+                  % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)),
             crit="②",
             falsify="固件没有「记录结束」这条路径 ⇒ 命令与实测恢复一致后走不到 %s"
-                    % breakpoint.text(BP_WRE))
+                    % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)))
     t_same1 = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
     if r_end is not None:
         print("      断[A] 一致那一趟: ok=%s | %s" % (r_end.get("ok"), r_end.get("detail")))
@@ -395,34 +378,34 @@ def part_relayfail(ctx):
         for _ln in (r_end.get("injects") or []):
             print("      注入账: %s" % _ln)
         print("      注入前那一停读到: %s" % (r_end.get("at_vals") or {}))
-        _add(J, "断[A] 命令与实测恢复一致 ⇒ 落到「记录结束」写库位置(%s)" % breakpoint.text(BP_WRE),
+        _add(J, "断[A] 命令与实测恢复一致 ⇒ 落到「记录结束」写库位置(%s)" % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)),
              r_end.get("ok"), r_end.get("detail") or "没命中 —— 未证",
              crit="②", obs=judge.DEBUG, trig=judge.TRIG_INJECT,
              falsify="固件不走「记录结束」支, 或那一行已有头有尾被守卫拦掉 ⇒ 不会停到 %s"
-                     % breakpoint.text(BP_WRE))
+                     % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)))
     else:
         _add(J, "断[A] 命令与实测恢复一致 ⇒ 落「记录结束」一笔", None,
              "没有调试会话(或用户指定只做黑盒)⇒ 白盒这一次没做成", crit="②", obs=judge.DEBUG,
              falsify="不做这一次时无从判 —— 本记录不作为固件证据")
 
     # ---- ② ③ 串口: 上一行的结束时刻被补上, 序号不推进 ----
-    rows_c = cmd_bank.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
-    by_c = cmd_bank.rows_by_seq(rows_c)
+    rows_c = application.relay.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
+    by_c = application.event_rows.rows_by_seq(rows_c)
     _row_b = by_c.get(seq_b) if seq_b is not None else None
     _t_end_b = (_row_b or {}).get("t_end")
     _win_c = (t_same0, cmd_bank.clock_add(t_same1 or t_same0, 12))
     _add(J, "串口 「记录开始」行(序号=%s)的结束时刻被补上 = 落了「记录结束」一笔(未新开行)" % seq_b,
-         None if _row_b is None else (_t_end_b is not None and cmd_bank.lp_in_window(_t_end_b, *_win_c)),
+         None if _row_b is None else (_t_end_b is not None and application.event_rows.lp_in_window(_t_end_b, *_win_c)),
          "结束时刻=%s; 注入窗口=[%s, %s+12s]" % (_t_end_b or "(未结束)", _win_c[0], t_same1 or t_same0),
          crit="②",
          falsify="固件不把结束时刻补进上一行(或另开一行)⇒ 该行结束时刻仍为空 / 序号多推进一次")
     _add(J, "串口 序号在「记录结束」后不推进(结束不新开一行)",
          (None if (not by_c or seq_b is None) else (max(by_c) == seq_b)),
-         "最大序号 %s(与「记录开始」后应同为 %s)" % (cmd_bank.rfl_top(by_c), seq_b),
+         "最大序号 %s(与「记录开始」后应同为 %s)" % (application.relay.rfl_top(by_c), seq_b),
          crit="②",
          falsify="结束也新开一行 ⇒ 最大序号再推进一格")
     _add(J, "串口 「记录开始」行的结束时刻落在本次窗口(=当时表钟)",
-         cmd_bank.lp_in_window(_t_end_b, *_win_c),
+         application.event_rows.lp_in_window(_t_end_b, *_win_c),
          "结束时刻=%s; 窗口=[%s, %s+12s]" % (_t_end_b or "(未结束)", _win_c[0], t_same1 or t_same0),
          crit="③",
          falsify="结束时刻取的不是当时表钟(Get_MeterTime 写错偏移)⇒ 落窗外")
@@ -434,12 +417,12 @@ def part_relayfail(ctx):
     _stop_b6 = None                # 停点上读到的记录体前 6 字节(第 5 步要拿它跟 698 读回对拍)
     if have_wb:
         r_start = breakpoint.inject_hit(
-            g, BP_JUDGE, cmd_bank.RFL_INJ_DIFF, watch=BP_WRS, watch_vars=VARS_WRS,
-            at_vars=VARS_JUDGE, timeout=HIT_TIMEOUT,
+            g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_DIFF, watch=("prev", "Recd_RelayFail", "Write_RecdData", 1), watch_vars=("buff", "g_RelaySta"),
+            at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=HIT_TIMEOUT,
             label="断[A] 再注入 命令=合闸·实测=分闸(不符) ⇒ 等「记录开始」写库位置 %s"
-                  "(读 buff 与 g_RelaySta)" % breakpoint.text(BP_WRS),
+                  "(读 buff 与 g_RelaySta)" % breakpoint.text(("prev", "Recd_RelayFail", "Write_RecdData", 1)),
             crit="①",
-            falsify="固件不走「记录开始」支 ⇒ 走不到 %s" % breakpoint.text(BP_WRS))
+            falsify="固件不走「记录开始」支 ⇒ 走不到 %s" % breakpoint.text(("prev", "Recd_RelayFail", "Write_RecdData", 1)))
     t_start1 = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
     if r_start is not None:
         _sv = r_start.get("vars") or {}
@@ -448,16 +431,16 @@ def part_relayfail(ctx):
         for _ln in (r_start.get("injects") or []):
             print("      注入账: %s" % _ln)
         print("      注入前那一停读到: %s" % (r_start.get("at_vals") or {}))
-        _add(J, "断[A] 命令与实测不符 ⇒ 落到「记录开始」写库位置(%s)" % breakpoint.text(BP_WRS),
+        _add(J, "断[A] 命令与实测不符 ⇒ 落到「记录开始」写库位置(%s)" % breakpoint.text(("prev", "Recd_RelayFail", "Write_RecdData", 1)),
              r_start.get("ok"), r_start.get("detail") or "没命中 —— 未证",
              crit="①", obs=judge.DEBUG, trig=judge.TRIG_INJECT,
-             falsify="固件不走「记录开始」支 ⇒ 不会停到 %s" % breakpoint.text(BP_WRS))
+             falsify="固件不走「记录开始」支 ⇒ 不会停到 %s" % breakpoint.text(("prev", "Recd_RelayFail", "Write_RecdData", 1)))
         # ④ 操作后开关状态: `:1328 buff[12] = (TRUE == Get_RelaySta())? 0: 1;`
         #   `Get_RelaySta()` 的正文就是 `return g_RelaySta;` ⇒ 读全局量即是那一刻的值。
         _bv = cmd_bank.gdb_bytes(_sv.get("buff"))
         _stop_b6 = _bv[:6] if len(_bv) >= 6 else None
         _b12 = _bv[12] if len(_bv) > 12 else None
-        _sta = cmd_bank.gdb_bool(_sv.get("g_RelaySta"))
+        _sta = application.relay.gdb_bool(_sv.get("g_RelaySta"))
         _want = None if _sta is None else (0 if _sta else 1)
         _add(J, "断[A] ④a 「操作后开关状态」buff[12] 与当时的开关状态量同向",
              (_b12 == _want) if (_b12 is not None and _want is not None) else None,
@@ -480,20 +463,20 @@ def part_relayfail(ctx):
              falsify="不做这一次时无从判 —— 本记录不作为固件证据")
 
     # ---- ① ③ 串口: 第二次「记录开始」那一笔 ----
-    rows_d = cmd_bank.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
-    by_d = cmd_bank.rows_by_seq(rows_d)
-    _new_d = sorted(s for s in by_d if s > cmd_bank.rfl_top(by_c))
+    rows_d = application.relay.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
+    by_d = application.event_rows.rows_by_seq(rows_d)
+    _new_d = sorted(s for s in by_d if s > application.relay.rfl_top(by_c))
     seq_d = _new_d[-1] if _new_d else None
     t_d = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
     _add(J, "串口 第二次「记录开始」: 序号再推进一格且新行未结束",
          None if not by_d else (bool(_new_d) and by_d[seq_d]["t_end"] is None),
          "序号 %s → %s(新行 %s; 新行结束时刻=%s)"
-         % (cmd_bank.rfl_top(by_c), cmd_bank.rfl_top(by_d), _new_d or "无",
+         % (application.relay.rfl_top(by_c), application.relay.rfl_top(by_d), _new_d or "无",
             (by_d[seq_d]["t_end"] if seq_d else "-") or "(未结束)"),
          crit="①",
          falsify="第二笔「记录开始」不落库 ⇒ 序号不再推进 / 新行结束时刻不为空")
     _add(J, "串口 第二次「记录开始」行的发生时刻落在本次窗口(=当时表钟)",
-         cmd_bank.lp_in_window(by_d[seq_d]["t_start"] if seq_d else None,
+         application.event_rows.lp_in_window(by_d[seq_d]["t_start"] if seq_d else None,
                                t_start0, cmd_bank.clock_add(t_d or t_start0, 15)),
          "发生时刻=%s; 窗口=[%s, %s+15s]" % (by_d[seq_d]["t_start"] if seq_d else None,
                                              t_start0, t_d or t_start0),
@@ -501,7 +484,7 @@ def part_relayfail(ctx):
          falsify="时标取的不是当时表钟 ⇒ 落窗外")
 
     # ---- 第 5 步: 698 读回那一条的条数与时标, 与第 4 步停点上读到的记录体对拍 ----
-    _cnt5 = cmd_bank.event_area_count(ser, cmd_bank.RFL_EV_CODE, wait=WAIT)
+    _cnt5 = application.event_rows.event_area_count(ser, application.relay.RFL_EV_CODE, wait=WAIT)
     _ts_stop = _rfl_rec_ts(_stop_b6)
     _ts_wire = (by_d.get(seq_d) or {}).get("t_start") if seq_d is not None else None
     _add(J, "第 5 步 698 读回该口条数加 1、且新一条的发生时刻 == 第 4 步停点上 buff[0..5]",
@@ -517,38 +500,38 @@ def part_relayfail(ctx):
     r_end2 = None
     if have_wb:
         r_end2 = breakpoint.inject_hit(
-            g, BP_JUDGE, cmd_bank.RFL_INJ_SAME, watch=BP_WRE, watch_vars=VARS_WRE,
-            at_vars=VARS_JUDGE, timeout=HIT_TIMEOUT,
+            g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_SAME, watch=("prev", "Recd_RelayFail", "Read_CurkWh", 3), watch_vars=("buff",),
+            at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=HIT_TIMEOUT,
             label="断[A] 末段: 注入 命令=合闸·实测=合闸(一致) ⇒ 等「记录结束」写库位置 %s"
-                  "(跑完记录完整、g_FailStat[0] 停在偶数)" % breakpoint.text(BP_WRE),
+                  "(跑完记录完整、g_FailStat[0] 停在偶数)" % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)),
             crit="②",
             falsify="固件不走「记录结束」支(或那一行已有头有尾被守卫拦掉)⇒ 走不到 %s"
-                    % breakpoint.text(BP_WRE))
+                    % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)))
     t_last = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
-    rows_e = cmd_bank.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
-    by_e = cmd_bank.rows_by_seq(rows_e)
+    rows_e = application.relay.read_relayfail_rows(ser, (1, 2, 3), wait=WAIT)
+    by_e = application.event_rows.rows_by_seq(rows_e)
     if r_end2 is not None:
         print("      断[A] 末段一致: ok=%s | %s" % (r_end2.get("ok"), r_end2.get("detail")))
         print("      注入前那一停读到: %s" % (r_end2.get("at_vals") or {}))
-        _add(J, "断[A] 末段一致落到「记录结束」写库位置(%s)" % breakpoint.text(BP_WRE),
+        _add(J, "断[A] 末段一致落到「记录结束」写库位置(%s)" % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)),
              r_end2.get("ok"), r_end2.get("detail") or "没命中 —— 未证",
              crit="②", obs=judge.DEBUG, trig=judge.TRIG_INJECT,
-             falsify="固件不走「记录结束」支 ⇒ 不会停在 %s" % breakpoint.text(BP_WRE))
+             falsify="固件不走「记录结束」支 ⇒ 不会停在 %s" % breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)))
     else:
         _add(J, "断[A] 末段一致落「记录结束」一笔", None,
              "没有调试会话(或用户指定只做黑盒)⇒ 白盒这一次没做成", crit="②", obs=judge.DEBUG,
              falsify="不做这一次时无从判 —— 本记录不作为固件证据")
     _add(J, "串口 末段「记录结束」把第二笔的结束时刻补上(序号不推进)",
          None if seq_d is None or by_e.get(seq_d) is None
-         else (by_e[seq_d]["t_end"] is not None and cmd_bank.rfl_top(by_e) == cmd_bank.rfl_top(by_d)),
+         else (by_e[seq_d]["t_end"] is not None and application.relay.rfl_top(by_e) == application.relay.rfl_top(by_d)),
          "序号 %s → %s; 该行结束时刻=%s"
-         % (cmd_bank.rfl_top(by_d), cmd_bank.rfl_top(by_e),
+         % (application.relay.rfl_top(by_d), application.relay.rfl_top(by_e),
             ((by_e.get(seq_d) or {}).get("t_end") or "(未结束)") if seq_d is not None else "-"),
          crit="②",
          falsify="末段「记录结束」没补上尾巴 / 另开了一行 ⇒ 结束时刻仍为空 / 序号又推进")
 
     # ---- crit=None 的参考记录(答不出 falsify, 不进判据计数, 只进日志) ----
-    _e2 = by_e.get(cmd_bank.rfl_top(by_e)) if by_e else None
+    _e2 = by_e.get(application.relay.rfl_top(by_e)) if by_e else None
     _add(J, "参考: 跑完最新一条负荷开关误动作记录的形状(末段停在「记录结束」⇒ 应当是有头有尾)",
          None, "序号=%s 发生=%s 结束=%s" % ((_e2 or {}).get("seq"), (_e2 or {}).get("t_start") or "-",
                                            (_e2 or {}).get("t_end") or "(未结束)"), crit=None)
@@ -564,21 +547,21 @@ def part_relayfail(ctx):
     # 每一回 = 注入「不符」(落一笔「记录开始」)+ 注入「一致」(把尾巴补上) ⇒ 推进一行。
     # ⚠ 两下必须成对(有头无尾守卫 TaskRecord.c:1303-1317 在"最新一行还悬着"时不让再开新行),
     #   所以一回只推进一条, 不像 5-9/5-10 那样连发帧就能堆。
-    _old_pre = (cmd_bank.read_relayfail_rows(ser, (RF_CAP,), wait=WAIT, quiet=True) or {}).get(RF_CAP)
+    _old_pre = (application.relay.read_relayfail_rows(ser, (RF_CAP,), wait=WAIT, quiet=True) or {}).get(RF_CAP)
     _rounds = 0
     if have_wb:
         print("   第 6 步: 连造 %d 回(每回 = 一次「记录开始」+ 一次「记录结束」)" % RF_BURST)
         for k in range(1, RF_BURST + 1):
             ra = breakpoint.inject_hit(
-                g, BP_JUDGE, cmd_bank.RFL_INJ_DIFF, watch=BP_WRS, watch_vars=VARS_WRS,
-                at_vars=VARS_JUDGE, timeout=HIT_TIMEOUT, crit=None,
+                g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_DIFF, watch=("prev", "Recd_RelayFail", "Write_RecdData", 1), watch_vars=("buff", "g_RelaySta"),
+                at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=HIT_TIMEOUT, crit=None,
                 label="断[A] 第 6 步 第 %d/%d 回 「记录开始」" % (k, RF_BURST))
             if (ra or {}).get("ok") is not True:
                 print("   !! 第 6 步 第 %d 回: 「记录开始」没停到 ⇒ 连造停在这一回" % k)
                 break
             rb = breakpoint.inject_hit(
-                g, BP_JUDGE, cmd_bank.RFL_INJ_SAME, watch=BP_WRE, watch_vars=VARS_WRE,
-                at_vars=VARS_JUDGE, timeout=HIT_TIMEOUT, crit=None,
+                g, ("prev", "Run_TaskRelay", "Get_CompFlag", 4), application.relay.RFL_INJ_SAME, watch=("prev", "Recd_RelayFail", "Read_CurkWh", 3), watch_vars=("buff",),
+                at_vars=("g_RelayCmd[0]", "g_RelayFlg", "g_CompFlg[2]", "g_CompFlg[3]",               "g_FailStat[0]", "temp"), timeout=HIT_TIMEOUT, crit=None,
                 label="断[A] 第 6 步 第 %d/%d 回 「记录结束」" % (k, RF_BURST))
             if (rb or {}).get("ok") is not True:
                 print("   !! 第 6 步 第 %d 回: 「记录结束」没停到 ⇒ 连造停在这一回" % k)
@@ -587,8 +570,8 @@ def part_relayfail(ctx):
         print("   第 6 步: 连造成功 %d/%d 回" % (_rounds, RF_BURST))
     else:
         print("   !! 第 6 步要 %d 次注入 ⇒ 没有调试会话时整步不做" % RF_BURST)
-    _cnt6 = cmd_bank.event_area_count(ser, cmd_bank.RFL_EV_CODE, wait=WAIT)
-    _old_post = (cmd_bank.read_relayfail_rows(ser, (RF_CAP,), wait=WAIT, quiet=True) or {}).get(RF_CAP)
+    _cnt6 = application.event_rows.event_area_count(ser, application.relay.RFL_EV_CODE, wait=WAIT)
+    _old_post = (application.relay.read_relayfail_rows(ser, (RF_CAP,), wait=WAIT, quiet=True) or {}).get(RF_CAP)
     _cap_ok = None if _cnt6 is None else (_cnt6 == RF_CAP)
     _repl = None if (_old_pre is None or _old_post is None) else (
         (_old_pre.get("seq"), _old_pre.get("t_start")) != (_old_post.get("seq"), _old_post.get("t_start")))
@@ -623,18 +606,18 @@ def _banner():
             "白盒另停 %s(调用点)/%s(发生支写库语句首行)/%s(恢复支写库语句首行); "
             "净读的那两次: 第 1、2 步连等 %d 拍(不下注入、不发帧), 第 6 步连造 %d 回"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
-               breakpoint.text(BP_JUDGE), len(cmd_bank.RFL_INJ_DIFF),
-               breakpoint.text(BP_CALL), breakpoint.text(BP_WRS), breakpoint.text(BP_WRE),
+               breakpoint.text(("prev", "Run_TaskRelay", "Get_CompFlag", 4)), len(application.relay.RFL_INJ_DIFF),
+               breakpoint.text(("prev", "Run_TaskRelay", "Recd_RelayFail", 2)), breakpoint.text(("prev", "Recd_RelayFail", "Write_RecdData", 1)), breakpoint.text(("prev", "Recd_RelayFail", "Read_CurkWh", 3)),
                PASS_N, RF_BURST))
 
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "5-11 事件记录·负荷开关误动作(不符⇒记「记录开始」/恢复⇒把尾巴补进上一行/时标/操作后开关状态位)",
-        cmd_bank.relayfail_criteria,
+        application.relay.relayfail_criteria,
         name="5_11_relay_fail",
         parts=[("5-11 负荷开关误动作段", part_relayfail)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=cmd_bank.rfl_inject_allow())))
+                        inject_allow=application.relay.rfl_inject_allow())))

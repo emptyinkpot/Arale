@@ -80,7 +80,7 @@ def _check_break(g):
 
     撤断点只有**停住那一刻**能做(`clear_breaks` 的 ⚠), 而命中之后核正好停着 —— 所以整段
     就是"停住态进出停住态", 收尾用 `ensure_running()` 放回运行态, 否则后面串口全哑。"""
-    bp = g.break_at_func(BP_FUNC)
+    bp = g.set_break(("func", BP_FUNC))
     try:
         g.go()
         hit = g.wait_hit(WAIT_BP)

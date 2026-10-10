@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """在证什么: 载波主站那一侧的帧从 485 口进来后, 管理芯把它**中继给计量芯**、再把计量芯的应答
   转回请求来的那一口 —— 五个停点上的入参与缓冲逐字节对上(入口归属 / 转发落点 / 透传帧文 / 回程)。
 会向表写什么: 只发**只读**帧 —— 中继 698(读表钟)、中继 645(应答形态) 各若干次, 外加一帧
@@ -7,13 +7,7 @@
 跑法: `python project/tests/_test_7_2_plc_relay.py`(真串口 + 真探针)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=7; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from common import judge              # 观测种类常量 —— 本项七条判据全是断点观测
-from common import trial              # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from common.portsel import send_frame  # 发帧原语 —— 前置自证那一帧要自己发(它不是判据的一步)
-from meterlib import cmd_bank         # 帧目录 + 语义动词积木箱(每步自带打印/判 PASS·FAIL)
-from project import CURRENT           # 本工程画像(库不认表, 只有脚本认)
-from swdbg import breakpoint          # 断点级白盒; 没接探针会自动降级
-from swdbg import gdbinit             # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 HIT_WAIT = 3.0      # 每一帧发出去之后, 等断点命中的最长秒数
@@ -24,14 +18,6 @@ JOIN_EXTRA = 8.0    # 触发线程收尾的额外宽限(帧发完到线程退干
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 两个名字逐条对源码核
 # (那个变量在断点那一行赋过值没有); 写成 `cmd_bank.SOMETHING` 那种表达式就抠不出来, 等于没人核过。
 # `VARS_<X>` 只列**顶层名** —— "按 port 取哪条缓冲""取几个字节"是协议知识, 由库的 `vars_bytes()` 解。
-BP_698 = ("prev", "Analyse_698Prot", "CMD_Relay_Caculator_And_Master", 1)      # `CMD_Relay_Caculator_And_Master(port, frameLen+2, 0)` 那一句
-VARS_698 = ("port", "g_AddrLog")              # 端口归属 + 地址特征判出来的逻辑地址位
-BP_645 = ("DLT645Link.c", 484)            # 0x91/0x94/0xE1/0xE4 四档共用体的首条可执行语句
-VARS_645 = ("port", "stAddr")                 # 端口归属 + 地址判定结果
-BP_RELAY = ("Communicate.c", 1129)        # `Start_Relay_Frame` 体首条可执行 = `g_PreNum[port] = 0;`
-VARS_RELAY = ("port", "Len")                  # 转发落点(哪个口) + 转过去的字节数
-BP_BACK = ("prev", "CMD_Relay_Caculator_And_Master", "Start_Relay_Frame", 3)   # `Start_Relay_Frame(PT_485_M, Len);` —— 回程回 485 那一支
-VARS_BACK = ("Len", "port")                   # 推回 485 的字节数 + 这一停所属的端口(=PT_UARTM)
 
 # 七条判据的 (crit, F 列字母, 名) —— `_no_session` / `_abort` 逐条记 `ok=None` 时用。
 # ⚠ 每条名里的 `断[X]` **照着 F 列那四个字母写**(A=DLT698Link.c:307 中继入口, B=DLT645Link.c:484
@@ -48,7 +34,7 @@ _ITEMS = (("①", "A", "698 中继入口命中并归 485 口"),
 
 def _add(J, label, ok, why, crit, obs=judge.DEBUG):
     """记一条判据(`falsify` 按 `crit` 从库里的单点取)+ 打一行三态。"""
-    J.add(label, ok, why, crit=crit, falsify=cmd_bank.PLC_RELAY_FALSIFY[crit], obs=obs)
+    J.add(label, ok, why, crit=crit, falsify=application.plc_relay.PLC_RELAY_FALSIFY[crit], obs=obs)
     print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
 
 
@@ -74,7 +60,7 @@ def part_relay(ctx):
     print("\n===== 7-2 管理芯中继透传 (485 口注入转发给计量芯的帧) =====")
 
     # ---- 前置: 进厂内 —— 645/698 读在厂内态下才稳 ----
-    cmd_bank.enter_factory(ser)
+    ctx.enter_factory()
 
     ctx.session()
     g = ctx.g
@@ -89,9 +75,9 @@ def part_relay(ctx):
         return
 
     # ---- 五帧的帧文(协议知识在库里: 哪条地址特征走中继、645 用哪个功能码) ----
-    oad = cmd_bank.DISP_OAD
-    f698 = cmd_bank.relay_698_frame(oad)
-    f645 = cmd_bank.relay_645_frame()
+    oad = application.frame_dispatch.DISP_OAD
+    f698 = application.plc_relay.relay_698_frame(oad)
+    f645 = application.plc_relay.relay_645_frame()
     raw645 = bytes(f645).lstrip(b"\xfe")      # 收帧层丢掉 4 个前导 FE(与 7-3 同一件事)
     # ⑤ 的期望 = **收到的线上字节原样**(去 FE 那一份), 不是"数据域再加一次 0x33":
     # 解析口减过一次、转发前 DLT645Link.c:490 又加回去 —— 一减一加回到原样。⚠ 拿"线上数据域再
@@ -111,7 +97,7 @@ def part_relay(ctx):
     ukeys = tuple("g_UARTMBuf[%d]" % i for i in range(max(len(f698), len(raw645))))
     # 回程那一停读的是**回 485 的目标缓冲**(`g_RS485Buf`), 不是计量芯口那条 —— 地址 `:1100`
     # 就把它从 `g_UARTMBuf` 灌过去了。
-    bkeys = tuple("g_RS485Buf[%d]" % i for i in range(cmd_bank.DISP_BUF_DUMP))
+    bkeys = tuple("g_RS485Buf[%d]" % i for i in range(application.frame_dispatch.DISP_BUF_DUMP))
 
     # ---- 前置: 链路自证(不认领任何条目, 只为把"没命中"里的台面那一半摘出去) ----
     # 一帧**管理芯自己应答**的 698 读表钟(地址特征 = 管理芯本表, 逻辑地址位 0 ⇒ 不走中继那一支)。
@@ -120,7 +106,7 @@ def part_relay(ctx):
     _ctl = cmd_bank.frame_698(cmd_bank.build_read_apdu(0x03, oad))
     print("\n   前置 链路自证帧(管理芯自答, 不判条目) %d 字节: %s"
           % (len(_ctl), _ctl.hex(" ").upper()))
-    _rx = bytes(send_frame(ser, _ctl, wait=HIT_WAIT, tag="relay_preflight",
+    _rx = bytes(send_frame(ser, _ctl, wait=application.lamp.HIT_WAIT, tag="relay_preflight",
                            what="前置链路自证: 管理芯自答的 698 读表钟") or b"")
     # ⚠ 判"答了没有"**先剥前导 0xFE**: 线上那条应答是 `FE FE FE FE 68 …`(4 个前导里 1 个由
     #   `OpenTx_UART4` 直接写、3 个由发送空中断写)。拿 `startswith(b"\x68")` 判, 答得再好也判成
@@ -132,8 +118,8 @@ def part_relay(ctx):
         return
 
     # ---- 第 1 帧 698: ① 中继入口 ----
-    r1 = g.with_trigger(BP_698, cmd_bank.send_relay_698, ser, f698, oad, timeout=HIT_WAIT,
-                        _join=JOIN_EXTRA, _vars=VARS_698 + pkeys698,
+    r1 = g.with_trigger(("prev", "Analyse_698Prot", "CMD_Relay_Caculator_And_Master", 1), application.plc_relay.send_relay_698, ser, f698, oad, timeout=application.lamp.HIT_WAIT,
+                        _join=application.lamp.JOIN_EXTRA, _vars=("port", "g_AddrLog") + pkeys698,
                         _pair_name="7-2 第 1 帧 中继 698")
     h1, v1 = r1.get("hit"), r1.get("vars") or {}
     if h1 is None and r1.get("error") is None:
@@ -141,7 +127,7 @@ def part_relay(ctx):
         _add(J, "断[A] ① 698 中继入口命中并归 485 口", False,
              "中继 698 帧(地址特征 %02X)发出后 %.1fs 内 %s 没命中 ⇒ 这帧**没被认成"
              "转发给计量芯的帧**(逻辑地址位没取到, 或在更早的地方就被丢掉/自己应答了)"
-             % (CURRENT.MANAGE_AF | cmd_bank.RELAY_AF_LOGIC, HIT_WAIT, breakpoint.text(BP_698)),
+             % (CURRENT.MANAGE_AF | application.plc_relay.RELAY_AF_LOGIC, application.lamp.HIT_WAIT, breakpoint.text(("prev", "Analyse_698Prot", "CMD_Relay_Caculator_And_Master", 1))),
              crit="①")
     elif h1 is None:
         _add(J, "断[A] ① 698 中继入口命中并归 485 口", None,
@@ -150,45 +136,45 @@ def part_relay(ctx):
     else:
         print("   [白盒] 断[A] 第 1 帧 停在 %s | port=%s | g_AddrLog=%s"
               % (h1.where(), v1.get("port"), v1.get("g_AddrLog")))
-        got1 = cmd_bank.vars_bytes(v1, pkeys698)
+        got1 = application.spi_link.vars_bytes(v1, pkeys698)
         print("   [白盒] 解析层拿到的 %d 字节 = %s"
               % (len(f698), got1.hex(" ").upper() if got1 else "(读不全)"))
-        port1 = cmd_bank.kwh_num(v1.get("port"))
-        _add(J, "断[A] ① 698 中继入口命中并归 485 口", port1 == cmd_bank.DISP_PORT_485,
+        port1 = application.energy.kwh_num(v1.get("port"))
+        _add(J, "断[A] ① 698 中继入口命中并归 485 口", port1 == application.frame_dispatch.DISP_PORT_485,
              "%s 在 %.1fs 内命中(停在 %s); 入参 port=%s(期望 %d=PT_485_M); "
              "g_AddrLog=%s(置位就该是 1); 这帧的地址特征 = %02X"
-             % (breakpoint.text(BP_698), HIT_WAIT, h1.where(), v1.get("port"),
-                cmd_bank.DISP_PORT_485, v1.get("g_AddrLog"),
-                CURRENT.MANAGE_AF | cmd_bank.RELAY_AF_LOGIC),
+             % (breakpoint.text(("prev", "Analyse_698Prot", "CMD_Relay_Caculator_And_Master", 1)), application.lamp.HIT_WAIT, h1.where(), v1.get("port"),
+                application.frame_dispatch.DISP_PORT_485, v1.get("g_AddrLog"),
+                CURRENT.MANAGE_AF | application.plc_relay.RELAY_AF_LOGIC),
              crit="①")
 
     # ---- 第 2 帧 698: ② 转发动作 + ③ 转发帧文 ----
-    r2 = g.with_trigger(BP_RELAY, cmd_bank.send_relay_698, ser, f698, oad, timeout=HIT_WAIT,
-                        _join=JOIN_EXTRA, _vars=VARS_RELAY + ukeys,
+    r2 = g.with_trigger(("Communicate.c", 1129), application.plc_relay.send_relay_698, ser, f698, oad, timeout=application.lamp.HIT_WAIT,
+                        _join=application.lamp.JOIN_EXTRA, _vars=("port", "Len") + ukeys,
                         _pair_name="7-2 第 2 帧 中继 698(转发落点)")
     h2, v2 = r2.get("hit"), r2.get("vars") or {}
     if h2 is None:
         print("   [白盒] 第 2 帧发出后 %.1fs 内没等到 %s 命中"
-              % (HIT_WAIT, breakpoint.text(BP_RELAY)))
+              % (application.lamp.HIT_WAIT, breakpoint.text(("Communicate.c", 1129))))
         _o2 = None if r2.get("error") else False
         _d2 = ("触发那一侧抛了异常, 帧可能没发出去: %s ⇒ 本次没做成" % r2.get("error")
                if _o2 is None else
                "第 2 帧(同一条中继 698)发出后 %.1fs 内 %s 没命中 ⇒ 转发动作**没有被调到**"
                " —— 要么 ① 那一支根本没往下走, 要么 %s 的落点条件不成立(计量芯口不在空闲态)"
-               % (HIT_WAIT, breakpoint.text(BP_RELAY), breakpoint.text(BP_698)))
+               % (application.lamp.HIT_WAIT, breakpoint.text(("Communicate.c", 1129)), breakpoint.text(("prev", "Analyse_698Prot", "CMD_Relay_Caculator_And_Master", 1))))
         for _c, _t in (("②", "698 转发动作发生"), ("③", "698 转发帧文正确")):
             _add(J, "断[C] %s %s" % (_c, _t), _o2, _d2, crit=_c)
     else:
         print("   [白盒] 断[C] 第 2 帧 停在 %s | port=%s | Len=%s"
               % (h2.where(), v2.get("port"), v2.get("Len")))
-        port2, len2 = cmd_bank.kwh_num(v2.get("port")), cmd_bank.kwh_num(v2.get("Len"))
+        port2, len2 = application.energy.kwh_num(v2.get("port")), application.energy.kwh_num(v2.get("Len"))
         _add(J, "断[C] ② 698 转发动作发生",
-             port2 == cmd_bank.RELAY_PORT_METER and len2 == len(f698),
+             port2 == application.plc_relay.RELAY_PORT_METER and len2 == len(f698),
              "转发动作被调到(落在 %s), 入参 port=%s(期望 %d=PT_UARTM 计量芯口) / Len=%s(期望 %d)"
-             % (h2.where(), v2.get("port"), cmd_bank.RELAY_PORT_METER, v2.get("Len"), len(f698)),
+             % (h2.where(), v2.get("port"), application.plc_relay.RELAY_PORT_METER, v2.get("Len"), len(f698)),
              crit="②")
 
-        gotu = cmd_bank.vars_bytes(v2, ukeys[:len(f698)]) if len2 == len(f698) else None
+        gotu = application.spi_link.vars_bytes(v2, ukeys[:len(f698)]) if len2 == len(f698) else None
         if gotu is None:
             _add(J, "断[C] ③ 698 转发帧文正确", None,
                  "计量芯口缓冲这一次没读全(或 Len 不是 %d, 读的区间没对齐) ⇒ 本次没做成"
@@ -201,49 +187,49 @@ def part_relay(ctx):
                     "全等" if same3 else "**不等**"), crit="③")
 
     # ---- 第 3 帧 645: ④ 透传入口 ----
-    r3 = g.with_trigger(BP_645, cmd_bank.send_relay_645, ser, f645, timeout=HIT_WAIT,
-                        _join=JOIN_EXTRA, _vars=VARS_645 + pkeys645,
+    r3 = g.with_trigger(("DLT645Link.c", 484), application.plc_relay.send_relay_645, ser, f645, timeout=application.lamp.HIT_WAIT,
+                        _join=application.lamp.JOIN_EXTRA, _vars=("port", "stAddr") + pkeys645,
                         _pair_name="7-2 第 3 帧 中继 645")
     h3, v3 = r3.get("hit"), r3.get("vars") or {}
     if h3 is None and r3.get("error") is None:
         _add(J, "断[B] ④ 645 透传入口命中并归 485 口", False,
              "中继 645 帧(CMD 0x%02X, 地址=本表地址)发出后 %.1fs 内 %s 没命中 ⇒ 这帧**没进"
              " 0x91/0x94/0xE1/0xE4 四档共用那段体**(功能码没分派到它, 或地址没判成 ADR_ABS)"
-             % (cmd_bank.RELAY_CMD_645_REPLY, HIT_WAIT, breakpoint.text(BP_645)), crit="④")
+             % (application.plc_relay.RELAY_CMD_645_REPLY, application.lamp.HIT_WAIT, breakpoint.text(("DLT645Link.c", 484))), crit="④")
     elif h3 is None:
         _add(J, "断[B] ④ 645 透传入口命中并归 485 口", None,
              "触发那一侧抛了异常, 帧可能没发出去: %s ⇒ 本次没做成" % r3.get("error"), crit="④")
     else:
-        got3 = cmd_bank.vars_bytes(v3, pkeys645)
+        got3 = application.spi_link.vars_bytes(v3, pkeys645)
         print("   [白盒] 断[B] 第 3 帧 停在 %s | port=%s | stAddr=%s"
               % (h3.where(), v3.get("port"), v3.get("stAddr")))
         print("   [白盒] 解析口拿到的 %d 字节 = %s"
               % (len(raw645), got3.hex(" ").upper() if got3 else "(读不全)"))
-        port3 = cmd_bank.kwh_num(v3.get("port"))
-        _add(J, "断[B] ④ 645 透传入口命中并归 485 口", port3 == cmd_bank.DISP_PORT_485,
+        port3 = application.energy.kwh_num(v3.get("port"))
+        _add(J, "断[B] ④ 645 透传入口命中并归 485 口", port3 == application.frame_dispatch.DISP_PORT_485,
              "%s 在 %.1fs 内命中(停在 %s); 入参 port=%s(期望 %d=PT_485_M); "
              "地址判定 stAddr=%s(ADR_ABS 才进这个 if); 解析口拿到 %s"
-             % (breakpoint.text(BP_645), HIT_WAIT, h3.where(), v3.get("port"),
-                cmd_bank.DISP_PORT_485, v3.get("stAddr"),
+             % (breakpoint.text(("DLT645Link.c", 484)), application.lamp.HIT_WAIT, h3.where(), v3.get("port"),
+                application.frame_dispatch.DISP_PORT_485, v3.get("stAddr"),
                 got3.hex(" ").upper() if got3 else "(读不全)"),
              crit="④")
 
     # ---- 第 4 帧 645: ⑤ 透传帧文正确 ----
-    r4 = g.with_trigger(BP_RELAY, cmd_bank.send_relay_645, ser, f645, timeout=HIT_WAIT,
-                        _join=JOIN_EXTRA, _vars=VARS_RELAY + ukeys,
+    r4 = g.with_trigger(("Communicate.c", 1129), application.plc_relay.send_relay_645, ser, f645, timeout=application.lamp.HIT_WAIT,
+                        _join=application.lamp.JOIN_EXTRA, _vars=("port", "Len") + ukeys,
                         _pair_name="7-2 第 4 帧 中继 645(转发落点)")
     h4, v4 = r4.get("hit"), r4.get("vars") or {}
     if h4 is None and r4.get("error") is None:
         _add(J, "断[C] ⑤ 645 透传帧文正确", False,
              "第 4 帧(同一条中继 645)发出后 %.1fs 内 %s 没命中 ⇒ 转发动作**没有被调到**"
              " —— 要么 ④ 那一支根本没往下走, 要么 %s 的落点条件不成立(计量芯口不在空闲态)"
-             % (HIT_WAIT, breakpoint.text(BP_RELAY), breakpoint.text(BP_645)), crit="⑤")
+             % (application.lamp.HIT_WAIT, breakpoint.text(("Communicate.c", 1129)), breakpoint.text(("DLT645Link.c", 484))), crit="⑤")
     elif h4 is None:
         _add(J, "断[C] ⑤ 645 透传帧文正确", None,
              "触发那一侧抛了异常, 帧可能没发出去: %s ⇒ 本次没做成" % r4.get("error"), crit="⑤")
     else:
-        len4 = cmd_bank.kwh_num(v4.get("Len"))
-        got4 = cmd_bank.vars_bytes(v4, ukeys[:len(exp645)]) if len4 == len(exp645) else None
+        len4 = application.energy.kwh_num(v4.get("Len"))
+        got4 = application.spi_link.vars_bytes(v4, ukeys[:len(exp645)]) if len4 == len(exp645) else None
         if got4 is None:
             _add(J, "断[C] ⑤ 645 透传帧文正确", None,
                  "计量芯口缓冲这一次没读全(或 Len=%s 不是 %d[=645 帧去 FE 后的长度], 读的区间"
@@ -260,8 +246,8 @@ def part_relay(ctx):
     #   答回来的东西在 `:1096 else if (port == PT_UARTM)` 那一支里被搬回 485。停的那一句
     #   `Start_Relay_Frame(PT_485_M, Len);` 端口是**写死在参数里的字面量**, 所以"命中"本身
     #   就答了"回到的是 485 那一口"(回载波口的是 :1120, 另一行, 停不到这儿)。
-    r5 = g.with_trigger(BP_BACK, cmd_bank.send_relay_698, ser, f698, oad, timeout=BACK_WAIT,
-                        _join=JOIN_EXTRA, _vars=VARS_BACK + bkeys,
+    r5 = g.with_trigger(("prev", "CMD_Relay_Caculator_And_Master", "Start_Relay_Frame", 3), application.plc_relay.send_relay_698, ser, f698, oad, timeout=BACK_WAIT,
+                        _join=application.lamp.JOIN_EXTRA, _vars=("Len", "port") + bkeys,
                         _pair_name="7-2 第 5 帧 中继 698(等回程)")
     h5, v5 = r5.get("hit"), r5.get("vars") or {}
     back5 = b""
@@ -274,7 +260,7 @@ def part_relay(ctx):
         # 计量芯, 那之后应答没被转回 485 就是整表这一路不通 ⇒ 判不通过。前面就断了(一个转发
         # 落点都没命中)时, 回程根本没被走到, 这一条无从谈起 ⇒ 记"没做成"(本轮的账已由 ②⑤ 认领)。
         _fwd = (h2 is not None) or (h4 is not None)
-        _why5 = ("%s 在 %.1fs 内没命中" % (breakpoint.text(BP_BACK), BACK_WAIT)
+        _why5 = ("%s 在 %.1fs 内没命中" % (breakpoint.text(("prev", "CMD_Relay_Caculator_And_Master", "Start_Relay_Frame", 3)), BACK_WAIT)
                  if h5 is None else "命中后读变量出错: %s" % r5.get("error"))
         _tail5 = ("; 485 口这一次收到 %d 字节: %s" % (len(back5), back5.hex(" ").upper())
                   if back5 else "; 485 口这一次没收到任何字节")
@@ -299,18 +285,18 @@ def part_relay(ctx):
              "%s 在 %.1fs 内命中(停在 %s): 这一句是 Start_Relay_Frame(PT_485_M, Len), "
              "端口是字面量 ⇒ 这条应答回到的是 485 那一口(请求的来向); "
              "485 口总共收到 %d 字节: %s"
-             % (breakpoint.text(BP_BACK), BACK_WAIT, h5.where(), len(back5),
+             % (breakpoint.text(("prev", "CMD_Relay_Caculator_And_Master", "Start_Relay_Frame", 3)), BACK_WAIT, h5.where(), len(back5),
                 back5.hex(" ").upper() if back5 else "(串口这一侧没收到, 但断点先命中了)"),
              crit="⑥")
 
-        len5 = cmd_bank.kwh_num(v5.get("Len"))
-        got5 = cmd_bank.vars_bytes(v5, bkeys[:len5]) if (len5 and len5 <= len(bkeys)) else None
+        len5 = application.energy.kwh_num(v5.get("Len"))
+        got5 = application.spi_link.vars_bytes(v5, bkeys[:len5]) if (len5 and len5 <= len(bkeys)) else None
         if got5 is None:
             _add(J, "断[D] ⑦ 回程推的字节数对得上那条应答帧", None,
                  "Len=%s 读不出或大于一次能读的 %d 字节 ⇒ 本次没做成"
                  % (v5.get("Len"), len(bkeys)), crit="⑦")
         else:
-            self5 = cmd_bank.reply_frame_len(got5)
+            self5 = application.plc_relay.reply_frame_len(got5)
             if self5 is None:
                 _add(J, "断[D] ⑦ 回程推的字节数对得上那条应答帧", None,
                      "推回 485 的头 %d 字节 %s 认不出帧头(645 要 [7]==0x68, 698 要 [0]==0x68)"
@@ -333,7 +319,7 @@ def _banner():
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
-        "7-2 载波·管理芯中继透传", cmd_bank.plc_relay_criteria,
+        "7-2 载波·管理芯中继透传", application.plc_relay.plc_relay_criteria,
         name="7_2_plc_relay", parts=[("7-2 管理芯中继透传段", part_relay)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ **本脚本只有断点观测**: 七条判据读的全是停住那一刻的入参/全局量 —— 五帧是**发出去**的,

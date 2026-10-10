@@ -55,6 +55,7 @@ from common.cli import guard_argv
 from common import faultlog
 from common import judge
 from common import runlog
+from common.meter_session import MeterSession
 
 Judge = judge.Judge
 
@@ -80,6 +81,20 @@ class Ctx(object):
         self.J = run.J
         self.waived = run.waived
         self.state = {}
+
+    @property
+    def meter(self):
+        """当前测试的统一串口会话；与 ctx.ser 指向同一个已打开串口。"""
+        return self._run.meter
+
+    def enter_factory(self):
+        return self.meter.enter_factory()
+
+    def read_clock(self, chip='计量芯', **kwargs):
+        return self.meter.read_clock(chip=chip, **kwargs)
+
+    def set_clock(self, target, chip='计量芯', **kwargs):
+        return self.meter.set_clock(target, chip=chip, **kwargs)
 
     # ---- 会话(断点观测) ----
     @property
@@ -206,6 +221,7 @@ class _Run(object):
         self.waived = waived
         self.gdb = gdb
         self.ser = None
+        self.meter = None
         self.session_obj = None
         self.session_kw = dict(session_kw or {})
 
@@ -225,7 +241,9 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb", "--observe")
     """跑完一个子项并返回**退出码**。
 
     · `title`      = 子项标题(进账本表头)
-    · `criteria`   = **测试前定死**的预设条目(库导出的 `CB.<子项>_criteria`)
+    · `criteria`   = **测试前定死**的预设条目(库导出的 `CB.<子项>_criteria`)。**返回空 = 纯采集**
+      子项(不设判据, 如 4-6): 不出「本次范围/观测/总」那三行 —— 条目表空的, 那三行是空话;
+      退出码只说"这轮采到没采到"(有 FAIL → 1 / 没拿到实测凭据 → 2 / 否则 0)
     · `name`       = 日志短名(`log/<name>_<日期>_<时刻>.log`)
     · `parts`       = `[(标签, fn(ctx)), …]` —— 一个子项的**全部**条目都在这份清单里, 一行一段
     · `gdb`        = `swdbg.breakpoint` 模块(不传 = 纯黑盒)。**由脚本传**不是洁癖: 本模块不许 import swdbg
@@ -262,7 +280,11 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb", "--observe")
         _obs = tuple(obs) if obs else (judge.SERIAL, judge.DEBUG)
         # 只有"本子项本来就有断点观测"时, `--no-gdb` 才排除得掉一样东西。
         _drop_debug = waived and judge.DEBUG in _obs
-        J = Judge(title, criteria(),
+        _crit = criteria()
+        # 预设条目为空 ⇒ 本子项**不设判据**(纯采集, 全仓只有 4-6): 账本那三行对它全是空话,
+        # 「判据: 满足 0/0」读起来像"未定论", 其实是"这子项压根不判"。
+        _collect = not _crit
+        J = Judge(title, _crit,
                   obs=(tuple(o for o in _obs if o != judge.DEBUG) if _drop_debug else _obs),
                   skipped=[(judge.DEBUG, obs_waived_note)] if _drop_debug else [],
                   phase=judge.PHASE_OBSERVE if "--observe" in sys.argv else judge.PHASE_ENFORCE)
@@ -271,6 +293,7 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb", "--observe")
             print(banner)
         try:
             run.ser = _open_serial()
+            run.meter = MeterSession.attach(run.ser)
         except Exception as exc:
             # 口都开不出来 ⇒ 这一轮**没有表可跑**。段一行都不跑, 记录也不许留在 `log/` 根下
             # (见本文件头「实测凭据」) —— 挪走发生在 `with` 之后(那时文件已关)。
@@ -313,13 +336,34 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb", "--observe")
                         # 收尾段出错不许顶掉本轮的结论, 也不许静默: 那一行"表可能没恢复原状"必须看得见。
                         print("      · 收尾段「%s」抛了异常: %s: %s —— 表可能没恢复原状, 请人工核"
                               % (_label, type(exc).__name__, exc))
-                run.ser.close()
+                if run.meter is not None:
+                    run.meter.close()
+                else:
+                    run.ser.close()
                 _bench("结束", run.ser, g)
         # 汇总在 `finally` **之外**: 提前结束的那条路(段抛 Stop / 口没开成)也要带上结论。
-        for line in J.summary():
-            print(line)
-        print("== %s 退出码: %d  (总: %s) ==" % (name, J.exit_code(), J.status()))
-        code = J.exit_code()
+        if _collect:
+            # 纯采集子项: 条目表是空的 ⇒ 不出总账。但**降级、FAIL、没做成**是台面/固件的事实,
+            # 照旧显形(不印它们等于拿"没设条目"顺手把真问题也抹了)。退出码只说"这轮采到没采到":
+            # 有 FAIL → 1 / 有没做成 或 没拿到实测凭据 → 2 / 否则 0。
+            print("== %s | 纯采集: 无预设条目, 不出总账 ==" % title)
+            for d in J.degradations:
+                print("   [降级] %s —— %s" % (d.get("what"), d.get("detail")))
+            for r in J.records:
+                if r.get("ok") is not True:
+                    print("   [%s] %s —— %s" % ("FAIL" if r.get("ok") is False else "没做成",
+                                                r.get("name"), r.get("detail")))
+            bad = any(r.get("ok") is False for r in J.records)
+            undone = any(r.get("ok") is None for r in J.records)
+            code = 1 if bad else (2 if (undone or unproven is not None) else 0)
+            # 这行是日志索引的取数口(`runlog.scan` 认 `退出码:`), 纯采集也要留 —— 不留的话这轮在
+            # 盘点里就没有退出码, 与"文件被截断"分不开。
+            print("== %s 退出码: %d ==" % (name, code))
+        else:
+            for line in J.summary():
+                print(line)
+            print("== %s 退出码: %d  (总: %s) ==" % (name, J.exit_code(), J.status()))
+            code = J.exit_code()
     # `with` 之后: 两个文件都关了, 这时才挪得动。没拿到实测凭据的一律挪出 `log/` 根 ——
     # 那个名字空间只装"口后面确实是本表"的跑次(判据在 `common.portsel.live_proof`)。
     if unproven is not None:

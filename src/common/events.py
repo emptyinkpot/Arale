@@ -123,7 +123,7 @@ def _sess():
 class _Session:
     """一路事件文件。`bind()` 造它, `unbind()` 关它。"""
 
-    __slots__ = ("path", "fh", "stamp", "seq", "dropped", "full", "fail", "why")
+    __slots__ = ("path", "fh", "stamp", "seq", "dropped", "full", "fail", "why", "bag")
 
     def __init__(self, path, fh, stamp):
         self.path = path
@@ -134,6 +134,7 @@ class _Session:
         self.full = False       # 撞过 MAX_EVENTS
         self.fail = 0           # 写失败/不可序列化的次数
         self.why = ""           # 最后一次失败的原因(只留第一条, 免得同一个病刷屏)
+        self.bag = {}           # 本次跑的贯通存储区; 见 `store()`
 
 
 def enabled():
@@ -314,6 +315,20 @@ def unbind(token=None):
 def depth():
     """现在压着几层("有没有忘了解绑"的查法)。"""
     return len(_STACK)
+
+
+def store():
+    """栈顶那一路的**贯通存储区** —— 一块普通 `dict`, 活到这一路 `unbind` 为止; 没绑定 ⇒ `None`。
+
+    它是给"**采集期间随手记下、收尾才汇总**"的那种数据准备的: 记的人与读的人隔了几百行,
+    中间又不该借账本(`Judge.records`)传 —— 借了的话, 那些留痕会被 `judge.decide` 照单收进
+    结论(它只看 `ok is False`, 不看 `crit`), 于是"一条留痕"能决定整轮成败。
+
+    ⚠ **本模块不看里面装什么**: 不设键、不定形、不读、不判 —— 它就是一只能跨整段脚本的箱子。
+      谁往里放判定语义, 谁就把"轻量留痕"又变成了第二套判据; 那正是 `Judge` 该干的活。
+    """
+    s = _sess()
+    return None if s is None else s.bag
 
 
 def _close(s):

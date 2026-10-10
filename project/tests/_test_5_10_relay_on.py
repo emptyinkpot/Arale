@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """在证什么: 645 0x1C 合闸进管理芯之后 —— 命令状态落到合闸方向(不低于 ST_RelayOn); 许可判定通过时
   『合闸』口 30200B0A 推进一条、写库位置真走到 Recd_CtrlRelay 的落库那一句(id=ID_RelayOn、
   记录体里操作者代码非空); 判定闭锁时不落库且 g_RelayBlk 置位。
@@ -8,13 +8,7 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=6; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
   差别只在命令帧的操作字)。
 """
-from common import judge            # 观测种类常量(断点那几条证据标 DEBUG)
-from common import trial            # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木箱(每步自带打印)
-from meterlib import watch           # AA80 读内存(本脚本显式读的那几步就用它)
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读局部量); 没接 J-Link → open_or_none→None
-from swdbg import gdbinit            # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
 OP = "合"                 # 645 0x1C 操作字 0x1C = 直接合闸
@@ -41,16 +35,12 @@ REC_ID = "ID_RelayOn"    # 第 2 步期望的 id 枚举名 —— Recd_CtrlRelay
 #   调用之前 —— 那一处正是 `0xFF == Get_CompFlag(CMP_075Un, 4)`(:284)。
 #   ⚠ 第 1 步原文要读的 `C_75Un` 读不到: 它是编译期宏(TaskMetering.c:51 `C_75Un (TAB_Standard.Un * 75)`),
 #     不是变量, 两条白盒通路都按名字取不到 —— 所以这一停读的是判据里另外那一个量 `g_PlcState`。
-BP_GATE = ("prev", "Run_TaskRelay", "Get_CompFlag", 1)
-VARS_GATE = ("g_PlcState",)     # 判据左半(模块未插 0xFFFFFFFF / 停止通讯 低 4 位为 0)
 #
 # 第 2 步那个落点 = 落库那一句(`Write_RecdData(id, &buff[0], 0, LEN_RelayOff, 0)` @TaskRecord.c:1277):
 #   走到这里 buff[0..40] 已经填满(时刻 :1266 / 操作者与发生源 :1267 / 六种电能 :1268-1273),
 #   所以第 2 步要读的四段在**同一个停点**上一次读全。
 # ⚠ 不落在 :1253 那一句: 那里只有 `id` 可读, buff 还是空的; 也不落在 Read_CurkWh 那六句上:
 #   要读的是"落库那一条的完整记录体", 不是某一次电能读回。
-BP_REC = ("prev", "Recd_CtrlRelay", "Write_RecdData", 1)
-VARS_REC = ("id", "buff")
 #   `id`(ST_SwOn 时是 ID_RelayOn)与 `buff` 都是 Recd_CtrlRelay 的函数内量。
 #   合闸期望 `id=ID_RelayOn`; 拉闸那边期望 `ID_RelayOff`(见 _test_5_9_relay_off.py)。
 
@@ -58,7 +48,7 @@ VARS_REC = ("id", "buff")
 # `③命中` 是**断点那一次**的 falsify(挂在合闸那一帧上), 其余是各自那一条的。
 FALSIFY = {
     "③命中": "命令被受理而固件不走 `Recd_CtrlRelay`(或落库前 return)⇒ 不会停在 %s"
-             % (breakpoint.text(BP_REC)),
+             % (breakpoint.text(("prev", "Recd_CtrlRelay", "Write_RecdData", 1))),
     "①": "0x1C 没进 Run_TaskRelay(:278 Upd_RelayCmd 未执行)或操作字解错方向 ⇒ "
          "g_RelayCmd[0] 停在原值/落到反方向",
     "②": "固件把方向判错(拉当成合)、action 传了第三个值(OTHER)或 id 取错那一支 ⇒ "
@@ -98,7 +88,7 @@ def _rec_ts(b6):
     内部 6 字节是**秒 分 时 日 月 年**(TaskTime.c:364 `Get_MeterTime` 的注释写明 `HEX码,秒分时日月年`),
     年那 1 字节是 2000 起的偏移; 线上是 `1C <年2B大端> <月> <日> <时> <分> <秒>`。所以两边**本来就该
     逐字段相等** —— 不是"字形不同无从比"。全 0 的年月日与 0xFF 的月日各是一类"空时刻", 线上编成 0/0xFFFF。
-    ⚠ 不复用 `cmd_bank.frez_expect_ts`: 那个是冻结记录用的, 把秒**写死成 00**, 拿来比事件记录会把
+    ⚠ 不复用 `frez_expect_ts`: 那个是冻结记录用的, 把秒**写死成 00**, 拿来比事件记录会把
       秒那一位永远比错。
     """
     if not b6 or len(b6) < 6:
@@ -134,20 +124,20 @@ def part_relay(ctx):
         gdbinit.build(ctx.g)
     g = ctx.g
     have_wb = g is not None
-    ev = cmd_bank.RELAY_EVENT[OP]
+    ev = application.relay.RELAY_EVENT[OP]
 
     # ---- 阶段一(基线): 进厂内 → 判动作许可 → 读命令状态/表钟/本方向事件口 ----
     # 进厂内: 记录读回受安全判定管(5-3 实踩: 厂外读记录会被打回), 且 0x1C 本身要过密码判定。
-    cmd_bank.enter_factory(ser)
+    ctx.enter_factory()
     allowed, why_gate = cmd_bank.relay_gate_decode(
         watch.watch_vars(ser, ["g_CompFlg"], tag="继电器动作许可 判前", wait=WAIT).get("g_CompFlg"))
     cmd_pre = _byte0(watch.watch_vars(ser, ["g_RelayCmd"], tag="g_RelayCmd 判前", wait=WAIT).get("g_RelayCmd"))
     t0 = cmd_bank.read_clock(ser, quiet=True)
     pre = cmd_bank.read_event_row(ser, ev, 1, wait=WAIT)
-    cnt_pre = cmd_bank.event_area_count(ser, ev)
+    cnt_pre = application.event_rows.event_area_count(ser, ev)
     print("   前置: 继电器动作许可 %s —— %s" % ("通" if allowed else "闭锁", why_gate))
     print("   基线: 表钟=%s | g_RelayCmd[0]=%s | %s 最新一条=%s | 条数=%s"
-          % (t0, cmd_bank.n8txt(cmd_pre), ev, (pre or {}).get("ts"),
+          % (t0, application.relay.n8txt(cmd_pre), ev, (pre or {}).get("ts"),
              "读不出" if cnt_pre is None else cnt_pre))
 
     # ---- 阶段二(第 1 步): 发第 1 回 0x1C, 停在三条判据那一句, 读判据里那个量 ----
@@ -155,22 +145,22 @@ def part_relay(ctx):
         cmd_bank.ctrl_relay(ser, OP, delay=RELAY_DELAY, wait=WAIT)     # fn 是纯动作, 不取值
 
     # 没会话(`g is None`)时它照样把 `do_cmd` 发出去, 只是返回 None(黑盒那一半不许跟着降级)。
-    r_gate = breakpoint.fire_hit(g, BP_GATE, do_cmd,
+    r_gate = breakpoint.fire_hit(g, ("prev", "Run_TaskRelay", "Get_CompFlag", 1), do_cmd,
                         label="断[G] 645 0x1C %s(第 1 回) → 停在三条判据那一句 %s(读 %s)"
-                              % (ev, breakpoint.text(BP_GATE), " 与 ".join(VARS_GATE)),
-                        vars=VARS_GATE, crit=None)
-    cnt_gate = cmd_bank.event_area_count(ser, ev)
+                              % (ev, breakpoint.text(("prev", "Run_TaskRelay", "Get_CompFlag", 1)), " 与 ".join(("g_PlcState",))),
+                        vars=("g_PlcState",), crit=None)
+    cnt_gate = application.event_rows.event_area_count(ser, ev)
 
     # ---- 阶段三(第 2 步): 发第 2 回 0x1C, 停在落库那一句, 读 id 与记录体四段 ----
-    r_rec = breakpoint.fire_hit(g, BP_REC, do_cmd,
+    r_rec = breakpoint.fire_hit(g, ("prev", "Recd_CtrlRelay", "Write_RecdData", 1), do_cmd,
                         label="断[A] 645 0x1C %s(第 2 回) → 停在落库那一句 %s(读 id 与记录体)"
-                              % (ev, breakpoint.text(BP_REC)),
-                        vars=VARS_REC, crit="③", falsify=FALSIFY["③命中"])
+                              % (ev, breakpoint.text(("prev", "Recd_CtrlRelay", "Write_RecdData", 1))),
+                        vars=("id", "buff"), crit="③", falsify=FALSIFY["③命中"])
     cmd_post = _byte0(watch.watch_vars(ser, ["g_RelayCmd"], tag="g_RelayCmd 触发后", wait=WAIT).get("g_RelayCmd"))
 
     # ---- 阶段四(第 3 步): 698 读本方向事件口, 与阶段一的基线比对 ----
     post = cmd_bank.read_event_row(ser, ev, 1, wait=WAIT)
-    cnt_post = cmd_bank.event_area_count(ser, ev)
+    cnt_post = application.event_rows.event_area_count(ser, ev)
 
     # ---- 第 1 步那一停的记账(判据那一句读到的那一个量; 不认领判据条目) ----
     # `C_75Un` 是宏读不到, 读的是判据里另外那一个量 —— 它与 AA80 那边读到的 `g_CompFlg` 合起来
@@ -188,13 +178,13 @@ def part_relay(ctx):
 
     # ---- ① 命令方向落了没有(AA80 直读 g_RelayCmd[0]; 它在许可判定之前执行, 闭锁时照样能判) ----
     if cmd_post is None:
-        ctx.J.add("继电器命令状态 g_RelayCmd[0] 落在本方向(%s)" % cmd_bank.RELAY_CMD_DIR[OP], None,
-                  "AA80 读不到 g_RelayCmd(基线=%s) ⇒ 这一次没做成" % cmd_bank.n8txt(cmd_pre),
+        ctx.J.add("继电器命令状态 g_RelayCmd[0] 落在本方向(%s)" % application.relay.RELAY_CMD_DIR[OP], None,
+                  "AA80 读不到 g_RelayCmd(基线=%s) ⇒ 这一次没做成" % application.relay.n8txt(cmd_pre),
                   crit="①", falsify="不做这一次时无从判 —— 本记录不作为固件证据")
     else:
-        ok1 = cmd_post >= cmd_bank.ST_RELAY_ON      # 合闸方向 = 不低于 ST_RelayOn(见 relay_on_criteria ①)
-        ctx.J.add("继电器命令状态 g_RelayCmd[0] 落在本方向(%s)" % cmd_bank.RELAY_CMD_DIR[OP], ok1,
-                  "g_RelayCmd[0] %s→%s" % (cmd_bank.n8txt(cmd_pre), cmd_bank.n8txt(cmd_post)),
+        ok1 = cmd_post >= application.relay.ST_RELAY_ON      # 合闸方向 = 不低于 ST_RelayOn(见 relay_on_criteria ①)
+        ctx.J.add("继电器命令状态 g_RelayCmd[0] 落在本方向(%s)" % application.relay.RELAY_CMD_DIR[OP], ok1,
+                  "g_RelayCmd[0] %s→%s" % (application.relay.n8txt(cmd_pre), application.relay.n8txt(cmd_post)),
                   crit="①", falsify=FALSIFY["①"])
 
     # ---- ⑤ 本方向事件口推进(仅判定通过时适用) ----
@@ -215,7 +205,7 @@ def part_relay(ctx):
         blk_set = None if blk is None else (blk == 0xAA)
         ctx.J.add("动作许可判定与落库结果一致",
                   None if (adv is None or blk_set is None) else ((adv is False) and blk_set),
-                  "判定闭锁 ⇒ 应不落库且 g_RelayBlk 置位; %s; g_RelayBlk=%s" % (why_adv, cmd_bank.n8txt(blk)),
+                  "判定闭锁 ⇒ 应不落库且 g_RelayBlk 置位; %s; g_RelayBlk=%s" % (why_adv, application.relay.n8txt(blk)),
                   crit="⑥", falsify=FALSIFY["⑥锁"])
 
     # ---- 第 3 步的另一半: 条数加 1 —— 两回各一条, 与阶段一记下的数比(不认领条目, 只进日志) ----
@@ -287,14 +277,14 @@ def part_relay(ctx):
     # ---- 阶段五(第 4 步): 最近 10 次 —— 连发 11 回, 条数应停在容量上、最早那条被顶掉 ----
     for _ in range(BURST):
         cmd_bank.ctrl_relay(ser, OP, delay=RELAY_DELAY, wait=BURST_WAIT)
-    cnt_burst = cmd_bank.event_area_count(ser, ev)
+    cnt_burst = application.event_rows.event_area_count(ser, ev)
     oldest = cmd_bank.read_event_row(ser, ev, REC_CAP, wait=WAIT)
     _replaced = None if (oldest is None or pre is None) else (oldest.get("seq") != pre.get("seq"))
     ctx.J.add("⑦ 连发 %d 回后『%s』封顶在容量 %d 上、最早那条被顶掉" % (BURST, ev, REC_CAP),
               None if cnt_burst is None else (cnt_burst == REC_CAP and _replaced is True),
               "连发 %d 回(容量 %d 条): 触发前=%s → 连发后=%s | 第 %d 条(最早那条)=%s | 顶掉了吗=%s"
               % (BURST, REC_CAP, "读不出" if cnt_pre is None else cnt_pre, cnt_burst, REC_CAP,
-                 cmd_bank.rec_row_txt(oldest) if oldest else "读不出",
+                 application.frez_year.rec_row_txt(oldest) if oldest else "读不出",
                  "没读数" if _replaced is None else ("是" if _replaced else "否")),
               crit="⑦",
               falsify="容量不是 %d(固件只留 9 条或 11 条)或顶掉的不是最早那条 ⇒ "
@@ -311,13 +301,13 @@ def _banner():
     return ("== 5-10 合闸事件 | 工程=%s 表号=%s ==\n"
             ".. 触发=645 0x1C 合闸(操作字0x1C)×2回 + 连发%d回; 白盒停 %s 读 %s, 停 %s 读 id 与记录体"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(), BURST,
-               breakpoint.text(BP_GATE), " 与 ".join(VARS_GATE), breakpoint.text(BP_REC)))
+               breakpoint.text(("prev", "Run_TaskRelay", "Get_CompFlag", 1)), " 与 ".join(("g_PlcState",)), breakpoint.text(("prev", "Recd_CtrlRelay", "Write_RecdData", 1))))
 
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "5-10 合闸(命令进了/方向对/写库位置与入参/落一条/许可判定与结果一致)",
-        cmd_bank.relay_on_criteria,
+        application.relay.relay_on_criteria,
         name="5_10_relay_on",
         parts=[("5-10 合闸段", part_relay)],
         gdb=breakpoint, banner=_banner(),

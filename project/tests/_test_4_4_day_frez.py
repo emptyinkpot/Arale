@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """在证什么: 日冻结只在真实 0 点落一条、时标就是该 0 点、非日界那些分钟不落库; 校时跨多日那趟按 prd
   补冻; 自然跨过月界后那条落在次月 1 日 00:00:00。
 会向表写什么: 只发 698 Set 40000200 拨五次表钟(不写任何参数), 外加一次**人工断电**(脚本只等,
@@ -10,17 +10,7 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=13(⑨ 在本台声明为 unprovable, 恒记未证);
   退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-import datetime
-import time
-
-from common import judge            # 观测种类常量(断点那几条证据标 DEBUG, 记录读回标 SERIAL)
-from common import trial            # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木(每步自带打印/判 PASS·TBD·FAIL)
-from meterlib import watch         # AA80 读内存(断电段的"表还在不在"探测用它)
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读函数内局部量); 没接 J-Link → None
-from swdbg import gdbinit            # 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它
-from swdbg.probe import Probe        # SWD 直读(读 FLASH 常量表; 不停核)
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 SUB = CURRENT.DAYFREZ_SUBCLASS      # 日冻结记录子类(记录 OAD = 50 04 02 00)
@@ -32,7 +22,7 @@ HIT_TIMEOUT = CURRENT.DAYFREZ_WAIT          # 等断[A] 命中: 拨到日界前 
 WRITE_TIMEOUT = CURRENT.DAYFREZ_WAIT / 3.0  # 断[A] 命中后到断[B] 只差几十毫秒; 这条是"断[B] 确实没来"的等待
 NEG_WIN = CURRENT.DAYFREZ_NEG_WIN           # ⑤ 否定期望窗口: 比一个整分间隔长, 保证窗口里至少跨过一个整分
 # ⑧ 之前先等 ⑦ 那趟把 7 条补冻写完(挂早了会停在中间那一条上); 55s 后才自然跨月, 所以只用掉不到三分之一。
-CATCHUP_SETTLE = cmd_bank.DAYFREZ_CATCHUP_SETTLE
+CATCHUP_SETTLE = application.frez_day.DAYFREZ_CATCHUP_SETTLE
 
 # ---- 断电补冻段参数(纯数据) ----
 POWER_WAIT = 300.0      # 等"表消失又回来"的总时长上限(秒); 超了那一条记未证(与 1-2 段同款)
@@ -42,17 +32,13 @@ GAP_DAYS = ADD + 1      # 断电要造出的"跨过多少天": 比补冻上限�
 # ---- 断点: 模块级**字面量元组** ----
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 这两个名字逐条对源码
 # (变量在断点那一行赋过值没有); 写成 `CB.SOMETHING` 那种表达式就抠不出来, 等于没人核过。
-BP_GATE = ("prev", "Check_DayFrez", "Prep_ObjData", 1)     # 这一趟真要写 —— `Prep_ObjData(...)` 调用行 @TaskFreeze.c:493
-BP_WRITE = ("prev", "Check_DayFrez", "Write_FrezData", 1)  # 写库点 `Write_FrezData(ID_DayFrez, &buff[0])` @TaskFreeze.c:510
 # 那一停可读的量(位置表逐区间核过):
 #   断[A]: `normal` = 这一趟的驱动源(自然分钟步进 → TRUE = 0xAA = 170; 其余源 → FALSE = 0x55 = 85)
 #          `frezNum` = 这一趟补几条; `over` = 是否超过补冻上限(`:481-485`); `days[]` = 补哪几天
 #   断[B]: `frezNum` / `i`(写到第几条) / `stInfo` / `buff[0..5]` = [秒(写死 0), 分(写死 0), 时(写死 0), 日, 月, 年偏移]
 # ⚠ 必须是**字面量元组**, 且每个名字都要能在 C 源码里搜到(点号表达式抠不出/找不到)。
-VARS_GATE = ("normal", "frezNum", "over", "days", "stInfo")
 # 末一项是**文件级量**(TaskMetering.c:290 的 `g_MaxDemand[6]`, 画像里有它)) ——
 # `_check_anchors.py` 对"本函数里断点前没赋值"的全局量只报事实、不报问题(见 breakpoint.facts 的 is_local)。
-VARS_WRITE = ("frezNum", "i", "stInfo", "buff", "g_MaxDemand")
 
 # ---- ⑩ 的注入(另一条触发通道): 把正/反向有功最大需量**趁停住写成非零**, 再跨日看它归没归零 ----
 # 为什么非注入不可: 0 负载下固件算出来的需量恒 0, 而 `g_MaxDemand` 全固件只清零不写入
@@ -87,7 +73,7 @@ OBJ_ROW = 3                     # 日冻结用的对象表行号(TAB_FrezObj 第
 
 def _stop_unproven(ctx, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(cmd_bank.unproven_records(ENTRIES_ALL, why, cmd_bank.DAYFREZ_FALSIFY))
+    ctx.J.extend(application.energy.unproven_records(ENTRIES_ALL, why, application.frez_day.DAYFREZ_FALSIFY))
     ctx.J.note("4-4 日冻结段: 半途中止(这一次没做成) —— %s" % why)
     raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
@@ -104,8 +90,8 @@ def _arm(ctx, with_gate=True):
       核停着时那一帧发出去表根本不处理(2026-09-22 实踩: Set 无 SetResponse, 两个断点双双 TBD)。
     ⚠ `ctx.bp` 下不上断点会抛 `GdbError`, 不返回 None。
     """
-    bp_g = ctx.bp(BP_GATE) if with_gate else None
-    bp_w = ctx.bp(BP_WRITE)
+    bp_g = ctx.bp(("prev", "Check_DayFrez", "Prep_ObjData", 1)) if with_gate else None
+    bp_w = ctx.bp(("prev", "Check_DayFrez", "Write_FrezData", 1))
     if bp_g is not None or bp_w is not None:
         ctx.g.ensure_running()          # 少了它: 核停在下断点那一步, 后面每一帧都没有应答
     return bp_g, bp_w
@@ -120,17 +106,13 @@ def _wait(ctx, bp_g, bp_w, label):
     """
     r_g = None
     if bp_g is not None:
-        r_g = breakpoint.wait_hit(ctx.g, bp_g, HIT_TIMEOUT, vars=VARS_GATE,
-                          label="%s 断[A] 要写了(%s)" % (label, breakpoint.text(BP_GATE)),
-                          falsify="固件没在日界前那一分钟走到 %s, 或那条路被优化掉 "
+        r_g = breakpoint.wait_at(ctx.g, bp_g, HIT_TIMEOUT, fields={'normal': ('normal', 'int'), 'frezNum': ('frezNum', 'int'), 'over': ('over', 'int'), 'days': ('days', 'ints'), 'stInfo': ('stInfo', 'text'), 'period': ('stInfo.u16Period', 'int')}, label="%s 断[A] 要写了(%s)" % (label, breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1))), falsify="固件没在日界前那一分钟走到 %s, 或那条路被优化掉 "
                                   "⇒ 至多 %.0fs 内停不到 %s"
-                                  % (breakpoint.text(BP_GATE), HIT_TIMEOUT, breakpoint.text(BP_GATE)))
+                                  % (breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1)), HIT_TIMEOUT, breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1))))
         if (r_g or {}).get("ok") is not True:
             ctx.g._disarm(bp_g)
-    r_w = breakpoint.wait_hit(ctx.g, bp_w, WRITE_TIMEOUT, vars=VARS_WRITE,
-                      label="%s 断[B] 写库(%s)" % (label, breakpoint.text(BP_WRITE)),
-                      falsify="到了日界却没走到 %s(写库判定失效) ⇒ 至多 %.0fs 内停不到 %s"
-                              % (breakpoint.text(BP_WRITE), WRITE_TIMEOUT, breakpoint.text(BP_WRITE)))
+    r_w = breakpoint.wait_at(ctx.g, bp_w, WRITE_TIMEOUT, fields={'frezNum': ('frezNum', 'int'), 'i': ('i', 'int'), 'stInfo': ('stInfo', 'text'), 'buff': ('buff', 'bytes'), 'g_MaxDemand': ('g_MaxDemand', 'text'), 'period': ('stInfo.u16Period', 'int')}, label="%s 断[B] 写库(%s)" % (label, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))), falsify="到了日界却没走到 %s(写库判定失效) ⇒ 至多 %.0fs 内停不到 %s"
+                              % (breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1)), WRITE_TIMEOUT, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))))
     if (r_w or {}).get("ok") is not True:
         ctx.g._disarm(bp_w)
     return r_g, r_w
@@ -215,18 +197,19 @@ def part_day_frez(ctx):
     if not ctx.waived:
         try:
             with Probe() as pb:
-                fb, so = cmd_bank.freobj_read(pb)
+                fb = pb.read_symbol('TAB_FrezObj', CURRENT.OUT_PATH)
+                so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
             print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
-    rows_ob = cmd_bank.freobj_row(fb, so, OBJ_ROW)
-    ok_ob, why_ob = cmd_bank.freobj_check(rows_ob, OBJ_ROW, tag="4-4 日冻结行")
+    rows_ob = application.frez_obj.freobj_row(fb, so, OBJ_ROW)
+    ok_ob, why_ob = application.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag="4-4 日冻结行")
     J.add("⑪ TAB_FrezObj 第 3 行翻出的 OAD == 出厂表登记的那 12 项",
           ok_ob, ("用户指定只做黑盒 ⇒ 这一条不做" if ctx.waived else why_ob),
-          crit="⑪", falsify=cmd_bank.DAYFREZ_FALSIFY["⑪"], obs=judge.DEBUG)
+          crit="⑪", falsify=application.frez_day.DAYFREZ_FALSIFY["⑪"], obs=judge.DEBUG)
 
     # ---- 前置 · AA80 读日冻结的存储信息(排边界日要用 prd; 拿不到就排不出, 别拿 1 硬猜) ----
     print("\n[前置] AA80 读日冻结的存储信息(%s[%d]) ..." % (CURRENT.FREZ_STORE_BLOCK, IDX))
-    store = cmd_bank.frez_store_read(ser, CURRENT.FREZ_STORE_BLOCK, [IDX],
+    store = application.frez_common.frez_store_read(ser, CURRENT.FREZ_STORE_BLOCK, [IDX],
                                      clamp=CURRENT.FREZ_STORE_CLAMP, tag="日存储信息")
     info = (store or {}).get(IDX) or {}
     prd = info.get("prd")
@@ -234,11 +217,11 @@ def part_day_frez(ctx):
     # ---- ⑫ 存储深度 == 365、一次补冻上限 == 7(与规范『应可存储 365 天』『最多补最近 7 个』对得上) ----
     # 深度那条的单一来源是固件自己的存储信息(`FrezGetStorageInfo` 也读它); 上限那条来自
     # `TAB_FrezAdd[EM_Day]`, 由 ⑦ 那一趟的实测条数印证 —— 这里只把两个数摆在一起记账。
-    ok_dp, why_dp = cmd_bank.frez_store_depth_evidence(
+    ok_dp, why_dp = application.frez_common.frez_store_depth_evidence(
         store, IDX, want_depth=CURRENT.DAYFREZ_DEPTH, tag="4-4 日冻结")
     J.add("⑫ 日冻结的存储深度 == %d, 且一次补冻上限 == %d" % (CURRENT.DAYFREZ_DEPTH, ADD),
           ok_dp, "%s; 本项补冻上限 = TAB_FrezAdd[EM_Day] = %d(由 ⑦ 那一趟实测条数印证)" % (why_dp, ADD),
-          crit="⑫", falsify=cmd_bank.DAYFREZ_FALSIFY["⑫"], obs=judge.DEBUG)
+          crit="⑫", falsify=application.frez_day.DAYFREZ_FALSIFY["⑫"], obs=judge.DEBUG)
 
     if not prd or prd == 0xFFFF:
         _stop_unproven(ctx, "日通道(表项 %d)的周期读不到或不可用(prd=%s) ⇒ 排不出边界日"
@@ -246,9 +229,9 @@ def part_day_frez(ctx):
     print("   表项 %d: prd=%d 天 depth=%s size=%s" % (IDX, prd, info.get("depth"), info.get("size")))
 
     # ---- 前置 · 进厂内(记录读回受安全判定管; 且厂内态不更新冻结时刻, 补冻才做得出来)+ 现最新一条 ----
-    cmd_bank.enter_factory(ser)
+    ctx.enter_factory()
     pre = cmd_bank.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    print("   基线: 日冻结(子类 0x%02X) 最新一条 = %s" % (SUB, cmd_bank.rec_row_txt(pre)))
+    print("   基线: 日冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.frez_year.rec_row_txt(pre)))
 
     # ---- 开调试会话(断点观测)。台面没接 J-Link ⇒ None, 白盒那几条如实记"没做成" ----
     ctx.session()
@@ -265,8 +248,8 @@ def part_day_frez(ctx):
     now_dt, now = _clock(ctx)
     if now_dt is None:
         _stop_unproven(ctx, "表钟读不出来(%r) ⇒ 排不出边界日" % now)
-    b1 = cmd_bank.frez_day_boundary(now_dt, prd)
-    tgt = cmd_bank.frez_day_target(now_dt, b1)
+    b1 = application.frez_day.frez_day_boundary(now_dt, prd)
+    tgt = application.frez_day.frez_day_target(now_dt, b1)
     print("\n[拨钟] 表钟=%s → 目标=%s(日界 = 绝对天数 %d, 整除 prd %d 天)" % (now, tgt, b1, prd))
     cmd_bank.set_meter_clock_set(ser, tgt, chip="计量芯", wait=WAIT)
 
@@ -278,13 +261,13 @@ def part_day_frez(ctx):
     inj = None       # 第一次注入的返回(⑩ 凭 `injected` 认"字真写进去了")
     if have_wb:
         print("\n[等] 自然分钟步进走到日界写库 + 注非零需量(断[A] %s → 注 %s → 断[B] %s, 至多 %.0fs) ..."
-              % (breakpoint.text(BP_GATE), "/".join(DMD_NAMES), breakpoint.text(BP_WRITE), HIT_TIMEOUT))
+              % (breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1)), "/".join(DMD_NAMES), breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1)), HIT_TIMEOUT))
         # ⚠ 这里用 `with_inject` 而不是 `_arm`+`_wait`: 注入只在**停住态**成立, 而 `wait_hit` 读完就
         #   放行 —— "停 断[A] → 写 需量 → 放行 → 停 断[B]" 这四步的时序只能由同一个原语管。
         #   注入点在 断[A] `:493`(`Prep_ObjData` 之前), 所以整趟写库都在它**之后**, 跨日那趟动的
         #   就是注入进去的那个值。收尾由 `close()` 自动写回原值(注入的是全局量)。
-        inj = g.with_inject(BP_GATE, DMD_ASSIGNS, watch=BP_WRITE,
-                            at_vars=VARS_GATE, watch_vars=VARS_WRITE, timeout=HIT_TIMEOUT)
+        inj = g.with_inject(("prev", "Check_DayFrez", "Prep_ObjData", 1), DMD_ASSIGNS, watch=("prev", "Check_DayFrez", "Write_FrezData", 1),
+                            at_vars=("normal", "frezNum", "over", "days", "stInfo"), watch_vars=("frezNum", "i", "stInfo", "buff", "g_MaxDemand"), timeout=HIT_TIMEOUT)
         # 返回值映射成 `_wait` 那个形状(`ok`/`vars`/`detail`), 后面几条判据与打印一行不用改。
         at_hit, w_hit = inj.get("at_hit"), inj.get("hit")
         r_g = {"ok": at_hit is not None, "vars": inj.get("at_vals") or {},
@@ -297,29 +280,29 @@ def part_day_frez(ctx):
             print("   注入: %s" % inj["note"])
         vg = (r_g or {}).get("vars") or {}
         vw = (r_w or {}).get("vars") or {}
-        normal = cmd_bank.st_int(vg.get("normal"))
-        frez_num_g = cmd_bank.st_int(vg.get("frezNum"))
-        frez_num = cmd_bank.st_int(vw.get("frezNum"))
-        prd_bp = cmd_bank.st_field(vw.get("stInfo"), "u16Period")
+        normal = application.frez_common.st_int(vg.get("normal"))
+        frez_num_g = application.frez_common.st_int(vg.get("frezNum"))
+        frez_num = application.frez_common.st_int(vw.get("frezNum"))
+        prd_bp = application.frez_common.st_field(vw.get("stInfo"), "u16Period")
         buff = cmd_bank.gdb_bytes(vw.get("buff"))
         print("   现场: %s / %s | normal=%s frezNum=%s over=%s days=%s stInfo.u16Period=%s buff=%s"
               % ((r_g or {}).get("detail") or "断[A] 没停到",
                  (r_w or {}).get("detail") or "断[B] 没停到", normal, frez_num,
-                 cmd_bank.st_int(vg.get("over")), cmd_bank.gdb_ints(vg.get("days")), prd_bp,
+                 application.frez_common.st_int(vg.get("over")), cmd_bank.gdb_ints(vg.get("days")), prd_bp,
                  " ".join("%02X" % x for x in buff[:6]) if buff else "读不到"))
     else:
         print("\n[等] 无调试会话 ⇒ 写库点这一半不做(不假装等过)")
 
     # ---- ① 驱动源: 自然分钟步进 ⇒ normal == TRUE(0xAA = 170) ----
     # ⚠ `int` 不是 `bool`: 0 也是"读到了值", 拿 `if normal:` 判会把"读到 0"当成"没读到"。
-    J.add("① 停在 %s 那一刻 normal == TRUE" % breakpoint.text(BP_GATE),
+    J.add("① 停在 %s 那一刻 normal == TRUE" % breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1)),
           None if normal is None else (normal == 170),
           ("没有调试会话 ⇒ 这一半不做" if not have_wb else
            "normal=%s(%s)%s" % (normal, {170: "TRUE", 85: "FALSE"}.get(normal, "?"),
                                 "" if normal == 170 else
                                 (" —— 没读回 normal" if normal is None else
                                  " —— 停到的那一趟不是自然跨日"))),
-          crit="①", falsify=cmd_bank.DAYFREZ_FALSIFY["①"], obs=judge.DEBUG)
+          crit="①", falsify=application.frez_day.DAYFREZ_FALSIFY["①"], obs=judge.DEBUG)
 
     # ---- ② 跨日那趟只写 1 条 ----
     J.add("② 跨日那一趟只写 1 条(frezNum == 1)",
@@ -327,7 +310,7 @@ def part_day_frez(ctx):
           ("没有调试会话 ⇒ 这一半不做" if not have_wb else
            "frezNum=%s(写的是 ID_DayFrez = 表项 %d; 断[A] 处读到的 frezNum=%s)"
            % (frez_num, IDX, frez_num_g)),
-          crit="②", falsify=cmd_bank.DAYFREZ_FALSIFY["②"], obs=judge.DEBUG)
+          crit="②", falsify=application.frez_day.DAYFREZ_FALSIFY["②"], obs=judge.DEBUG)
 
     # ---- ③ 时标落在 0 点: 秒/分/时全 0, 日是 prd 的整数倍, 日月年 == 跨日那天 ----
     sec_b = buff[0] if len(buff) > 0 else None
@@ -339,7 +322,7 @@ def part_day_frez(ctx):
     # 跨的是**日界那天**= `b1`(第 195 行算出的绝对天数)那一天 —— 校时目标停在它前一日 23:59:05,
     # 55s 后自然跨到它 00:00。`frez_day_date` 是固件 `Locate_Days` 的同一套算法(基准 2000-01-01),
     # 故三年月年本该逐字相等; 拿它当对照物, 不看"像不像 0 点"。
-    _cday = cmd_bank.frez_day_date(b1)
+    _cday = application.frez_day.frez_day_date(b1)
     want_ymd = (_cday.day, _cday.month, _cday.year - 2000) if b1 else None
     # ⚠ `prd_bp` 读到 0 时取模会抛(固件在 :466 已把 prd==0 挡掉, 但那是**另一条**读法) —— 先判它。
     ok3 = (None if (None in (sec_b, min_b, hour_b, day_b, mon_b, yr_b) or not prd_bp)
@@ -350,7 +333,7 @@ def part_day_frez(ctx):
            "buff[:6]=%s ⇒ 时=%s 日=%s 月=%s 年=%s prd=%s(跨日那天 %s)(%s)"
            % (" ".join("%02X" % x for x in buff[:6]), hour_b, day_b, mon_b, yr_b, prd_bp,
               _cday, "0 点且在网格上、日月年对得上" if ok3 else "**不是 0 点 / 不在网格上 / 日月年不对**")),
-          crit="③", falsify=cmd_bank.DAYFREZ_FALSIFY["③"], obs=judge.DEBUG)
+          crit="③", falsify=application.frez_day.DAYFREZ_FALSIFY["③"], obs=judge.DEBUG)
 
     # ---- ④ 698 读回: 最新一条的时标 == 那一刻 buff 解出的 0 点 ----
     if SETTLE:
@@ -364,37 +347,37 @@ def part_day_frez(ctx):
           % (" ".join("%02X" % x for x in dmd_stop) if dmd_stop else "读不到",
              " ".join("%02X" % x for x in dmd_after) if dmd_after else "读不到"))
     post = cmd_bank.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    want_ts = cmd_bank.frez_expect_ts(buff)
+    want_ts = application.frez_common.frez_expect_ts(buff)
     got_ts = (post or {}).get("ts")
     J.add("④ 698 读回最新一条的时标 == 写库那一刻 buff 的时标",
           None if (want_ts is None or got_ts is None) else (got_ts == want_ts),
           ("写库那一刻 buff 读不到 ⇒ 没有对照物, 这一条没做成" if want_ts is None else
            "记录 %s; 写库那一刻 buff[:6] 解出的时标 = %s%s"
-           % (cmd_bank.rec_row_txt(post), want_ts,
+           % (application.frez_year.rec_row_txt(post), want_ts,
               "" if got_ts == want_ts else " —— 读回的是 %s" % (got_ts or "读不到"))),
-          crit="④", falsify=cmd_bank.DAYFREZ_FALSIFY["④"])
+          crit="④", falsify=application.frez_day.DAYFREZ_FALSIFY["④"])
 
     # ---- ⑤ 非边界日的那些分钟里不落库(否定期望) ----
     if have_wb:
         c0 = cmd_bank.read_clock(ser, chip="计量芯", wait=WAIT, quiet=True)
         print("\n[等] 否定期望: %.0fs 窗口里 %s 不该命中(窗口比一个整分间隔长) ..."
-              % (NEG_WIN, breakpoint.text(BP_WRITE)))
-        r5 = breakpoint.expect_no_hit(g, BP_WRITE, NEG_WIN, vars=VARS_WRITE,
+              % (NEG_WIN, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))))
+        r5 = breakpoint.expect_no_hit(g, ("prev", "Check_DayFrez", "Write_FrezData", 1), NEG_WIN, vars=("frezNum", "i", "stInfo", "buff", "g_MaxDemand"),
                               label="4-4 非日界不落库(否定期望)",
-                              falsify=cmd_bank.DAYFREZ_FALSIFY["⑤"])
+                              falsify=application.frez_day.DAYFREZ_FALSIFY["⑤"])
         c1 = cmd_bank.read_clock(ser, chip="计量芯", wait=WAIT, quiet=True)
-        crossed = cmd_bank.frez_crossed(c0, c1)
+        crossed = application.frez_common.frez_crossed(c0, c1)
         # 窗口里没跨过整分 ⇒ 这次否定期望**空转**(什么都没看), 记"没做成" —— 不许记达成。
-        J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(BP_WRITE)),
+        J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))),
               None if (r5 is None or crossed is None) else (r5.get("ok") is True and crossed is True),
               "窗口内表钟 %s → %s(%s); %s"
               % (c0, c1, "跨过整分" if crossed else "**没跨过整分, 这次否定期望空转**",
                  (r5 or {}).get("detail") or "没做成"),
-              crit="⑤", falsify=cmd_bank.DAYFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
+              crit="⑤", falsify=application.frez_day.DAYFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
     else:
-        J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(BP_WRITE)), None,
+        J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))), None,
               "没有调试会话 ⇒ 这一半不做(黑盒没有『没落库』的替身: 读不到记录与没落库分不开)",
-              crit="⑤", falsify=cmd_bank.DAYFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
+              crit="⑤", falsify=application.frez_day.DAYFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
 
     # ---- ⑥ 相邻两条记录的时标相差 prd 天 ----
     # 第二个日界是**拨钟推进 prd 天**造出来的(不是真等): 它证"写点落在整数倍 prd 的天上、时标就是
@@ -404,10 +387,10 @@ def part_day_frez(ctx):
         if d2 is None:
             J.add("⑥ 相邻两条读回记录的时标相差 prd 天", None,
                   "表钟读不出来(%r) ⇒ 第二个日界排不出" % now2,
-                  crit="⑥", falsify=cmd_bank.DAYFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
+                  crit="⑥", falsify=application.frez_day.DAYFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
         else:
             b2 = b1 + prd
-            tgt2 = cmd_bank.frez_day_target(d2, b2)
+            tgt2 = application.frez_day.frez_day_target(d2, b2)
             print("\n[拨钟] 第二个日界: 表钟=%s → 目标=%s(日界 绝对天数 %d = 上一个 + prd 天)"
                   % (now2, tgt2, b2))
             cmd_bank.set_meter_clock_set(ser, tgt2, chip="计量芯", wait=WAIT)
@@ -417,19 +400,19 @@ def part_day_frez(ctx):
                 time.sleep(SETTLE)
             p1 = cmd_bank.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
             p2 = cmd_bank.read_freeze_row(ser, SUB, 2, wait=WAIT, empty_ok=True)
-            gap = cmd_bank.frez_ts_gap(p1, p2)
+            gap = application.frez_common.frez_ts_gap(p1, p2)
             want_gap = prd * 1440          # `frez_ts_gap` 给的是**分钟**
             J.add("⑥ 相邻两条读回记录的时标相差 prd 天",
                   None if gap is None else (gap == want_gap),
                   "pos1 %s / pos2 %s ⇒ 相差 %s 分钟(prd=%d 天 = %d 分钟); %s"
-                  % (cmd_bank.rec_row_txt(p1), cmd_bank.rec_row_txt(p2),
+                  % (application.frez_year.rec_row_txt(p1), application.frez_year.rec_row_txt(p2),
                      gap if gap is not None else "比不出来", prd, want_gap,
                      (r_w2 or {}).get("detail") or "第二个日界没停到"),
-                  crit="⑥", falsify=cmd_bank.DAYFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
+                  crit="⑥", falsify=application.frez_day.DAYFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
     else:
         J.add("⑥ 相邻两条读回记录的时标相差 prd 天", None,
               "没有调试会话 ⇒ 第二个日界造不出来(拨不到既定的那个 0 点)", crit="⑥",
-              falsify=cmd_bank.DAYFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
+              falsify=application.frez_day.DAYFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
 
     # ---- ⑦⑧ 校时跨多日补冻 + 自然跨月: 先钉住 g_HisTime, 再拨到未来最近的月末 ----
     lbl_catch = "⑦ 校时那趟补冻 %d 条且 days[] 两两相差 prd" % ADD
@@ -439,7 +422,7 @@ def part_day_frez(ctx):
         # ⚠ 必须做: `:140` 每趟收尾把 g_HisTime 置为当前时间, 若紧接着在 00:00:0x 那一刻去拨月末,
         #   day2 可能是当天 00:00:00 也可能是上一分钟的 23:59:59(差一天 ⇒ 补冻条数差 1 ⇒ ⑦ 冤红)。
         d_mid, now_mid = _clock(ctx)
-        mid = None if d_mid is None else cmd_bank.frez_midday_target(d_mid)
+        mid = None if d_mid is None else application.frez_day.frez_midday_target(d_mid)
         if mid is not None:
             print("\n[拨钟] 钉住 g_HisTime: 表钟=%s → 目标=%s(同一天内, 这一趟 day1 == day2 ⇒ 不写库)"
                   % (now_mid, mid))
@@ -447,12 +430,12 @@ def part_day_frez(ctx):
         if SETTLE:
             time.sleep(SETTLE)
         d3, now3 = _clock(ctx)
-        plan = None if d3 is None else cmd_bank.frez_catchup_plan(d3, prd, ADD)
+        plan = None if d3 is None else application.frez_day.frez_catchup_plan(d3, prd, ADD)
         if plan is None:
             J.add(lbl_catch, None, "表钟读不出来或 24 个月内找不到合适的月末 ⇒ 这一步没做成",
-                  crit="⑦", falsify=cmd_bank.DAYFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
+                  crit="⑦", falsify=application.frez_day.DAYFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
             J.add(lbl_month, None, "同上 ⇒ 自然跨月那条造不出来",
-                  crit="⑧", falsify=cmd_bank.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
+                  crit="⑧", falsify=application.frez_day.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
         else:
             print("   g_HisTime 钉在 %s; 月末计划: 目标=%s 边界日=%d 补冻那天=%d 该补 %d 条(上限 %d, over=%s)"
                   % (now3, plan["tgt"], plan["d1"], plan["trip_day"], plan["count"],
@@ -466,8 +449,8 @@ def part_day_frez(ctx):
             r_g7, r_w7 = _wait(ctx, bp_g7, bp_w7, "4-4 拨钟跨多日")
             want_days = [plan["trip_day"] - k * prd for k in range(plan["want"])]
             vg7 = (r_g7 or {}).get("vars") or {}
-            got_days = cmd_bank.gdb_ints(vg7.get("days"))
-            n_seen = cmd_bank.st_int(vg7.get("frezNum"))
+            got_days = (r_g7 or {}).get("days") or []
+            n_seen = (r_g7 or {}).get("frezNum")
             # ---- ⑧ 自然跨月那条: ⑦ 拨到的是本月末, 跨的是**这个**月界(上面那一趟 already 跨了) ----
             #   所以这一条另拨一次: ⑦ 取证完(补冻那 7 条写完)再拨到**下一个月末** 23:59:05,
             #   55s 后表钟自然跨到次月 1 日 00:00:00, 那一趟自己走一遍月界。
@@ -479,7 +462,7 @@ def part_day_frez(ctx):
             rows7 = [cmd_bank.read_freeze_row(ser, SUB, k, wait=WAIT, empty_ok=True)
                      for k in range(1, plan["want"] + 1)]
             got_ts7 = [(r or {}).get("ts") for r in rows7]
-            want_ts7 = [cmd_bank.frez_day_date(d).strftime("%Y-%m-%d 00:00:00") for d in want_days]
+            want_ts7 = [application.frez_day.frez_day_date(d).strftime("%Y-%m-%d 00:00:00") for d in want_days]
             n_ok7 = None if (n_before is None or n_after is None) \
                 else (n_after - n_before == plan["want"])
             ts_ok7 = None if any(t is None for t in got_ts7) else (got_ts7 == want_ts7)
@@ -490,20 +473,20 @@ def part_day_frez(ctx):
                     "698 条数 %s→%s(期望 +%d, 多出这么多 ⇒ 第 %d 天前那条没补); "
                     "最新 %d 条时标 %s(期望 %s)%s"
                     % (n_seen, plan["want"], plan["want"], got_days[:plan["want"]], want_days,
-                       cmd_bank.st_int(vg7.get("normal")), cmd_bank.st_int(vg7.get("over")),
+                       (r_g7 or {}).get("normal"), (r_g7 or {}).get("over"),
                        n_before, n_after, plan["want"], plan["want"] + 1,
                        plan["want"], got_ts7, want_ts7,
                        "" if ok7 else (" —— 没读全, 记未证" if ok7 is None else " —— 对不上")))
-            J.add(lbl_catch, ok7, why7, crit="⑦", falsify=cmd_bank.DAYFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
+            J.add(lbl_catch, ok7, why7, crit="⑦", falsify=application.frez_day.DAYFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
 
             d4, now4 = _clock(ctx)
-            plan8 = None if d4 is None else cmd_bank.frez_catchup_plan(d4, prd, ADD)
+            plan8 = None if d4 is None else application.frez_day.frez_catchup_plan(d4, prd, ADD)
             if plan8 is None:
                 J.add(lbl_month, None, "表钟读不出来或 24 个月内找不到下一个合适的月末 ⇒ 这一步没做成",
-                      crit="⑧", falsify=cmd_bank.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
+                      crit="⑧", falsify=application.frez_day.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
             else:
                 print("\n[拨钟] 下一个跨月窗口: 表钟=%s 目标=%s(55s 后自然跨到 %s)"
-                      % (now4, plan8["tgt"], cmd_bank.frez_day_date(plan8["trip_day"])))
+                      % (now4, plan8["tgt"], application.frez_day.frez_day_date(plan8["trip_day"])))
                 # ⚠ 这一趟**只挂写点**(`with_gate=False`)—— 断[A] 那边挂了也没用(那趟早过了 :493)。
                 bp_g8, bp_w8 = _arm(ctx, with_gate=False)
                 cmd_bank.set_meter_clock_set(ser, plan8["tgt"], chip="计量芯", wait=WAIT)
@@ -517,16 +500,16 @@ def part_day_frez(ctx):
                 got8 = (pm or {}).get("ts")
                 J.add(lbl_month, None if got8 is None else (got8 == exp8 and _hit_any(r_g8, r_w8)),
                       "记录 %s; 期望 %s(跨月那一刻 buff 解出的是 %s); %s"
-                      % (cmd_bank.rec_row_txt(pm), exp8,
-                         cmd_bank.frez_expect_ts(cmd_bank.gdb_bytes(((r_w8 or {}).get("vars") or {}).get("buff")))
+                      % (application.frez_year.rec_row_txt(pm), exp8,
+                         application.frez_common.frez_expect_ts(((r_w8 or {}).get("buff") or b""))
                          or "读不到",
                          (r_w8 or {}).get("detail") or "断[B] 没停到"),
-                      crit="⑧", falsify=cmd_bank.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
+                      crit="⑧", falsify=application.frez_day.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
     else:
         J.add(lbl_catch, None, "没有调试会话 ⇒ 这一条不做",
-              crit="⑦", falsify=cmd_bank.DAYFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
+              crit="⑦", falsify=application.frez_day.DAYFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
         J.add(lbl_month, None, "没有调试会话 ⇒ 这一条不做(黑盒看不出那条是谁写的)",
-              crit="⑧", falsify=cmd_bank.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
+              crit="⑧", falsify=application.frez_day.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
 
     # ---- ⑨ 冻结电能 == 前一日累计: 本台 0 负载, 答不出 falsify(声明在 criteria 里) ----
     # 这一条**任何固件都满足** ⇒ 不构成证据, 恒记"没做成"; 判据表里它自己写着 unprovable。
@@ -558,7 +541,7 @@ def part_day_frez(ctx):
                     dmd_a[0], dmd_a[1],
                     "" if ok10 else " —— 跨完日界还是那个非零值, 这一趟没把它归零"))
     J.add("⑩ 跨过日界那一趟把当日正反向有功最大需量归零(注入非零再跨日)", ok10, why10,
-          crit="⑩", falsify=cmd_bank.DAYFREZ_FALSIFY["⑩"], obs=judge.DEBUG)
+          crit="⑩", falsify=application.frez_day.DAYFREZ_FALSIFY["⑩"], obs=judge.DEBUG)
 
 
 def part_power_catchup(ctx):
@@ -580,14 +563,14 @@ def part_power_catchup(ctx):
     J, ser = ctx.J, ctx.ser
     lbl = "⑬ 断电跨 %d 天再上电, 上电那一路补出来的条数一样是 %d" % (GAP_DAYS, ADD)
     print("\n===== 4-4 断电补冻: 拨到「最新一条 + %d 天」→ 人工断电 ≥5s → 上电补冻 =====" % GAP_DAYS)
-    cmd_bank.enter_factory(ser)
+    ctx.enter_factory()
     top = cmd_bank.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
     try:
         top_dt = datetime.datetime.strptime((top or {}).get("ts") or "", "%Y-%m-%d %H:%M:%S")
     except ValueError:
         J.add(lbl, None, "最新一条日冻结读不出时标(%s) ⇒ 排不出「+%d 天」的目标时刻"
-              % (cmd_bank.rec_row_txt(top), GAP_DAYS),
-              crit="⑬", falsify=cmd_bank.DAYFREZ_FALSIFY["⑬"], obs=judge.SERIAL)
+              % (application.frez_year.rec_row_txt(top), GAP_DAYS),
+              crit="⑬", falsify=application.frez_day.DAYFREZ_FALSIFY["⑬"], obs=judge.SERIAL)
         return
     n0 = cmd_bank.frez_area_count(ser, SUB)
     tgt = (top_dt + datetime.timedelta(days=GAP_DAYS)).strftime("%Y-%m-%d ") \
@@ -597,9 +580,9 @@ def part_power_catchup(ctx):
     cmd_bank.set_meter_clock_set(ser, tgt, chip="计量芯", wait=WAIT)
     if not _wait_power_cycle(ser):
         J.add(lbl, None, "%.0f 秒内没等到「表消失又回来」⇒ 这一次没做成(不冒充重启过)" % POWER_WAIT,
-              crit="⑬", falsify=cmd_bank.DAYFREZ_FALSIFY["⑬"], obs=judge.SERIAL)
+              crit="⑬", falsify=application.frez_day.DAYFREZ_FALSIFY["⑬"], obs=judge.SERIAL)
         return
-    cmd_bank.enter_factory(ser)                      # 上电后厂内态要重新进
+    ctx.enter_factory()                      # 上电后厂内态要重新进
     _d_up, now_up = _clock(ctx)
     n_early = cmd_bank.frez_area_count(ser, SUB)     # ② 第一个分钟步进之前
     top_up = cmd_bank.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
@@ -615,7 +598,7 @@ def part_power_catchup(ctx):
     n_late = cmd_bank.frez_area_count(ser, SUB)
     why_base = ("断电前 %s 条; 上电后第一次读 %s 条(当时表钟 %s); 跨过第一个分钟步进后 %s 条; "
                 "上电后 pos1 = %s(期望 %s 那天)"
-                % (n0, n_early, now_up, n_late, cmd_bank.rec_row_txt(top_up), tgt[:10]))
+                % (n0, n_early, now_up, n_late, application.frez_year.rec_row_txt(top_up), tgt[:10]))
     if None in (n0, n_early, n_late):
         ok13, why13 = None, why_base + " ⇒ 条数没读全, 这一次没做成"
     elif now_up is None or now_up < tgt:
@@ -633,7 +616,7 @@ def part_power_catchup(ctx):
         ok13 = (n_late - n0 == ADD)
         why13 = ("%s ⇒ 多出的 %d 条是上电那一路补的(期望 %d = TAB_FrezAdd[EM_Day])%s"
                  % (why_base, n_late - n0, ADD, "" if ok13 else " —— 对不上"))
-    J.add(lbl, ok13, why13, crit="⑬", falsify=cmd_bank.DAYFREZ_FALSIFY["⑬"], obs=judge.SERIAL)
+    J.add(lbl, ok13, why13, crit="⑬", falsify=application.frez_day.DAYFREZ_FALSIFY["⑬"], obs=judge.SERIAL)
 
 
 def _banner():
@@ -644,16 +627,16 @@ def _banner():
             "⚠ 跑完表钟停在「最新一条日冻结 + %d 天」的白天(中途有一次人工断电), 收尾走 "
             "scripts/_restore_all.py"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
-               breakpoint.text(BP_GATE), "/".join(VARS_GATE),
-               breakpoint.text(BP_WRITE), "/".join(VARS_WRITE), "/".join(DMD_NAMES), DMD_INJ,
-               cmd_bank.DAYFREZ_SUBCLASS, GAP_DAYS))
+               breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1)), "/".join(("normal", "frezNum", "over", "days", "stInfo")),
+               breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1)), "/".join(("frezNum", "i", "stInfo", "buff", "g_MaxDemand")), "/".join(DMD_NAMES), DMD_INJ,
+               application.frez_day.DAYFREZ_SUBCLASS, GAP_DAYS))
 
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "4-4 日冻结(0 点边界写库/一趟 1 条/时标与 698 读回一致/非日界不落库/相邻两条差 prd 天/"
         "拨钟跨多日补冻/跨月跨日)",
-        cmd_bank.day_frez_criteria,
+        application.frez_day.day_frez_criteria,
         name="4_4_day_frez",
         parts=[("4-4 日冻结段", part_day_frez), ("4-4 断电补冻段", part_power_catchup)],
         gdb=breakpoint, banner=_banner(),

@@ -3,6 +3,10 @@
 
 
 
+swd已经合并成三个常用函数，
+
+
+
 
 
 每次都会进行一次初始化，通过解析elf文件来获取映射和变量，然后针对函数或者变量来打断点，watch使用的是串口来读的，而watchpoint有这个功能但是没有正式启用，
@@ -274,7 +278,7 @@ dio
 │   ├── _init_meter.py              探一块陌生表 → 一份《探测报告》
 │   ├── _probe_all.py               批量探测：喂一个目录 / 一批 .out → 一镜像一份报告 + 索引
 │   ├── _restore_all.py             总复位：跑完测试后一键把试验台收拾回正常态
-│   ├── _check_bench.py                  台面体检：一条命令问清串口和 SWD 两条链路现在还通不通
+│   ├── check_com_swd.py                  台面体检：一条命令问清串口和 SWD 两条链路现在还通不通
 │   ├── _check_aa80_vs_swd.py       两条观察通路等价对照：同一刻 AA80 vs SWD 逐字节比
 │   ├── _install_gdb.py             按 MSYS2 依赖闭包把带 Python 的 gdb-multiarch 抓到本地
 │   ├── _check_anchors.py           把测试脚本的断点拿去对源码，看要读的变量赋过值没有
@@ -932,7 +936,7 @@ dio
 │   │   ├── main()                         三关顺序是死的：第一关不过就地收摊
 │   │   └── 常量 4: BP_FUNC WATCH_CANDS WAIT_BP WAIT_WP
 ├── scripts/                             入口脚本 · 用例数据驱动执行器
-│   ├── _check_bench.py                  台面体检入口：一条命令问清串口和 SWD 两条链路现在还通不通
+│   ├── check_com_swd.py                  台面体检入口：一条命令问清串口和 SWD 两条链路现在还通不通
 │   │   └── main()                         解析开关→ 调库 → 定退出码
 │   └── watch_runner.py                  cases71.json → 一键跑
 │       ├── load() / case_of()            读数据层 / 取一条 case
@@ -1859,7 +1863,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 
 #### `bench.py` —— 台面体检
 
-一条命令问清「串口和 SWD 两条链路现在还通不通」。入口在 `scripts/_check_bench.py`，**不是** `project/tests/` 里的测试子项 —— 不产生测试结论、不写 `log/`，随时可单独喊。
+一条命令问清「串口和 SWD 两条链路现在还通不通」。入口在 `scripts/check_com_swd.py`，**不是** `project/tests/` 里的测试子项 —— 不产生测试结论、不写 `log/`，随时可单独喊。
 
 四步：离线断言 → 串口 → 探针 →（`--full` 时）SWD 三关。**任一步不过就地收摊**，后面的步不跑。
 
@@ -1955,7 +1959,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 
 | 脚本 | 怎么跑 | 干什么（括号里是退出码） |
 |---|---|---|
-| `_check_bench.py` | `python scripts/_check_bench.py [--full] [--serial-only\|--swd-only]` | 台面体检：离线断言 → 串口 → 探针 →（`--full` 时）SWD 三关。不过就停在那一步。（0=全过 / 2=有步不过） |
+| `check_com_swd.py` | `python scripts/check_com_swd.py [--full] [--serial-only\|--swd-only]` | 台面体检：离线断言 → 串口 → 探针 →（`--full` 时）SWD 三关。不过就停在那一步。（0=全过 / 2=有步不过） |
 | `_restore_all.py` | `python scripts/_restore_all.py [--dry] [--to '…'] [--no-debug] [--no-clock] [--no-relay]` | 总复位。步骤次序有硬约束：`release_debug` 最先、`exit factory` 最后。（0=全恢复 / 1=有步骤 FAIL / 2=前置失败） |
 | `_init_meter.py` | `python scripts/_init_meter.py --out <表.out> [--src 源码目录]` | 探一块陌生表 → 一份《探测报告》。单表入口。（0=已生成 / 2=前置失败） |
 | `_probe_all.py` | `python scripts/_probe_all.py <目录\|.ewp\|.out> [...]` | 批量探测：一镜像一份报告 + 一份总索引。（0=全成 / 1=有目标失败 / 2=前置失败） |

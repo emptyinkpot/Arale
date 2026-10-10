@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """在证什么: 费率参数(时区表 / 时段表 / 费率数)被管理芯**读对、用对** —— ④a 费率数上限 12 生效且 13 被
   645 与 698 两条写入口各自拒; ② 逐段拨钟逼一次重算后, 全局镜像 `g_RateNo`/`g_SoltNo`/`g_ListNo`
   与表上那张时段表逐段一致; ③ 节假日 / 周休日 / 普通日三条取表路径各取到对的表号;
@@ -10,13 +10,7 @@
 跑法: `python project/tests/_test_3_1_rate_num.py`(真串口 + 真探针)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=9; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from meterlib import cmd_bank       # 帧目录 + 语义动词积木箱(每步自带打印/判 PASS·FAIL)
-from meterlib import watch           # AA80 读内存(本脚本下面那三个读原语就用它)
-from common import trial           # 运行外壳: argv/日志/账本/串口/会话/收尾三连/退出码
-from project import CURRENT          # 本工程画像: 表号/.out 路径/喂狗点(库不认表, 只有脚本认)
-from swdbg import breakpoint            # 断点级白盒(停核 + 读函数内局部量); 没接 J-Link 会自动降级
-# 整片 .out 地图: 开会话后解一次, 之后断点/注入点只查它(见 swdbg/gdbinit.py 文件头)
-from swdbg import gdbinit
+from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
 # ②③ 拨钟只在这**一天**里挪时刻(段中点都是当天), 故 ③ 的假日条目也写这天的 (日,月,年)。
@@ -25,23 +19,16 @@ DATE = "2026-09-10"
 # 不一致时**按表上的来**并打印(别让一个写死的常量把整轮测试判成"参数没写进去")。
 RATE_N = 4
 # 断点(纯数据; 源 = cmd_bank 3-1 段头那段"规格里原来的断点是不成立的断点"的核对断点记录)。
-BP_A = ("call", "Run_TaskRate", "Calculate_RateNo", 1)   # `rateNo = Calculate_RateNo()` 调用点 @TaskRate.c:85(`bl` 之后那条指令)
-BP_B = ("TaskRate.c", 86)      # `if (rateNo != g_RateNo[0])`(+98) —— rateNo 的 DWARF 活跃区间起点
-VARS_A = ("backup",)           # :85 处 backup[4] 全活 = 重算前的 套号/表号/时段号/费率号
-VARS_B = ("rateNo",)           # :86 处 rateNo 才开始可读(在 :85 那一句还不在 $r4 里)
 # ④b 的注入观测(纯数据): 注入点由**名字**推(不许抄地址), 判据断点取兜底支与正常支都会走到的 :190。
 # ⚠ 这两个是**符号名**不是断点(无线号可抄) ⇒ **有意不叫 `BP_*`**: `scripts/_check_anchors.py`
 #   按命名约定把每个 `BP_*` 当 `(文件, 行号)` 去对源码核对断点, 叫 `BP_` 会让它报『形状不是 (文件, 行号)』
 #   —— 那不是检查误报, 是它守的那条承重约定(名字写歪 ⇒ 这种观测静默地没人核过)。
 INJ_FUNC = "Calculate_RateNo"         # 注入点所在函数
 INJ_CALLEE = "Read_ParaData"          # 断点 = 紧跟这个调用之后(它会把 g_RatePara 整个重读 ⇒ 断点必须在它后面)
-BP_C = ("prev", "Calculate_RateNo", "Fetch_CRC", 1)   # 兜底分支与正常分支**都**走到的 `Fetch_CRC` 那一句 @TaskRate.c:190
 # ⚠ 判据断点读什么 = **本子项的数据**(不是库的): 逐元素读 `g_RatePara[0..7]`。
 #   为什么不能整条读 —— gdb 对 `INT8U[10]`(实为 char 数组)**按 C 字符串打印**, 整条回来的是带转义的
 #   **文本**不是 bytes(又难解又不稳); 逐元素读到的是标量, gdb 必打成整数(`1 '\001'`)。
 #   仓里早记过这条(3-2 的 `swTime` 用同一招)。
-VARS_C = ("g_RatePara[0]", "g_RatePara[1]", "g_RatePara[2]", "g_RatePara[3]",
-          "g_RatePara[4]", "g_RatePara[5]", "g_RatePara[6]", "g_RatePara[7]")
 # ---- 风险①/②(工程师提的两条"源码里不存在这些风险(有校验)"; 见 cmd_bank 3-1 段尾那块 ⚠) ----
 # ① 判据⑤ **免注入**: 645 写 noWeekDay=0xFF(写入口受理/守卫拒) ⇒ 内部镜像静默回默认, EEPROM 不动。
 #    没有可调参数 —— 预置物/块地址都在库里(`CB.RATE_PARA_EE` / `CB.PLANT_NW`)。
@@ -88,13 +75,13 @@ def _mirror8(ser, tag="", wait=WAIT):
     return None if v is None else v[:8]
 
 
-def _ee8(ser, ee=cmd_bank.RATE_PARA_EE, tag="", wait=WAIT):
+def _ee8(ser, ee=application.rate.RATE_PARA_EE, tag="", wait=WAIT):
     """AA80 直读**外部 EEPROM** 里的费率参数 8 字节块(区号/偏移/长度见 `CB.RATE_PARA_EE`) → bytes|None。
 
     ⚠ **这条读法的区内偏移在本台未经验证**: 仓里只实测过区 1(RAM, 基址 0x20000000)的偏移换算;
       区 3 传错偏移的下场在固件里是**整帧静默**(不是 D4), 于是"读不到"与"读错了地方"长得一样。
       故它只**报账**, 不下结论 —— 用它的那几条判据必须拿它与**另一条通道**(645 读回 = 固件自己从
-      同一块 EEPROM 解的)互核(`cmd_bank._ee_xcheck`), 一致才认它。"""
+      同一块 EEPROM 解的)互核(`_ee_xcheck`), 一致才认它。"""
     region, off, ln = ee
     verdict, payload = watch.read_mem_aa80(ser, region, off, ln, wait=wait)
     if verdict != "PASS" or not payload:
@@ -153,14 +140,14 @@ def part_rate(ctx):
         # 那正是"降级只能降白盒、不能降黑盒"那条铁律(见 breakpoint.fire_hit 的 ⚠)。
         # ⚠ **断点给 `(文件,行号)` 元组、不预先 break_at**: 由 breakpoint 当场挂、用完必撤。
         #   理由: 本断点在主循环高频行上(见下), 断点活过自己那一次就会自命中撂停核心。
-        ctx.take([breakpoint.fire_hit(ctx.g, BP_A, cmd_bank.force_rate_recalc, ctx.ser, RATE_N, wait=2.5,
-                              label="断[A] 汇合点 Run_TaskRate:85", vars=VARS_A, drop=True)])
+        ctx.take([breakpoint.fire_hit(ctx.g, ("call", "Run_TaskRate", "Calculate_RateNo", 1), cmd_bank.force_rate_recalc, ctx.ser, RATE_N, wait=2.5,
+                              label="断[A] 汇合点 Run_TaskRate:85", vars=("backup",), drop=True)])
 
     # `bp` 里的断点**只用于**② 那一拍的"强制重算"那一次 —— ② 有 8 段各一次, 一次里同时拿到写应答与 rateNo。
     # ⚠ 送的是 `"at"` 而**不是**预先挂好的 `"no"`: ② 那 8 次之间夹着"没人管断点"的串口读,
     #   若断点跨次留着, 它会在那些空隙里**自己命中**并把核心撂停 —— 之后每条帧都收不到回,
     #   基线读出全 None、整轮半途中止(2026-09-10 3-1 首跑实测)。`at` ⇒ breakpoint 一次一挂一撤。
-    bp = {"at": BP_B, "vars": VARS_B} if ctx.g is not None else None
+    bp = {"at": ("TaskRate.c", 86), "vars": ("rateNo",)} if ctx.g is not None else None
 
     # ---- 白盒(断点观测)本次做不做 —— 大声说明, 不让"没取证"悄悄混进结论 ----
     if bp is None and not ctx.waived:
@@ -197,7 +184,7 @@ def part_rate(ctx):
         return
 
     # ---- ④a: 费率数上限 12 生效(做完即把费率数写回原值) ----
-    r4, l4 = cmd_bank.rate_num_limit_evidence(ctx.ser, orig["rate"], wait=WAIT)
+    r4, l4 = application.rate.rate_num_limit_evidence(ctx.ser, orig["rate"], wait=WAIT)
     ctx.take(r4)
     for _line in l4:
         _why("【④a】%s" % _line)
@@ -205,7 +192,7 @@ def part_rate(ctx):
     # ---- ②: 逐段拨钟 → 强制重算 → 读全局镜像, 比 rate/solt/list ----
     # `read_trace=_trace` = 把 AA80 读原语交给库: ② 的 8 拍与 ③ 的三条路径, 每次读都从**本脚本**这一行
     # 发出去(裸 `watch.watch_vars`), 库只拿回来的字节去解码与判读。
-    r2, l2 = cmd_bank.rate_attribution_evidence(
+    r2, l2 = application.rate.rate_attribution_evidence(
         ctx.ser, entries, list_exp, DATE, rate_n, settle=SETTLE, wait=WAIT,
         trig=ctx.trig(), bp=bp, read_trace=_trace)
     ctx.take(r2)
@@ -214,7 +201,7 @@ def part_rate(ctx):
         _why(_line)
 
     # ---- ③: 三条取表路径(节假日/周休日/普通日), 自带还原 ----
-    r3, l3 = cmd_bank.date_type_evidence(
+    r3, l3 = application.rate.date_type_evidence(
         ctx.ser, "%s 10:00:00" % DATE, rate_n, list_exp, settle=SETTLE, wait=WAIT, read_trace=_trace)
     ctx.take(r3)
     _why("【③】")
@@ -224,8 +211,8 @@ def part_rate(ctx):
     # ---- ④b: 注入观测(帧路造不出那个状态 ⇒ 换触发通道) ----
     # `inj` 的两种台面: 有会话 = `ctx.inject()`(打 trig=注入 标记); 没会话 = None
     # ⇒ 库返回空证据并**说明 ④b 未做**(不记 FAIL —— "台面没接"与"固件不对"不是一回事)。
-    r4b, l4b = cmd_bank.rate_fallback_evidence(
-        ctx.ser, inj=ctx.inject(), at=inj_at, watch=BP_C, mirror=VARS_C, read_mirror=_mirror8)
+    r4b, l4b = application.rate.rate_fallback_evidence(
+        ctx.ser, inj=ctx.inject(), at=inj_at, watch=("prev", "Calculate_RateNo", "Fetch_CRC", 1), mirror=("g_RatePara[0]", "g_RatePara[1]", "g_RatePara[2]", "g_RatePara[3]",           "g_RatePara[4]", "g_RatePara[5]", "g_RatePara[6]", "g_RatePara[7]"), read_mirror=_mirror8)
     ctx.take(r4b)
     for line in l4b:
         print("      · %s" % line)
@@ -236,13 +223,13 @@ def part_rate(ctx):
     # ⇒ 顺序错了不是"脏一点", 是两支的读数都不可信。
     # ---- 风险①: 越界参数被静默回默认(免注入, 真故障) ----
     # 两条读都从本脚本发: EEPROM 块走 `_ee8`(裸 `watch.read_mem_aa80`), 内存镜像走 `_mirror8`。
-    ctx.hold(*cmd_bank.rate_silent_default_evidence(
+    ctx.hold(*application.rate.rate_silent_default_evidence(
         ctx.ser, read_ee=_ee8, read_mirror=_mirror8), "①(判据⑤)")
 
     # ---- 风险②: 写入口读底稿失败 ⇒ 拿厂默认当底稿整块写回(注入造故障) + 698 对照 ----
     # `inj` 没会话 = None ⇒ 库返回空证据并说明"未做"(不记 FAIL)。
     # 三个断点全是纯数据: 两处注入点 `(inj_ee["at"], inj_ee["watch"])` + 两条写入口各自的汇合点行。
-    ctx.hold(*cmd_bank.rate_write_fallback_evidence(
+    ctx.hold(*application.rate.rate_write_fallback_evidence(
         ctx.ser, inj=ctx.inject(),
         at=(inj_ee or {}).get("at"), watch=(inj_ee or {}).get("watch"),
         gate645=GATE_645, gate698=GATE_698, rate_n=RATE_N, read_ee=_ee8), "②(判据⑥a/⑥b)")
@@ -256,7 +243,7 @@ def _banner():
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
-        "3-1 最多12费率", cmd_bank.rate_para_criteria,
+        "3-1 最多12费率", application.rate.rate_para_criteria,
         name="3_1_rate_num", parts=[("3-1 费率段", part_rate)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。

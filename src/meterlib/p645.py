@@ -59,13 +59,18 @@ def frame_645(cmd, data, addr=None, preamble=True, proto=loglabel.PROTO_645):
 
 
 def validate_645(b, allow_fe=True):
-    """校验一帧 645-07 帧(容忍前置 FE×4). 返回 (ok, msg). 校验 双68/长度/CS累加低字节/尾16."""
+    """校验一帧 645-07 帧(容忍前置 FE×4). 返回 (ok, msg). 校验 双68/长度/CS累加低字节/尾16.
+    界与序照固件 DLT645Link.c:225-239(Analyse_645Prot): L 上限 244, 先判"收齐"再报格式错。"""
     b = bytes(b)
     while allow_fe and b[:1] == b"\xfe":
         b = b[1:]
     if len(b) < 12 or b[0] != 0x68 or b[7] != 0x68:
         return False, "非 645 帧(缺68头/第二68/过短)"
     L = b[9]
+    if L > 244:                                                    # 固件 DLT645Link.c:225 同界(256-12)
+        return False, "长度字节 L=%d 越界(数据域最长 244)" % L
+    if len(b) < L + 12:                                            # 固件 :229 的 ST_NotOver: 表没发完, 不是坏帧
+        return False, "帧未收齐(L=%d 需 %dB, 实收 %d)" % (L, L + 12, len(b))
     if len(b) != L + 12:
         return False, "长度 L=%d 与实际 %d 不符" % (L, len(b))
     if b[-1] != 0x16:
@@ -73,6 +78,24 @@ def validate_645(b, allow_fe=True):
     if (sum(b[0:10 + L]) & 0xFF) != b[10 + L]:
         return False, "CS 校验不符"
     return True, "645 帧校验通过"
+
+
+def check_645_addr(a, want=None):
+    """地址是不是本表. 逐字节照固件 DLT645Link.c:92(Check_ComAddr): 本表 / 6×99 / 6×AA / 逐字节 AA 通配。
+    固件发应答时 `Get_MeterAddr` 把地址域改写成表自己的号(:572), 所以应答地址恒等于本表号 ⇒ 可判。
+    `want=None` 取画像本表号; 画像没加载(TABLE_ADDR is None)时无从判 ⇒ 放行(不拿"不知道"当"错")。"""
+    a = bytes(a)
+    if len(a) != 6:
+        return False, "地址 %s 非 6 字节" % a.hex(" ").upper()
+    if want is None:
+        want = TABLE_ADDR
+    if want is None:
+        return True, ""
+    want = bytes(want)
+    for i in range(6):
+        if a[i] != 0x99 and a[i] != 0xAA and a[i] != want[i]:
+            return False, "应答地址 %s 非本表 %s" % (a.hex(" ").upper(), want.hex(" ").upper())
+    return True, ""
 
 
 # ============================ 读帧(标准 DI) ============================
@@ -138,18 +161,34 @@ def read_aa80_645(region, addr, length, table_addr=None):
 
 
 # ============================ 应答解码 ============================
-def decode_645_reply(rx):
+def decode_645_reply(rx, want_addr=None):
     """645 应答 → (命令字节, 数据域明文, 说明). 0x94=写成功 0x91=读 0xD4=错(下一字节=错误码).
-    例: 0x14 写成功答 68 11 11 11 11 11 11 68 94 00 CA 16(CS=CA) → 返回 (0x94, b'', '')."""
-    rx = rx or b""
-    i = rx.find(b"\x68")
-    if i < 0 or len(rx) < i + 11 or rx[i + 7] != 0x68:
-        return None, b"", "无 645 应答帧"
-    cmd = rx[i + 8]
-    seg = bytes((x - 0x33) & 0xFF for x in rx[i + 10:i + 10 + rx[i + 9]])
-    if cmd == 0xD4:
-        return cmd, seg, ("ER_OTHER(0x01)" if seg and seg[0] == 0x01 else "err=0x%02X" % (seg[0] if seg else 0))
-    return cmd, seg, ""
+    例: 0x14 写成功答 68 11 11 11 11 11 11 68 94 00 CA 16(CS=CA) → 返回 (0x94, b'', '').
+
+    **整帧先过硬校验再 -0x33 解码**(固件 DLT645Link.c:234/263 就是这个次序: 先 Check_645Frame, 过了才
+    减 0x33)。逐个 `68` 按帧自己的 L 切出 `L+12` 字节校验、取第一条整帧合法的 —— 收帧缓冲前面可能压着
+    上一帧的残尾或噪声, 只认 `find(0x68)` 那一条会把**根本没校验过**的字节当应答解出值来(读回的日期
+    就那么"假成功"过)。校验不过时不返回半截值, 返回 `None` + 卡在哪一关, 由调用方报"无有效应答"。"""
+    rx = bytes(rx or b"")
+    why = "无 645 应答帧"
+    for i in range(len(rx)):
+        if rx[i] != 0x68 or len(rx) < i + 11 or rx[i + 7] != 0x68:
+            continue
+        cand = rx[i:i + rx[i + 9] + 12]
+        vok, vmsg = validate_645(cand, allow_fe=False)
+        if not vok:
+            why = vmsg
+            continue
+        aok, amsg = check_645_addr(cand[1:7], want_addr)
+        if not aok:
+            why = amsg
+            continue
+        cmd = cand[8]
+        seg = bytes((x - 0x33) & 0xFF for x in cand[10:10 + cand[9]])
+        if cmd == 0xD4:
+            return cmd, seg, ("ER_OTHER(0x01)" if seg and seg[0] == 0x01 else "err=0x%02X" % (seg[0] if seg else 0))
+        return cmd, seg, ""
+    return None, b"", why
 
 
 # ============================ 645 标准数据标识 / 指令码 ============================
@@ -197,12 +236,30 @@ def selftest():
               "%dB" % len(fr))
 
     # 6) 解码: 读应答 0x91 要能取回明文; 错应答 0xD4 要能报出错误码
-    ans = bytes.fromhex("68 11 11 11 11 11 11 68 91 00 CA 16")
-    cmd, seg, _ = decode_645_reply(ans)
-    ok &= chk("decode_645_reply 读应答 0x91", cmd == 0x91 and seg == b"")
-    err = bytes.fromhex("68 11 11 11 11 11 11 68 D4 01 CE 16")
+    #    两条都是 2026-09-30 那轮 4-6 跑出来的**实录帧**(log/4_6_aa80_20260930_141125.log:7341/7350),
+    #    不是手搓的 —— 原先这两条 fixture 的 CS 是错的(照 0x94 成功帧改命令字节没重算 CS: 0x91 那条
+    #    低 3 是 0xCA→0xC7), 因为没人拿 validate 校过它们, 一直没暴露。
+    ans = bytes.fromhex("68 11 11 11 11 11 11 68 91 06 34 3E 33 37 33 39 15 16")
+    cmd, seg, why = decode_645_reply(ans)
+    ok &= chk("decode_645_reply 读应答 0x91", cmd == 0x91 and seg == bytes.fromhex("01 0B 00 04 00 06"), why)
+    err = bytes.fromhex("68 11 11 11 11 11 11 68 D4 01 34 3F 16")
     cmd2, seg2, why = decode_645_reply(err)
-    ok &= chk("decode_645_reply 错应答 0xD4", cmd2 == 0xD4 and len(seg2) == 1, why)
+    ok &= chk("decode_645_reply 错应答 0xD4", cmd2 == 0xD4 and seg2 == b"\x01", why)
+
+    # 7) 解码前必须过硬校验: 篡改一字节 / 少收半截 / 不是本表地址 —— 一律不许解出值来
+    ans_bad = bytearray(ans)
+    ans_bad[12] ^= 0x01
+    c3, _, w3 = decode_645_reply(bytes(ans_bad))
+    ok &= chk("篡改一字节不得解出值", c3 is None and "CS" in w3, w3)
+    c4, _, w4 = decode_645_reply(ans[:12])
+    ok &= chk("半截帧不得解出值", c4 is None and "未收齐" in w4, w4)
+    ok &= chk("非本表地址不得解出值",
+              decode_645_reply(ans, want_addr=b"\x22" * 6)[0] is None and check_645_addr(ans[1:7])[0],
+              check_645_addr(ans[1:7], b"\x22" * 6)[1])
+
+    # 8) 收帧缓冲前面压着噪声/上一帧残尾时, 要跳过它解出后面那条真帧(原先只认第一个 68)
+    c5, seg5, w5 = decode_645_reply(b"\xfe\x68\x00\xff" + ans)
+    ok &= chk("跳过噪声取后面那条真帧", c5 == 0x91 and seg5 == seg, w5)
 
     print("SELFTEST p645:", "ALL PASS" if ok else "HAS FAILURE")
     return ok

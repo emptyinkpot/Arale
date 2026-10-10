@@ -291,6 +291,21 @@ def build(g, quiet=None):
     return m
 
 
+def open_session(out, watchdog, quiet=True):
+    from swdbg import breakpoint  # 延迟导入，避免与 breakpoint 模块循环导入
+    g = breakpoint.session(out=out, watchdog=watchdog, quiet=quiet)
+    try:
+        g.open()  # 打开调试连接并加载 ELF
+        build(g)  # 扫描指令并建立断点地图
+    except Exception:
+        try:
+            g.close()  # 初始化失败时释放会话
+        except Exception:
+            pass  # 保留初始化的原始异常
+        raise
+    return g
+
+
 def _calls_of(rows):
     """一个函数体里的**每一个调用点** → `[{"callee","bl","prev","next","n"}, …]`。
 
