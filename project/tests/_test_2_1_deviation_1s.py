@@ -1,12 +1,13 @@
-﻿# -*- coding: utf-8 -*-
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+# -*- coding: utf-8 -*-
+from application.meter import Meter
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 断点观测参数(纯数据; `BP_<X>` ↔ `VARS_<X>` 这对命名是承重的, 见模板头) ----
 
 
 def part_sync(ctx):
     """②③④ 一轮取全部条目: 两根触发通道(帧 / 注入)与两种观测共用同一段判据代码。"""
-    cmd_bank.enter_factory(ctx.ser)                      # 凡写参/动作帧, 先 645.factory 进厂内
+    Meter.attach(ctx.ser).enter_factory()                      # 凡写参/动作帧, 先 645.factory 进厂内
     # ⚠ 观测一律 attach, **禁用 launch**(launch 会复位表, RAM 态清零)。
     # ⚠ ③ 判据要注入 —— 写入口必须在**会话构造时**点名(`inject_allow`, 见本文件末尾的 `session_kw`),
     #   这是库的设计: "要注入什么"在开会话前就定死, 不能被跑到一半的脚本临时放宽。
@@ -25,8 +26,8 @@ def part_sync(ctx):
     # ③ 的**判定断点**: 由 `.out` 反汇编现推(`Save_DateTime_Data` 里 `call Diff_Secs` 之后的
     # 第一条条件分支 = `cmp r0,#2` 后面那条 `bcc`)。**地址不出现在本脚本里** —— 它是推出来的,
     # 并随证据一起打印。没有会话时给 None, ③ 的四次据实记"没做成"。
-    decide = application.clock_sync.resolve_decide(ctx.g)
-    ctx.hold(*application.clock_sync.clock_sync_evidence(
+    decide = application.mixed.clock_sync.resolve_decide(ctx.g)
+    ctx.hold(*application.mixed.clock_sync.clock_sync_evidence(
         ctx.ser,
         hit_bp=partial(breakpoint.fire_hit, ctx.g),
         inject_bp=partial(breakpoint.inject_decide, ctx.g),   # ③ 四次共用(期望哪支由 follow= 给)
@@ -50,7 +51,7 @@ def cleanup_clock(ctx):
     try:
         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print("   -- 收尾: 把计量芯钟拨回真实时间 %s(管理芯自动跟随) --" % now)
-        cmd_bank.set_meter_clock_set(ctx.ser, now, chip="计量芯")
+        Meter.attach(ctx.ser).set_clock(now, chip='计量芯', timeout=3.0)
     except Exception as exc:
         print("   !! 收尾拨钟失败(%r)—— 表钟可能停在拨偏后的时刻; "
               "收尾请跑 python scripts/_restore_all.py" % (exc,))
@@ -58,8 +59,8 @@ def cleanup_clock(ctx):
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
-        "2-1 同步时钟·偏差计量芯钟不大于1s", application.clock_sync.clock_sync_criteria,
+        "2-1 同步时钟·偏差计量芯钟不大于1s", application.mixed.clock_sync.clock_sync_criteria,
         name="2_1_deviation_1s", parts=[("2-1 同步段", part_sync)],
         gdb=breakpoint, cleanup=[("收尾拨回真实时间", cleanup_clock)],
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.clock_sync.inject_allow_names())))
+                        inject_allow=application.mixed.clock_sync.inject_allow_names())))

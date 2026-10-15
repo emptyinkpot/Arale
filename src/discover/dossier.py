@@ -571,7 +571,7 @@ def render(rep):
             A("### 5.4 总纲里散落的 DI / 对象号")
             A("")
             A("**只有 %d 个** —— 帧实体不在总纲, 在 `project/<表>.frames.json` 与 "
-              "`meterlib/cmd_bank.SPECS`。要完整 DI 清单得去那两处。" % len(d["dis"]))
+              "`meterlib/commands.SPECS`。要完整 DI 清单得去那两处。" % len(d["dis"]))
             A("")
             A(_tbl(["码", "写法", "总纲行"], [["`%s`" % x["code"], x["form"], str(x["lineno"])]
                                              for x in d["dis"]]))

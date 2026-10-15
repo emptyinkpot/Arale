@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """在证什么: 第1结算日成功写进去之后, 『编程』与『结算日编程』两条事件口各落一条; 写参那一刻固件真走到
   写库位置 Recd_Program, 且停住时读得到 b_PrgStart / pOper / pDIs(前者决定这一次是新增一条还是就地改写);
   退厂内后同一写帧被安全判定打回, 两条口的序号与时刻都不动。
@@ -7,7 +7,8 @@
 跑法: `python project/tests/_test_5_6_program.py`(真串口 + 真探针; `--no-gdb` 只做黑盒)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=5; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+from application.meter import Meter
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 第 1 步记下的记录口几何(解释第 5、6、7 步读回来的序号与条数) ----
 REC_CAP = 10                 # 『编程』口容量(条)
@@ -64,7 +65,7 @@ def _pending(*done):
 
 def _stop_unproven(ctx, entries, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(application.energy.unproven_records(entries, why, FALSIFY))
+    ctx.J.extend(application.mixed.energy.unproven_records(entries, why, FALSIFY))
     ctx.J.note("5-6 编程段: 半途中止(这一次没做成) —— %s" % why)
     raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
@@ -90,14 +91,14 @@ def part_program(ctx):
 
     # ---- 阶段一(第 1 步): 进编程态 + 读基线 ----
     ctx.enter_factory()                       # 0x14 受控写的前提(Is_EnablePrg); 读记录同受 Chk_SafeMode 管
-    bd = cmd_bank.read_billday(ser, wait=WAIT)
+    bd = commands.read_billday(ser, wait=WAIT)
     if not bd:
         _stop_unproven(ctx, _pending(), "读第1结算日无应答(d0 不可得)⇒ 写参的载体都没确认住, 中止")
     d0 = bd[1]
     alt = d0 + 1 if d0 < 31 else d0 - 1
-    t0 = cmd_bank.read_clock(ser, chip="管理芯", quiet=True)
-    pre = cmd_bank.read_event_row(ser, application.program.PROG_EVENT, 1, wait=WAIT)
-    pre_sub = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
+    t0 = Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
+    pre = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
+    pre_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
     print("   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | %s 最新一条[%s] | %s 最新一条[%s]"
           % (t0, d0, alt, OAD_PROG, _row_txt(pre), OAD_PROG_SUB, _row_txt(pre_sub)))
     # crit=None: 判据表 5-6 的条目是 ①②③④⑤ —— "记录口几何"没有对应条目, 只进日志。
@@ -123,7 +124,7 @@ def part_program(ctx):
         # ---- 阶段二(第 2、3 步): 写 alt 那一次停在 Recd_Program 里, 读 b_PrgStart / pOper / pDIs ----
         def write_alt():
             # **取值**(与"纯动作"的 fn 不同): 写本身没成时 ① ② 是"没做成"而不是"固件没落库"。
-            w1["v"], w1["n"] = cmd_bank.write_billday(ser, alt, wait=WAIT)
+            w1["v"], w1["n"] = commands.write_billday(ser, alt, wait=WAIT)
 
         # 递**断点元组**而不是已挂好的 bpno: `fire_hit` 见到元组会自己挂、命中与没命中**两条路都撤**。
         # 传 bpno 则撤不撤只由 `drop=` 管, 万一没命中就留在槽里 —— 那是"核被自己撂停、其后串口全哑"的来源。
@@ -134,28 +135,28 @@ def part_program(ctx):
                             vars=("b_PrgStart", "pOper", "pDIs"), crit="③", falsify=FALSIFY["③命中"])
 
         # ---- 阶段三(第 5 步前半): 两条口触发后的最新一条 ----
-        post = cmd_bank.read_event_row(ser, application.program.PROG_EVENT, 1, wait=WAIT)
-        post_sub = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
+        post = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
+        post_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
         print("   写#1 后: %s [%s] | %s [%s]" % (OAD_PROG, _row_txt(post), OAD_PROG_SUB, _row_txt(post_sub)))
 
         # ---- 阶段四(第 5 步后半): 同一上电周期内再写一次 —— 『编程』口应就地改写(序号不动),
         #      『结算日编程』口应再新增一条(序号再 +1)。pDIs 每停一次都读一遍, 看它怎么排。 ----
         def write_alt_again():
-            w2["v"], w2["n"] = cmd_bank.write_billday(ser, alt, wait=WAIT)
+            w2["v"], w2["n"] = commands.write_billday(ser, alt, wait=WAIT)
 
         r_rec2 = breakpoint.fire_hit(g, ("line", "TaskRecord.c", 824), write_alt_again,
                             label="断[B] 同一上电周期再写一次第1结算日=%d(旁证: 第二次仍走到 Recd_Program)"
                                   % alt,
                             vars=("b_PrgStart", "pOper", "pDIs"), crit=None, obs=judge.DEBUG,
                             falsify="固件第二次写参没走 Recd_Program ⇒ 那一支的落库位置与第一次不是同一处")
-        post2 = cmd_bank.read_event_row(ser, application.program.PROG_EVENT, 1, wait=WAIT)
-        post_sub2 = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
+        post2 = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
+        post_sub2 = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
         print("   写#2 后: %s [%s] | %s [%s]"
               % (OAD_PROG, _row_txt(post2), OAD_PROG_SUB, _row_txt(post_sub2)))
     finally:
         # ---- 复原: 写回 d0 并读回验(表无净变的兜底) ----
-        w3, _n3 = cmd_bank.write_billday(ser, d0, wait=WAIT)
-        v2 = cmd_bank.read_billday(ser, wait=WAIT)
+        w3, _n3 = commands.write_billday(ser, d0, wait=WAIT)
+        v2 = commands.read_billday(ser, wait=WAIT)
         ok_back = bool(v2 and v2[1] == d0)
         print("   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
               % (d0, w3, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"))
@@ -176,7 +177,7 @@ def part_program(ctx):
         ctx.J.extend([r_rec])           # ③ 整条原样收下 —— 它自己带的 ok/name/detail 就是这一次的读数
         # `fire_hit` 没停到时 `vars` 是空的 ⇒ ④ 也记"没做成", 不冒充成"入参为空"。
         ctx.J.add("Recd_Program 入参非空(pOper 操作者 / pDIs 参数项)",
-                  (all(application.program.nn(v) for v in _vals.values()) if _vals else None),
+                  (all(application.mixed.program.nn(v) for v in _vals.values()) if _vals else None),
                   "读到 %s" % (_vals or "没停到, 入参没读到"), crit="④", obs=judge.DEBUG,
                   falsify="固件把空操作者/空参数项传进 Recd_Program(丢掉入参)⇒ 两个指针里出现 0")
     else:
@@ -194,10 +195,10 @@ def part_program(ctx):
                    % (r_rec2.get("ok"), r_rec2.get("detail"), _v2b or "没停到"))
 
     # ---- ①② : 两条口在两次写参上各读数一次 ----
-    adv, why = cmd_bank.event_advanced(post, pre, t0)
-    adv2, why2 = cmd_bank.event_advanced(post2, post, t0)
-    adv_sub, why_sub = cmd_bank.event_advanced(post_sub, pre_sub, t0)
-    adv_sub2, why_sub2 = cmd_bank.event_advanced(post_sub2, post_sub, t0)
+    adv, why = commands.event_advanced(post, pre, t0)
+    adv2, why2 = commands.event_advanced(post2, post, t0)
+    adv_sub, why_sub = commands.event_advanced(post_sub, pre_sub, t0)
+    adv_sub2, why_sub2 = commands.event_advanced(post_sub2, post_sub, t0)
     # ⚠ 写参本身没被受理(verdict != PASS) ⇒ 触发没发生, ①② 记"没做成", **不许**记 FAIL。
     #   "写被拒"是 ⑤ 那一条判据的事, 别让它顺带把 ① 判成"固件没落库"。
     trig_ok = (w1.get("v") == "PASS")
@@ -268,17 +269,17 @@ def part_program(ctx):
                   else "变了" if post2 else "第2次读不回"))
 
     # ---- 阶段五(第 4 步): ⑤ 无权限写被拒且不记录 —— 退厂内后同一写帧应被安全判定打回 ----
-    t5 = cmd_bank.read_clock(ser, chip="管理芯", quiet=True)
-    pre5 = cmd_bank.read_event_row(ser, application.program.PROG_EVENT, 1, wait=WAIT)
-    pre5_sub = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
-    vf = cmd_bank.exit_factory(ser)
+    t5 = Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
+    pre5 = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
+    pre5_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
+    vf = Meter.attach(ser).exit_factory()
     v_free = None
-    if not vf or vf != "PASS":
+    if vf is not True:
         ctx.J.add("退厂内(无权限写的前置)", None,
                   "645 0x1F 未受理(verdict=%s)⇒ 这一次没做成" % vf, crit="⑤",
                   falsify="不做这一次时无从判 —— 本记录不作为固件证据")
     else:
-        v_free, note_free = cmd_bank.write_billday(ser, alt, wait=WAIT)
+        v_free, note_free = commands.write_billday(ser, alt, wait=WAIT)
         ctx.J.add("厂外写参被拒(verdict=%s, %s)" % (v_free, note_free), v_free != "PASS",
                   "厂内态下同一帧是 PASS, 厂外应被安全判定打回(DLT645App.c 的写参安全判定; "
                   "期望 645 应答带 ER_PSWD, 错误码 4)", crit="⑤", falsify=FALSIFY["⑤"])
@@ -290,10 +291,10 @@ def part_program(ctx):
                   "退厂内 / 厂外写参那一步没做成 ⇒ 没有『被拒的那一次』可判, 本条未证", crit="⑤",
                   falsify="不做这一次时无从判 —— 本记录不作为固件证据")
     else:
-        post5 = cmd_bank.read_event_row(ser, application.program.PROG_EVENT, 1, wait=WAIT)
-        post5_sub = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
-        ok5a, why5a = cmd_bank.event_advanced(post5, pre5, t5)
-        ok5b, why5b = cmd_bank.event_advanced(post5_sub, pre5_sub, t5)
+        post5 = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
+        post5_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
+        ok5a, why5a = commands.event_advanced(post5, pre5, t5)
+        ok5b, why5b = commands.event_advanced(post5_sub, pre5_sub, t5)
         ctx.J.add("被拒的那一次两条事件口都不新增",
                   (ok5a is False and ok5b is False) if (ok5a is not None and ok5b is not None) else None,
                   "编程: %s; 结算日编程: %s" % (why5a, why5b), crit="⑤",
@@ -327,7 +328,7 @@ def _banner():
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "5-6 编程(成功写参落一条、两条事件口、写库位置与入参、无权限写被拒)",
-        application.program.program_criteria,
+        application.mixed.program.program_criteria,
         name="5_6_program",
         parts=[("5-6 编程段", part_program)],
         gdb=breakpoint, banner=_banner(),

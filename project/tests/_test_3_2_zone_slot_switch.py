@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """在证什么: 两套时区表/时段表的切换 —— 到点自动切套(②a) / 切后当前套内容 == 原备用套(②b) /
   时区、时段各出一帧对应的切换冻结(③) / 切后费率归属按新套(④) / 设定被清故不重复切(⑤a) /
   未到点不误切(⑤b)。每一条 zone、slot 两支各判一次, 所以同一段跑两遍。
@@ -9,7 +9,8 @@
 跑法: `python project/tests/_test_3_2_zone_slot_switch.py`(真串口 + 真探针; 没接探针只做黑盒)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=6; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+from application.meter import Meter
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
 KINDS = ("zone", "slot")        # 时区表切换 → 时段表切换(判据③要求"各出一帧", 故两支都要跑)
@@ -63,7 +64,7 @@ def _sw_no(ser, kind, tag):
     读是脚本的事, 解码是库的事(`CB.swset_sw_no_decode`: 0x55=第1套 / 0xAA=第2套, 别的值不猜)。
     """
     var = "g_ZoneSwNo" if kind == "zone" else "g_SlotSwNo"
-    return cmd_bank.swset_sw_no_decode(kind, watch.watch_vars(ser, [var], tag=tag, wait=WAIT).get(var))
+    return commands.swset_sw_no_decode(kind, watch.watch_vars(ser, [var], tag=tag, wait=WAIT).get(var))
 
 
 def _one_kind(ctx, kind, bp_b):
@@ -77,7 +78,7 @@ def _one_kind(ctx, kind, bp_b):
       传 bpno 则撤不撤由 `drop=` 定, 这里三次都 `drop=False`, 撤在**两支都跑完之后**(见 `part_switch`)。
     """
     ser, J = ctx.ser, ctx.J
-    name = cmd_bank.swset_name(kind)
+    name = commands.swset_name(kind)
     wb = bp_b is not None
     print("\n===== 3-2 %s切换: 对照半支 + 触发半支 =====" % name)
     if not wb:
@@ -89,21 +90,21 @@ def _one_kind(ctx, kind, bp_b):
     # 表钟基准: 固件用的是 pGet_Time(EM_Min)(管理芯跟随计量芯主钟), 读管理芯 RTC 足够(±分 余量足够大)。
     # 读一次不成再补一次 —— 切套刚落了 Save_FrezData、表在写外部 FLASH 时, 紧跟着的一两帧可能整帧无应答,
     # 单次失败就中止会把整种观测误判成"没做成", 而链路其实只是忙。
-    clock = (cmd_bank.read_clock(ser, chip="管理芯", quiet=True)
-             or cmd_bank.read_clock(ser, chip="管理芯", wait=4.0, quiet=True))
+    clock = (Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
+             or Meter.attach(ser).read_clock(chip='管理芯', timeout=4.0, quiet=True))
     if not clock:
         # 记 `ok=None`(没做成)而不是 False: **没跑成不是"固件不对"**, 于是它只让这一项变未定论。
         why = "%s段 表钟读不出, 无法定位过去/未来时刻 —— 中止(黑盒观测未跑完, 白盒观测未开始)" % name
-        J.extend(application.energy.unproven_records(ENTRIES_ALL, why, FALSIFY_ALL))
+        J.extend(application.mixed.energy.unproven_records(ENTRIES_ALL, why, FALSIFY_ALL))
         raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
     now = datetime.datetime.strptime(clock[:19], "%Y-%m-%d %H:%M:%S")
     t_future, t_past = now + datetime.timedelta(minutes=LEAD_MIN), now - datetime.timedelta(minutes=2)
     print("   表钟=%s ⇒ 未来设定=%s / 过去设定=%s" % (now, t_future, t_past))
 
     # ---- ① 基线 ----
-    pre_set = cmd_bank.read_zone_slot_switch(ser, kind, wait=WAIT)
+    pre_set = commands.read_zone_slot_switch(ser, kind, wait=WAIT)
     pre_no, pre_no_s = _sw_no(ser, kind, "读 g_*SwNo 基线")
-    pre_fr = cmd_bank.read_switch_frez(ser, kind, pos=1, wait=WAIT)
+    pre_fr = commands.read_switch_frez(ser, kind, pos=1, wait=WAIT)
     print("   基线: 设定=%s | %s | 冻结序号=%s" % (pre_set, pre_no_s, pre_fr.get("seq")))
     # ↑ 这是**前置**(不认领任何条目): 判据条目里没有一条叫"能读回基线"。它红了会让整项「失败」,
     #   这是有意的 —— 基线都读不出时, 后面的"没变"全是没有对照的假通过。
@@ -114,14 +115,14 @@ def _one_kind(ctx, kind, bp_b):
     # 没有这一步, 两套内容同形(TaskRate.c:125-126 编译期同表), 切与不切数值上一样, 那两条**分辨不出**。
     # ⚠ 种不进去时下面**不产出** ②b/④ 的记录(⇒ Judge 记"未证" → 未定论), **绝不写"通过"**;
     #   也绝不把"我没做这一步"说成"台面证不了"。
-    snap_cur0 = cmd_bank.read_tab_whole(ser, kind, "cur", wait=WAIT)
-    snap_bak0 = cmd_bank.read_tab_whole(ser, kind, "bak", wait=WAIT)
+    snap_cur0 = commands.read_tab_whole(ser, kind, "cur", wait=WAIT)
+    snap_bak0 = commands.read_tab_whole(ser, kind, "bak", wait=WAIT)
     slot_which = 1
     if kind == "slot":
-        got = cmd_bank.which_slot_at(cmd_bank.zone_tab_whole_parse(snap_cur0), now.month, now.day)
+        got = commands.which_slot_at(commands.zone_tab_whole_parse(snap_cur0), now.month, now.day)
         if got:
             slot_which = got
-    plant_ok, plant_why, plant_orig = cmd_bank.plant_bak_tabs(ser, kind, which=slot_which, wait=WAIT)
+    plant_ok, plant_why, plant_orig = commands.plant_bak_tabs(ser, kind, which=slot_which, wait=WAIT)
     print("   前置预置(备用套写成与当前套不同): %s" % plant_why)
     if not plant_ok:
         print("   !! 前置预置没成 ⇒ 判据②b/④ 本次**不产出记录**(记未证, 不是 FAIL 也不是通过)")
@@ -134,22 +135,22 @@ def _one_kind(ctx, kind, bp_b):
     if wb:
         r_f = breakpoint.expect_no_hit(ctx.g, bp_b, NEG_WIN,
                                label="写未来: 断[B] 未命中 ⇒ 切换体那条语句没被执行到",
-                               trigger=cmd_bank.set_zone_slot_switch,
+                               trigger=commands.set_zone_slot_switch,
                                trigger_args=(ser, kind, t_future, WAIT), vars=("id", "swTime[0]", "swTime[1]", "swTime[2]", "swTime[3]", "swTime[4]",           "TAB_Switch[id].idFrez"), join=WAIT,
                                crit="⑤b", falsify="固件在未到点时也执行切换体 ⇒ 会停在 %s" % AT_B)
     else:
         # 没会话: `expect_no_hit` 照样把触发帧发出去(降级只降白盒, 不降黑盒), 只是不产出记录。
-        cmd_bank.set_zone_slot_switch(ser, kind, t_future, wait=WAIT)
+        commands.set_zone_slot_switch(ser, kind, t_future, wait=WAIT)
         r_f = None
-    f_set = cmd_bank.read_zone_slot_switch(ser, kind, wait=WAIT)
+    f_set = commands.read_zone_slot_switch(ser, kind, wait=WAIT)
     f_no, f_no_s = _sw_no(ser, kind, "读 g_*SwNo 写未来后")
-    f_fr = cmd_bank.read_switch_frez(ser, kind, pos=1, wait=WAIT)
+    f_fr = commands.read_switch_frez(ser, kind, pos=1, wait=WAIT)
     # 这三条都认领 ⑤b"未到点不误切"。**前两条是后一条的前提**: 设定没写进待切态的话, "冻结没新增"
     # 是句空话(没触发的动作不会造成状态, 证不了任何事) —— 让它们同挂 ⑤b, 一条红了整条就记未满足。
     # ⚠ 它们同时是上面 `expect_no_hit` 那条的**门槛**: 触发帧没落地时, "没命中"不是固件的功劳。
     J.add("对照 写未来: 设定读回==所写(非空)",
-          f_set is not None and f_set != (0, 0, 0, 0, 0) and f_set == cmd_bank.swset_tuple(t_future),
-          "读到 %s, 期望 %s" % (f_set, cmd_bank.swset_tuple(t_future)),
+          f_set is not None and f_set != (0, 0, 0, 0, 0) and f_set == commands.swset_tuple(t_future),
+          "读到 %s, 期望 %s" % (f_set, commands.swset_tuple(t_future)),
           crit="⑤b", falsify="写参量帧没落库/被拒 ⇒ 读回 != 所写(此时『未误切』无意义, 不构成证据)")
     J.add("对照 写未来: g_*SwNo==0xAA(第2套=待切)", f_no == 0xAA, f_no_s,
           crit="⑤b", falsify="固件没把设定置成待切态 ⇒ 读到的不是 0xAA")
@@ -164,15 +165,15 @@ def _one_kind(ctx, kind, bp_b):
     # ---- ③ 触发半支: 写过去 → 当场切 ----
     # 过去时刻会 Post_Message(MSG_MinStep)(:429-431) → 任务循环下一轮走 Check_Switch → 到点 → 命中断[B]。
     # 切前快照 = 判据②b 的对拍基准(`TaskRate.c:326-353` 切套体 = 备用套 → 覆盖当前套)。
-    snap_bak_before = cmd_bank.read_tab_whole(ser, kind, "bak", wait=WAIT) if plant_ok else b""
-    r_p = breakpoint.fire_hit(ctx.g, bp_b, cmd_bank.set_zone_slot_switch, ser, kind, t_past,
+    snap_bak_before = commands.read_tab_whole(ser, kind, "bak", wait=WAIT) if plant_ok else b""
+    r_p = breakpoint.fire_hit(ctx.g, bp_b, commands.set_zone_slot_switch, ser, kind, t_past,
                       label="断[B] 命中 ⇒ 到点判定成立 + 切换体真被执行",
                       timeout=40.0, vars=("id", "swTime[0]", "swTime[1]", "swTime[2]", "swTime[3]", "swTime[4]",           "TAB_Switch[id].idFrez"), wait=WAIT, crit="③",
                       falsify="到点判定不成立 / 切换体那条语句没被执行 ⇒ 不会停在 %s" % AT_B)
     time.sleep(WAIT)                     # 等分节拍消息被任务循环消费(Post_Message 是异步的)
-    p_set = cmd_bank.read_zone_slot_switch(ser, kind, wait=WAIT)
+    p_set = commands.read_zone_slot_switch(ser, kind, wait=WAIT)
     p_no, p_no_s = _sw_no(ser, kind, "读 g_*SwNo 写过去后")
-    p_fr = cmd_bank.read_switch_frez(ser, kind, pos=1, wait=WAIT)
+    p_fr = commands.read_switch_frez(ser, kind, pos=1, wait=WAIT)
     # 这两条同挂 ②a: 设定被固件**消费掉**(清零)且状态翻到第 1 套 —— 同一个读数说明两件事, 所以
     # 认领两条(**元组**, 别拆成两条记录 —— 那会让人以为取过两次证):
     #   ②a"到点自动切套" —— 固件把设定**消费**掉了;
@@ -203,22 +204,22 @@ def _one_kind(ctx, kind, bp_b):
         if (r_p or {}).get("ok") is True:
             want_id = 0 if kind == "zone" else 1     # TAB_Switch[] 的下标: 0=时区支 / 1=时段支
             J.add("断[B] id == %d(%s支, 证停在的是这一支)" % (want_id, name),
-                  cmd_bank.gdb_ints(wv.get("id")) == [want_id], "id=%s" % wv.get("id"),
+                  commands.gdb_ints(wv.get("id")) == [want_id], "id=%s" % wv.get("id"),
                   crit="③", obs=judge.DEBUG,
                   falsify="停在了另一支 ⇒ id != %d(时区/时段两条路径串了)" % want_id)
             # swTime = 固件 :311 从参数区读回来的那份(分 时 日 月 年)。**与线上发出的同一份时刻** ——
             # 只是编码不同: 线上是 BCD, 固件内部是二进制(写路上 :1664 `nBCD_nHEX` 转过)。
             # 它相等 = "表到点判定用的就是我们写的那个时刻", 这是串口读回证不到的
             # (读回只证"参数存进去了", 证不了"判定用的是它")。
-            want_t = list(cmd_bank.swset_tuple(t_past))
-            got_t = [(cmd_bank.gdb_ints(wv.get("swTime[%d]" % i)) or [None])[0] for i in range(5)]
+            want_t = list(commands.swset_tuple(t_past))
+            got_t = [(commands.gdb_ints(wv.get("swTime[%d]" % i)) or [None])[0] for i in range(5)]
             J.add("断[B] swTime == 所写设定(表判定用的就是它)", got_t == want_t,
                   "读到 %s(二进制 分时日月年), 期望 %s" % (got_t, want_t),
                   crit="③", obs=judge.DEBUG,
                   falsify="表判定用的不是所写设定(读到旧值/没被 :311 刷进 swTime) ⇒ swTime != 期望")
             ename = "ID_%sSwFrez" % ("Zone" if kind == "zone" else "Slot")
-            ekind = cmd_bank.swset_frez_id(kind)
-            got_en = cmd_bank.gdb_sym(wv.get("TAB_Switch[id].idFrez"))
+            ekind = commands.swset_frez_id(kind)
+            got_en = commands.gdb_sym(wv.get("TAB_Switch[id].idFrez"))
             J.add("断[B] TAB_Switch[id].idFrez == %s(%d)" % (ename, ekind),
                   got_en in (ename, str(ekind)),
                   "读到 %s —— 它就是 %s 要落进 Save_FrezData 的冻结类型号"
@@ -230,7 +231,7 @@ def _one_kind(ctx, kind, bp_b):
     # 前置预置已把备用套写成与当前套不同 ⇒ 这份对拍**有分辨力**(同内容的固件下必然"碰巧相等",
     # 但那种固件下前置预置就读不到差异值, 报告里 plant 那行会先红)。
     if plant_ok:
-        snap_cur_after = cmd_bank.read_tab_whole(ser, kind, "cur", wait=WAIT)
+        snap_cur_after = commands.read_tab_whole(ser, kind, "cur", wait=WAIT)
         J.add("切后当前套整表 == 切前备用套整表(逐字节)",
               snap_cur_after != b"" and snap_cur_after == snap_bak_before,
               "切前备用套 %dB → 切后当前套 %dB, %s; (切前当前套 %dB, 与之%s)"
@@ -251,13 +252,13 @@ def _one_kind(ctx, kind, bp_b):
     #   (TaskRate.c:85-94) 会用**换过之后**的当前套时段表重算 g_RateNo ⇒ 写进去的费率号应当出现。
     #   预置是"逐段费率 +1"(不是只改一段) ⇒ 当刻落在哪一段都得到与旧值不同的费率, 不会因跨段而假通过。
     #   读由本脚本发(裸 `watch.watch_vars`), 库只解码 —— 与上面 断[A] 那两行同一个形状。
-    rate = cmd_bank.rate_no_decode(
+    rate = commands.rate_no_decode(
         watch.watch_vars(ser, ["g_RateNo"], tag="读当前费率号", wait=WAIT).get("g_RateNo"))
     if plant_ok and kind == "slot":
-        clock2 = cmd_bank.read_clock(ser, chip="管理芯", quiet=True) or clock
+        clock2 = Meter.attach(ser).read_clock(chip='管理芯', quiet=True) or clock
         hh, mm = int(clock2[11:13]), int(clock2[14:16])
-        want = cmd_bank.rate_of([(h, mi, r % cmd_bank.RATE_NUM + 1) for h, mi, r in (plant_orig or [])], (hh, mm))
-        old = cmd_bank.rate_of(plant_orig or [], (hh, mm))
+        want = commands.rate_of([(h, mi, r % commands.RATE_NUM + 1) for h, mi, r in (plant_orig or [])], (hh, mm))
+        old = commands.rate_of(plant_orig or [], (hh, mm))
         J.add("切后 g_RateNo == 新套时段表在当刻的费率(预置值)",
               rate is not None and want is not None and rate == want,
               "表钟 %s:%s ⇒ 读回费率=%s, 新套应为 %s(旧套该时刻是 %s, 两者不同 ⇒ 本条有分辨力)"
@@ -270,7 +271,7 @@ def _one_kind(ctx, kind, bp_b):
     # ---- 收拾: 备用套写回原值, 并**再切一次**让当前套也回到原值(当前套写被固件拒, 只能靠切) ----
     # ⚠ 收拾失败会把表留在"当前套 = 预置值"——**这是改动了表态**, 必须喊出来。故这里**重试**并复核到底。
     if plant_ok:
-        rok, rwhy = cmd_bank.restore_bak_tabs(ser, kind, plant_orig, which=slot_which, wait=WAIT)
+        rok, rwhy = commands.restore_bak_tabs(ser, kind, plant_orig, which=slot_which, wait=WAIT)
         print("   恢复备用套原值: %s" % rwhy)
         if rok:
             sw_ok = False
@@ -279,13 +280,13 @@ def _one_kind(ctx, kind, bp_b):
                 # 断[B](切换体 :323), 直呼的话没人在等这个停点 ⇒ 核心停住无人放行 ⇒ 此后每一帧整帧无应答
                 # (表象: "写无 0x94 应答" + 表钟读不出)。走 trigger 就把停点接住。
                 # 不用 `_drop` —— 断[B] 后一个 kind 的 ③ 还要用。
-                _rc = breakpoint.trigger(ctx.g, bp_b, cmd_bank.set_zone_slot_switch, ser, kind, t_past,
+                _rc = breakpoint.trigger(ctx.g, bp_b, commands.set_zone_slot_switch, ser, kind, t_past,
                                  wait=4.0, timeout=40.0, _vars=("id", "swTime[0]", "swTime[1]", "swTime[2]", "swTime[3]", "swTime[4]",           "TAB_Switch[id].idFrez"))
                 sw_msg = ("触发动作报错: %s" % _rc["error"] if _rc.get("error") is not None
                           else ("断[B] 命中(第2次切也真走了切换体)" if _rc.get("hit") is not None
                                 else "断[B] 未命中"))
                 time.sleep(WAIT + 1)
-                cur_back = cmd_bank.read_tab_whole(ser, kind, "cur", wait=4.0)
+                cur_back = commands.read_tab_whole(ser, kind, "cur", wait=4.0)
                 # 切套体 = 备用套覆盖当前套 ⇒ 复原后当前套应 == **原备用套**; 表两套原值本就相同 ⇒ 也是原当前套
                 sw_ok = cur_back != b"" and cur_back == snap_bak0
                 if sw_ok:
@@ -303,7 +304,7 @@ def part_switch(ctx):
 
     ⚠ 观测一律 attach, **禁用 launch**(launch 会复位表, RAM 态清零); 见 CLAUDE.md 调试链纪律 1。
     """
-    cmd_bank.enter_factory(ctx.ser)                     # 0x14 受控写前提(写切换设定走的就是 0x14)
+    Meter.attach(ctx.ser).enter_factory()                     # 0x14 受控写前提(写切换设定走的就是 0x14)
 
     # ---- 开后调试会话(断点观测)。台面没接 J-Link → None, 后面自动降级(并大声说明) ----
     ctx.session()
@@ -345,7 +346,7 @@ def _banner():
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
-        "3-2 两套费率时段切换(zone/slot)", application.rate.zone_slot_switch_criteria,
+        "3-2 两套费率时段切换(zone/slot)", application.mixed.rate.zone_slot_switch_criteria,
         name="3_2_zone_slot_switch", parts=[("3-2 切换段", part_switch)],
         gdb=breakpoint, banner=_banner(),
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV)))

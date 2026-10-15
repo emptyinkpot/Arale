@@ -25,7 +25,7 @@ discover/doc.py —— 从《对表操作总纲》里抽出机读的部分: DI �
 2. **并入段让 `##` 编号重复**(两个"一、"、两个"## 8.")。定位一律靠**表头文字/整行标题**,
    绝不靠编号 —— 靠编号必然错位。
 3. **DI 码在总纲里极少(仅 7 处)**。帧实体不在总纲, 在 `project/<表>.frames.json`(旧名
-   user_frames.json)与 `meterlib/cmd_bank.py`。**要一份完整的 DI 清单得去 frames.json,
+   user_frames.json)与 `application/mixed/commands.py`。**要一份完整的 DI 清单得去 frames.json,
    本模块抽不出** —— 这是设计边界, 不是缺陷; 报告 §5 会注明。
 
 厂内前置怎么判
@@ -210,7 +210,7 @@ def extract(doc_path):
                 res["dis"].append({"code": code, "form": "0x 裸对象号", "lineno": i + 1})
     if len(res["dis"]) < 20:
         res["caveats"].append(
-            "总纲里 DI 只有 %d 个 —— 帧实体不在总纲, 在 project/<表>.frames.json 与 cmd_bank.SPECS; "
+            "总纲里 DI 只有 %d 个 —— 帧实体不在总纲, 在 project/<表>.frames.json 与 commands.SPECS; "
             "要完整 DI 清单得去那两处" % len(res["dis"]))
 
     # ---- 3. 全部表格的概览(含"是不是叙事表"的机器判据) ----

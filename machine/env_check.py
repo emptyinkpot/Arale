@@ -364,20 +364,20 @@ def env_check():
 
     # 6) 串口 / 探针 —— **离线识别**(只枚举 + 筛, 不开口、不发帧、不连探针)
     # ⚠ 这一节**有意只答一半**: 它答"驱动层认不认得出候选", **不答"口后面是不是那块表"** ——
-    #   后者要发帧, 是 `python -m meterlib.cmd_bank smoke` 与本文件末尾"下一步"里那两个命令的事。
+    #   后者要发帧, 是 `python -m application.mixed.commands smoke` 与本文件末尾"下一步"里那两个命令的事。
     #   把"桥插着"当成"表在", 正是本仓反复治理的那种静默错误。
     try:
-        from common import portsel
+        from meterlib import transport
         if P.COM:
-            ports = [p.device for p in portsel.list_ports()]
+            ports = [p.device for p in transport.list_ports()]
             out.append((P.COM in ports, "串口: 卡带**钉死** %s %s(系统认得的口: %s)"
                         % (P.COM, "在册" if P.COM in ports else "**不在册**",
                            " ".join(ports) or "无")))
         else:
-            hits = portsel.candidates(P.COM_MATCH or {})
+            hits = transport.candidates(P.COM_MATCH or {})
             out.append((len(hits) >= 1,
                         "串口: 自动识别 [%s] → %d 个候选 %s"
-                        % (portsel.describe(P.COM_MATCH or {}), len(hits),
+                        % (transport.describe(P.COM_MATCH or {}), len(hits),
                            " ".join(h["device"] for h in hits)
                            or "**一个都没有**(USB-485 桥插好没有? 驱动装了没有?)")))
     except Exception as e:
@@ -499,7 +499,7 @@ def main(argv=None):
     print("-" * 68)
     print("MACHINE CHECK:", "READY" if allok else "INCOMPLETE")
     if allok:
-        print("下一步(活体, 与本判定无关): python -m swdbg.probesel --doctor   /   python -m meterlib.cmd_bank smoke")
+        print("下一步(活体, 与本判定无关): python -m swdbg.probesel --doctor   /   python -m application.mixed.commands smoke")
     return 0 if allok else 2
 
 

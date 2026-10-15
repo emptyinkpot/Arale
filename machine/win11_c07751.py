@@ -73,8 +73,8 @@ DAP_VIDPID = (0x0D28, 0x0204)   # 体检时用来报"这一族的探针在不在
 # DL/T645 + DL/T698.45 同口。发数据走这里。
 # **`COM` 是"钉死"的逃生判定, 不是默认**(2026-09-14 起): 平常走下面的判据自动识别。
 #   填 None   = **自动识别**(推荐, 也是"只要把线插上就行"的落点):
-#               `common/portsel` 按 `COM_MATCH` 筛候选 → 用**装配进来的探活动作**(`meterlib/p698.py`
-#               在 import 时 `set_probe(handshake_clock)` 装的"发一帧 698 读表钟")逐个证明
+#               `common/transport` 按 `COM_MATCH` 筛候选 → 用**装配进来的探活动作**(`meterlib/p698.py`
+#               在 import 时 `set_probe(_probe_clock)` 装的"发一帧 698 读表钟")逐个证明
 #               "口后面是**本表**" → 唯一命中才用。0 候选 / 多候选 / 全握手失败 → **当场抛**。
 #   填 "COM3" = 钉死(跳过筛选; 仍握手, 除非 open_com(..., probe=False))。应急/调试/台上有
 #               两块同型号桥时用。

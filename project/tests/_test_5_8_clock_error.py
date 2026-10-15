@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """在证什么: 表钟被造出倒退 ⇒ 固件判『时钟故障』并在事件 0x2E 新增一条(判据①);
   645 广播校时成功后固件把最近一条故障的结束时间补上(判据②); 时标取自故障发生的那一刻(判据③);
   连造 11 回该口条数封顶在容量 10 上、最早那条被顶掉(判据⑦)。
@@ -8,10 +8,12 @@
 跑法: `python project/tests/_test_5_8_clock_error.py`(真串口 + 真探针; 没探针时判据① 那一半没得看)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=4; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+from meterlib.transport import exchange_bytes
+from application.meter import Meter
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
-DELTA = application.clock_error.CE_CALI_DELTA                  # 广播校时的目标偏差 = +120s(须落在 [60,300] 窗口内)
+DELTA = application.mixed.clock_error.CE_CALI_DELTA                  # 广播校时的目标偏差 = +120s(须落在 [60,300] 窗口内)
 WAIT = 3.0                # 普通串口往返
 RTC_WAIT = 15.0           # 第 1 步三条判定: 每秒走一遍(Run_TaskTime :275 的 MSG_SecStep), 15s 够
 BRANCH_WAIT = 15.0        # 校正支: 与判定同一拍内就走到, 15s 够
@@ -22,7 +24,7 @@ BURST_WAIT = 3.0          # 第 6 步每一回的闭合帧
 
 # ---- 第 3 / 6 步记下的记录口几何(解释停点上读到的那五段与第 6 步的封顶) ----
 # 布局出处 TaskRecord.c:1540-1548(发生支)。记录体总长 LEN_TimeError。
-REC_CAP = application.clock_error.CE_REC_CAP   # 时钟故障口记录容量(条) —— 画像单一事实源(RecdData.h:170)
+REC_CAP = application.mixed.clock_error.CE_REC_CAP   # 时钟故障口记录容量(条) —— 画像单一事实源(RecdData.h:170)
 REC_HEAD = (0, 6)         # 发生时刻 6 字节(:1540 Get_MeterTime(&buff[0]))
 REC_END = (6, 12)         # 结束时刻 6 字节(:1544 发生支刚清零 / :1563 结束支才填)
 REC_ENE_A = (12, 22)      # 发生时刻那一侧的正反向有功总电能(:1545 正 &buff[12] / :1546 反 &buff[17])
@@ -152,22 +154,22 @@ def _body_dt(ct):
     :1580 `Copy_Data(&pFrame[DAT11], &pFrame[DAT12], 3)` 把 日月年 左移一格盖掉星期
     —— 所以真的写进去的 6 字节是 秒分时日月年, 星期只在第 4 位上过一手(固件不校验它的值)。
     """
-    y2, mo, d, h, mi, s, wk = cmd_bank._tp(ct, with_week=True)
-    return bytes([cmd_bank._bcd(s), cmd_bank._bcd(mi), cmd_bank._bcd(h), cmd_bank._bcd(wk),
-                  cmd_bank._bcd(d), cmd_bank._bcd(mo), cmd_bank._bcd(y2)])
+    y2, mo, d, h, mi, s, wk = commands._tp(ct, with_week=True)
+    return bytes([commands._bcd(s), commands._bcd(mi), commands._bcd(h), commands._bcd(wk),
+                  commands._bcd(d), commands._bcd(mo), commands._bcd(y2)])
 
 
 def _body_wk(ct):
     """『日期及星期』的数据域 4B = BCD[星期,日,月,年]。:1622 用当前表钟补时分秒 ⇒ 这一帧不改时刻。"""
-    y2, mo, d, _h, _mi, _s, wk = cmd_bank._tp(ct, with_week=True)
-    return bytes([cmd_bank._bcd(wk), cmd_bank._bcd(d), cmd_bank._bcd(mo), cmd_bank._bcd(y2)])
+    y2, mo, d, _h, _mi, _s, wk = commands._tp(ct, with_week=True)
+    return bytes([commands._bcd(wk), commands._bcd(d), commands._bcd(mo), commands._bcd(y2)])
 
 
 def _send_di(ser, di, body, what, wait=WAIT):
     """发一帧自组的 645 写参量帧 → `(应答命令字, 应答数据域)`; 没收到应答 = `(None, b"")`。"""
-    frame = cmd_bank.frame_645(WRITE_CMD, di + WRITE_HEAD + body, addr=cmd_bank.TABLE_ADDR)
-    rx = cmd_bank.send_frame(ser, frame, wait=wait, tag="645.write", peer="管理芯", what=what)
-    cmd, seg, _note = cmd_bank.decode_645_reply(rx)
+    frame = commands.frame_645(WRITE_CMD, di + WRITE_HEAD + body, addr=commands.TABLE_ADDR)
+    rx = exchange_bytes(ser, frame, wait=wait, tag='645.write', peer='管理芯', what=what)
+    cmd, seg, _note = commands.decode_645_reply(rx)
     return cmd, bytes(seg or b"")
 
 
@@ -185,7 +187,7 @@ def part_clock(ctx):
     # ---- 阶段一(基线): 进厂内 → 开会话 → 抄表钟/最近一条时钟故障/条数 ----
     # 进厂内: 记录读回受安全判定管(5-3 实踩: 厂外读记录会被打回); 两条 645 写帧也要求厂内态(:1538)。
     ctx.enter_factory()
-    t0 = cmd_bank.read_clock(ser, quiet=True)
+    t0 = Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
     ctx.session()
     if ctx.g is not None:
         # 整片 .out 解一次(停核遍历, 内部喂狗, 收尾放行) —— 之后一律查这张图
@@ -195,8 +197,8 @@ def part_clock(ctx):
     if not have_wb:
         print("   -- 本次没有调试会话 ⇒ 白盒那一半整体没做成; 注入没有黑盒替身, 所以判据① 的两半"
               "都取不到, 判据② 只剩通道一那条黑盒读数")
-    pre = application.clock_error.read_clock_error_event(ser)          # 本次是一条**未闭合**的
-    cnt0 = application.event_rows.event_area_count(ser, application.clock_error.CE_EVENT)
+    pre = application.mixed.clock_error.read_clock_error_event(ser)          # 本次是一条**未闭合**的
+    cnt0 = application.mixed.event_rows.event_area_count(ser, application.mixed.clock_error.EVENT_CLOCK_ERROR_CODE)
     print("   基线: 表钟=%s | 时钟故障口 条数=%s | 最新一条 %s"
           % (t0 or "读不出", "读不出" if cnt0 is None else cnt0, _row_txt(pre)))
 
@@ -244,7 +246,7 @@ def part_clock(ctx):
     # ⚠ `ctx.anchor()` 而**不是** `ctx.bp()`: 库这个动词的 `bp=` 收的是带判别字的锚点, 由
     #   `with_trigger` 当场挂、用完必撤(`_drop=True`)。`ctx.bp()` 是当场就挂上, 那是给"断点跨几次
     #   复用"的用法 —— 用错会在下一次触发之前先把核撂停, 其后串口帧整帧无应答。
-    ctx.hold(*application.clock_error.calitime_bc645_evidence(
+    ctx.hold(*application.mixed.clock_error.calitime_bc645_evidence(
         ser, delta=DELTA, pre=pre, trig=ctx.trig(), bp=ctx.anchor(("prev", "CMD_CaliTime", "Recd_TimeError", 1)),
         bp_vars=("setTime", "is698", "mode")), "5-8 清除段")
 
@@ -252,20 +254,20 @@ def part_clock(ctx):
     # 注入改的是 `g_MeterTime[5]`(年字节) —— 它就是 `Buff2` 所指的那份当前时间, 而备份没动
     #   ⇒ `Comp_Data(Buff2, PTime, 6) < 0` 成立, 固件走校正支并调 Recd_TimeError(TRUE, 0)。
     # 基线**在校时之后重读**: 判定这时才开, 新的那一条才是"应新增"的比对起点。
-    pre_inj = application.clock_error.read_clock_error_event(ser)
-    t_inj = cmd_bank.read_clock(ser, quiet=True)
+    pre_inj = application.mixed.clock_error.read_clock_error_event(ser)
+    t_inj = Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
     r_hit = None
     if have_wb:
         r_hit = breakpoint.inject_hit(
-            g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.clock_error.CE_INJ_ASSIGN,
-            watch=("prev", "Recd_TimeError", "Write_RecdData", 1), watch_vars=("buff", "sour"), at_vars=("g_MeterTime", "g_MeterTime_Backup"), timeout=application.lamp.HIT_WAIT,
+            g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.mixed.clock_error.CE_INJ_ASSIGN,
+            watch=("prev", "Recd_TimeError", "Write_RecdData", 1), watch_vars=("buff", "sour"), at_vars=("g_MeterTime", "g_MeterTime_Backup"), timeout=application.mixed.lamp.HIT_WAIT,
             label="断[A] 注入 g_MeterTime[5] 年字节 −1 → 停在落库那一句 %s"
                   % breakpoint.text(("prev", "Recd_TimeError", "Write_RecdData", 1)), crit=None)
         print("   第 2、3 步: 注入造倒退, 停到落库那一句 → %s" % _stop_txt(r_hit))
-    _buff = cmd_bank.gdb_bytes(_vals(r_hit).get("buff")) if r_hit else []
+    _buff = commands.gdb_bytes(_vals(r_hit).get("buff")) if r_hit else []
     _f = _fields(_buff)
-    post = application.clock_error.read_clock_error_event(ser)
-    cnt1 = application.event_rows.event_area_count(ser, application.clock_error.CE_EVENT)
+    post = application.mixed.clock_error.read_clock_error_event(ser)
+    cnt1 = application.mixed.event_rows.event_area_count(ser, application.mixed.clock_error.EVENT_CLOCK_ERROR_CODE)
     print("   读回: 时钟故障口 条数=%s | 最新一条 %s" % ("读不出" if cnt1 is None else cnt1,
                                                         _row_txt(post)))
     if _f:
@@ -287,13 +289,13 @@ def part_clock(ctx):
     # 判据① 黑盒那一半: 事件 0x2E 新增一条(698 读回)。
     # ⚠ 基线的最近一条若还是**未闭合**的, 固件自己的判定(:1512-1526)本就不放行 ⇒ 观测不到写库,
     #   那一半记 `ok=None`(没做成), **不是固件不判故障** —— 与"读数说它没写"要分开。
-    adv, why_adv = cmd_bank.event_advanced(post.get("occur"), pre_inj.get("occur"), t_inj)
+    adv, why_adv = commands.event_advanced(post.get("occur"), pre_inj.get("occur"), t_inj)
     _pe = ((pre_inj.get("end") or {}).get("ts") or "").strip()
     if adv is None:
         ok1b, note1b = None, "这一个字都没读回 ⇒ 没做成"
     elif adv:
         ok1b, note1b = True, ""
-    elif application.clock_error.ce_blank(_pe):
+    elif application.mixed.clock_error.ce_blank(_pe):
         ok1b, note1b = None, ("基线里最近一条是**未闭合**的(结束时间 %r)⇒ TaskRecord.c:1512-1526 的判定"
                               "本就不放行 ⇒ 观测不到写库, 这一半记没做成(不是固件不判故障)" % (_pe or "(空)"))
     else:
@@ -307,8 +309,8 @@ def part_clock(ctx):
     #             ② 那个时刻落在注入窗口内(±CE_TOL 秒)。
     _ts_rec = _rec_ts(_f.get("发生时刻"))
     _ts_wire = ((post.get("occur") or {}).get("ts") or "").strip()[:19] or None
-    _lo = cmd_bank.clock_add(t_inj, -application.clock_error.CE_TOL)
-    _hi = cmd_bank.clock_add(t_inj, application.clock_error.CE_TOL)
+    _lo = commands.clock_add(t_inj, -application.mixed.clock_error.CE_TOL)
+    _hi = commands.clock_add(t_inj, application.mixed.clock_error.CE_TOL)
     _same_ts = None if (_ts_rec is None or _ts_wire is None) else (_ts_rec == _ts_wire)
     _in_win = None if (_ts_wire is None or _lo is None or _hi is None) else (_lo <= _ts_wire <= _hi)
     ctx.J.add("③ 时标取自故障发生的那一刻(停点记录体 ↔ 698 读回对拍 + 注入窗口)",
@@ -356,7 +358,7 @@ def part_clock(ctx):
     r_hit2 = None
     if have_wb:
         r_hit2 = breakpoint.inject_hit(
-            g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.clock_error.CE_INJ_ASSIGN, watch=("prev", "Recd_TimeError", "Write_RecdData", 1), watch_vars=("buff", "sour"),
+            g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.mixed.clock_error.CE_INJ_ASSIGN, watch=("prev", "Recd_TimeError", "Write_RecdData", 1), watch_vars=("buff", "sour"),
             at_vars=("g_MeterTime", "g_MeterTime_Backup"), timeout=ROUND_WAIT, crit=None,
             label="断[A] 通道三前置: 再注入一次造一条未闭合记录")
         print("   通道三前置: 再注入一次 → %s" % _stop_txt(r_hit2))
@@ -375,20 +377,20 @@ def part_clock(ctx):
     # ---- 阶段八(第 6 步): 最近 10 次 —— 连造 11 回, 条数应停在容量上、最早那条被顶掉 ----
     # 每一回 = 注入造一条 + 用 645 写『日期及星期』把上一条闭合 —— 固件自己的判定在"最新一条
     #   未闭合"时不让发生支再开一行, 所以这两下必须成对, 一回只推进一条。
-    oldest_pre = application.clock_error.read_clock_error_event(ser, REC_CAP, wait=WAIT)
+    oldest_pre = application.mixed.clock_error.read_clock_error_event(ser, REC_CAP, wait=WAIT)
     rounds = 0
     if not have_wb:
         print("   !! 第 6 步要 %d 次注入 ⇒ 没有调试会话时整步不做" % BURST)
     else:
         for k in range(1, BURST + 1):
-            rk = breakpoint.inject_hit(g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.clock_error.CE_INJ_ASSIGN,
+            rk = breakpoint.inject_hit(g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.mixed.clock_error.CE_INJ_ASSIGN,
                                        watch=("prev", "Recd_TimeError", "Write_RecdData", 1), watch_vars=("buff", "sour"), at_vars=("g_MeterTime", "g_MeterTime_Backup"),
                                        timeout=ROUND_WAIT, crit=None,
                                        label="断[A] 第 6 步 第 %d/%d 回 注入" % (k, BURST))
             if (rk or {}).get("ok") is not True:
                 print("   !! 第 6 步 第 %d 回: 没停在落库那一句 ⇒ 连造停在这一回" % k)
                 break
-            ctk = cmd_bank.read_clock(ser, quiet=True)
+            ctk = Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
             if not ctk:
                 print("   !! 第 6 步 第 %d 回: 表钟读不出 ⇒ 组不出闭合帧, 连造停在这一回" % k)
                 break
@@ -400,8 +402,8 @@ def part_clock(ctx):
                 break
             rounds += 1
         print("   第 6 步: 连造成功 %d/%d 回" % (rounds, BURST))
-    cnt_burst = application.event_rows.event_area_count(ser, application.clock_error.CE_EVENT)
-    oldest_post = application.clock_error.read_clock_error_event(ser, REC_CAP, wait=WAIT)
+    cnt_burst = application.mixed.event_rows.event_area_count(ser, application.mixed.clock_error.EVENT_CLOCK_ERROR_CODE)
+    oldest_post = application.mixed.clock_error.read_clock_error_event(ser, REC_CAP, wait=WAIT)
     _cap_ok = None if cnt_burst is None else (cnt_burst == REC_CAP)
     _o1 = ((oldest_pre or {}).get("occur") or {})
     _o2 = ((oldest_post or {}).get("occur") or {})
@@ -442,12 +444,12 @@ def _chan(ser, ctx, g, have_wb, tag, what, di, body_fn, bp, bp_vars, wait):
       是这一次没观测成。
     ⚠ **发帧走 `fire_hit`**, 于是"停在清除口"与"帧被受理"是同一次动作的两面, 不是两次触发。
     """
-    ct = cmd_bank.read_clock(ser, quiet=True)
+    ct = Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
     if not ct:
         print("   !! 通道「%s」: 表钟读不出 ⇒ 组不出这一帧(它的数据域要写当前表钟)" % what)
         ctx.J.add("② 通道「%s」" % what, None, "表钟读不出 ⇒ 没做成", crit=None)
         return
-    before = application.clock_error.read_clock_error_event(ser)
+    before = application.mixed.clock_error.read_clock_error_event(ser)
     res = []
 
     def do_send():
@@ -462,13 +464,13 @@ def _chan(ser, ctx, g, have_wb, tag, what, di, body_fn, bp, bp_vars, wait):
               % (what, _stop_txt(r), "无" if not res else ("0x%02X" % res[0][0] if res[0][0] is not None else "无")))
     else:
         do_send()
-    after = application.clock_error.read_clock_error_event(ser)
+    after = application.mixed.clock_error.read_clock_error_event(ser)
     _hit = None if r is None else r.get("ok")
     _cmd = res[0][0] if res else None
     _acc = True if _cmd == 0x94 else (False if _cmd is not None else None)
     _be, _af = ((before.get("end") or {}).get("ts") or "").strip(), ((after.get("end") or {}).get("ts") or "").strip()
-    _was_blank = True if application.clock_error.ce_blank(_be) else False
-    _now_filled = True if (not application.clock_error.ce_blank(_af)) else False
+    _was_blank = True if application.mixed.clock_error.ce_blank(_be) else False
+    _now_filled = True if (not application.mixed.clock_error.ce_blank(_af)) else False
     ok = _tri([_hit, _acc, _was_blank, _now_filled])
     ctx.J.add("② 通道「%s」把最近一条故障的结束时间补上" % what, ok,
               "停点 %s | 应答命令字=%s | 写之前结束时间=%r | 写之后结束时间=%r | %s"
@@ -491,10 +493,10 @@ if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "5-8 时钟故障(注入造倒退 ⇒ 判故障写库; 三条 645 清除通道各补一次结束时间; 连造 %d 回看封顶)"
         % BURST,
-        application.clock_error.clock_error_criteria,
+        application.mixed.clock_error.clock_error_criteria,
         name="5_8_clock_error",
         parts=[("5-8 时钟故障段", part_clock)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.clock_error.ce_inject_allow())))
+                        inject_allow=application.mixed.clock_error.ce_inject_allow())))

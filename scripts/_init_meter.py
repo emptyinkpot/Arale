@@ -89,7 +89,7 @@ def main():
     ensure_utf8_stdout()
     # 未识别开关=拦死。本脚本的 _has()/_val() 只认【写死的开关名】—— 拼错(如 --lives)不报错,
     # 而是静默退化成离线跑。仓规是"对真表动作前先 dry", 那就不能让拼错悄悄改变行为。
-    # ⚠ 守卫从 common.cli 取,**不是** CB.guard_argv: 本脚本"一律不认表", 而 cmd_bank 顶部
+    # ⚠ 守卫从 common.cli 取,**不是** CB.guard_argv: 本脚本"一律不认表", 而 commands 顶部
     #   有 `from project import CURRENT as P` —— 为这道判定把当前表画像拖进来, 本脚本就废了。
     guard_argv(sys.argv[1:],
                   allow=("--live", "--dry", "--help", "-h"),

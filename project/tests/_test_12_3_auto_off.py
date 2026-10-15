@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 _test_12_3_auto_off.py —— 12-3「解除保电后本地费控根据剩余电费决定是否执行拉闸」测试脚本
 
@@ -51,7 +51,7 @@ _test_12_3_auto_off.py —— 12-3「解除保电后本地费控根据剩余电�
     **本脚本没有 dry 开关** —— 要只验语法/装配用 `ast.parse`(见 CLAUDE.md 工作约定)。
 退出码: 通过→0 / 失败(有 ok=False 证据)→1 / 未定论(条目未证 / 观测没做成)→2。
 """
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 WAIT = 2.0                                # 每次 AA80 直读等应答的上限(秒)
 SETTLE = 8.0                              # 发完一帧之后等 g_RelayCmd[0] 落进目标态的上限(秒)
@@ -83,7 +83,7 @@ ENTRIES_ALL = (
 
 def _stop_unproven(ctx, entries, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(application.energy.unproven_records(entries, why, FALSIFY))
+    ctx.J.extend(application.mixed.energy.unproven_records(entries, why, FALSIFY))
     ctx.J.note("12-3 本地续拉段: 半途中止(这一次没做成) —— %s" % why)
     raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
@@ -99,7 +99,7 @@ def _goto(ser, op, want, tag):
 
     ⚠ 为什么要轮询: 0x3A 落 7 还是 9 由裁决表决定, 发完立刻读会读到过渡态。
     """
-    verdict = cmd_bank.ctrl_relay(ser, op, wait=WAIT)
+    verdict = commands.ctrl_relay(ser, op, wait=WAIT)
     t0, st = time.time(), None
     while True:
         st = _read_byte(ser, "g_RelayCmd", "%s · 轮询" % tag)
@@ -109,7 +109,7 @@ def _goto(ser, op, want, tag):
             break
         time.sleep(0.4)
     print("   · %s: 操作字 0x%02X 应答=%s → g_RelayCmd[0]=%s%s"
-          % (tag, op, verdict, application.keep.kp_state_txt(st),
+          % (tag, op, verdict, application.mixed.keep.kp_state_txt(st),
              "" if (st is not None and st in want) else "(未落进目标态, 至多等 %.0fs)" % SETTLE))
     return st
 
@@ -117,24 +117,24 @@ def _goto(ser, op, want, tag):
 def _walk_to_kp(ser):
     """前置: 把现态走到 `ST_RelayOnKp(9)` → 现态(读在脚本, 该发哪两帧由库规划)。"""
     st = _read_byte(ser, "g_RelayCmd", "前置·现态")
-    for op, want, tag in application.auto_off.auto_off_walk_plan(st):
-        if st == application.keep.KP_ST_RELAYONKP:
+    for op, want, tag in application.mixed.auto_off.auto_off_walk_plan(st):
+        if st == application.mixed.keep.KP_ST_RELAYONKP:
             break
         st = _goto(ser, op, want, tag)
-    print("\n[前置] 现态 g_RelayCmd[0]=%s(目标 ST_RelayOnKp(9))" % application.keep.kp_state_txt(st))
+    print("\n[前置] 现态 g_RelayCmd[0]=%s(目标 ST_RelayOnKp(9))" % application.mixed.keep.kp_state_txt(st))
     return st
 
 
 def _inject_step(ser, inj, op, label, *, crit=None, falsify=None, bp_decide=None, decide_vars=()):
     """①③ 的取证: 读现态 → 注入造透支 + 发一个 0x1C → 读回现态 → 装配。"""
     st = _read_byte(ser, "g_RelayCmd", "注入前现态")
-    application.auto_off.auto_off_inject_intro(st, ("TaskRelay.c", 1009), bp_decide)
-    rec = inj(("TaskRelay.c", 1009), tuple(application.auto_off.AO_INJ_ASSIGN), watch=bp_decide, watch_vars=tuple(decide_vars),
+    application.mixed.auto_off.auto_off_inject_intro(st, ("TaskRelay.c", 1009), bp_decide)
+    rec = inj(("TaskRelay.c", 1009), tuple(application.mixed.auto_off.AO_INJ_ASSIGN), watch=bp_decide, watch_vars=tuple(decide_vars),
               at_vars=("g_RelayCmd",), label=label, crit=crit, falsify=falsify,
               timeout=SETTLE + 20.0,
-              trigger=lambda: cmd_bank.ctrl_relay(ser, op, wait=WAIT))
+              trigger=lambda: commands.ctrl_relay(ser, op, wait=WAIT))
     got = _read_byte(ser, "g_RelayCmd", "注入后现态")
-    return application.auto_off.auto_off_inject_decode(rec, got)
+    return application.mixed.auto_off.auto_off_inject_decode(rec, got)
 
 
 def part_auto_off(ctx):
@@ -150,49 +150,49 @@ def part_auto_off(ctx):
     #   只由 `drop=` 管, 没命中就留在槽里 —— 那是"核被自己撂停、其后串口全哑"的来源)。
     inj = partial(breakpoint.inject_hit, g) if g is not None else None
 
-    application.auto_off.auto_off_intro(inj is not None, ctx.waived)       # 开场: 本次走哪两种观测
+    application.mixed.auto_off.auto_off_intro(inj is not None, ctx.waived)       # 开场: 本次走哪两种观测
     ctx.enter_factory()                                # 进厂内(645 0x1C 的密码判定, DLT645App.c:3456)
     st0 = _walk_to_kp(ser)                               # 前置: 把现态走到 ST_RelayOnKp(9)
-    if st0 != application.keep.KP_ST_RELAYONKP:
+    if st0 != application.mixed.keep.KP_ST_RELAYONKP:
         _stop_unproven(ctx, ENTRIES_ALL,
                        "走不到 ST_RelayOnKp(9)(现态 %s)⇒ 645 0x1C 被拒或没落进目标态, 本项三条判据"
-                       "本次都没做成(不是固件不续拉)" % application.keep.KP_ST_TXT.get(st0, "?"))
+                       "本次都没做成(不是固件不续拉)" % application.mixed.keep.KP_ST_TXT.get(st0, "?"))
 
     cash = _read_byte(ser, "g_CashStatus", "② 费控状态字")   # ② 阴性对照: 不透支, 发 0x3B(纯帧)
-    resp = cmd_bank.ctrl_relay(ser, application.keep.KP_CMD_KEEPOFF, wait=WAIT)
+    resp = commands.ctrl_relay(ser, application.mixed.keep.KP_CMD_KEEPOFF, wait=WAIT)
     got = _read_byte(ser, "g_RelayCmd", "② 发出后现态")
-    neg = application.auto_off.auto_off_neg_decode(cash, resp, got)
+    neg = application.mixed.auto_off.auto_off_neg_decode(cash, resp, got)
     ctx.J.add("② 阴性对照: 同一现态(9)、同一命令(0x3B)、但不透支(实测 g_CashStatus[0] != "
               "ST_OvrCash2(4)), 裁决走表值 ST_RelayOn(8)(= TAB_RelaySta[6][8]), 不落 ST_RlyOffL",
-              *application.auto_off.auto_off_judge_neg(neg), crit="②", falsify=FALSIFY["②"])
+              *application.mixed.auto_off.auto_off_judge_neg(neg), crit="②", falsify=FALSIFY["②"])
 
     _walk_to_kp(ser)                                     # ② 那一帧已经把现态带到 8, ① 要的起点是 9
-    step1 = _inject_step(ser, inj, application.keep.KP_CMD_KEEPOFF,
+    step1 = _inject_step(ser, inj, application.mixed.keep.KP_CMD_KEEPOFF,
                          "12-3 ① 注入造透支后发 0x3B, 停裁决汇合点读 newSta",
                          crit="①", falsify=FALSIFY["①"],
                          bp_decide=("TaskRelay.c", 1090), decide_vars=("newSta",)) if inj is not None else None
     if step1 is None:
-        ctx.J.extend(application.energy.unproven_records(ENTRIES_ALL[0:1] + ENTRIES_ALL[2:3],
+        ctx.J.extend(application.mixed.energy.unproven_records(ENTRIES_ALL[0:1] + ENTRIES_ALL[2:3],
                                          "没有调试会话 ⇒ 透支态(ST_OvrCash2)造不出来 ⇒ 这两条不做"
                                          "(本项没有可降级的黑盒替身)", FALSIFY))
     else:
         ctx.J.add("① 本地表处在 ST_RelayOnKp(9)、收到 645 0x3B(解除保电)、费控为 ST_OvrCash2"
                   "(低于透支门限), 裁决当场落 ST_RlyOffL(4), 不等主站再发命令",
-                  *application.auto_off.auto_off_judge_ovr(step1),
+                  *application.mixed.auto_off.auto_off_judge_ovr(step1),
                   crit="①", obs=judge.DEBUG, falsify=FALSIFY["①"], trig=judge.TRIG_INJECT)
 
     if step1 is None:
-        application.auto_off.auto_off_end_notes(False, ctx.waived, ("TaskRelay.c", 1009), ("TaskRelay.c", 1090))
+        application.mixed.auto_off.auto_off_end_notes(False, ctx.waived, ("TaskRelay.c", 1009), ("TaskRelay.c", 1090))
         return
 
     _walk_to_kp(ser)                                     # ① 那一帧把现态带到了 4, ③ 要的起点同样是 9
-    step3 = _inject_step(ser, inj, application.keep.KP_CMD_KEEP,
+    step3 = _inject_step(ser, inj, application.mixed.keep.KP_CMD_KEEP,
                          "12-3 ③ 注入造透支后发 0x3A, 看状态不动")   # 这一次只造透支, 不看裁决点
     ctx.J.add("③ `cmd == CMD_OutKeep` 是那块续拉的必要条件: 透支在位、同现态, 换发 0x3A"
               "(CMD_InKeep 保电), 裁决不落 ST_RlyOffL, g_RelayCmd[0] 仍是 ST_RelayOnKp(9)(状态不变)",
-              *application.auto_off.auto_off_judge_keep(step3, step1["ns"]),
+              *application.mixed.auto_off.auto_off_judge_keep(step3, step1["ns"]),
               crit="③", obs=judge.DEBUG, falsify=FALSIFY["③"], trig=judge.TRIG_INJECT)
-    application.auto_off.auto_off_end_notes(True, ctx.waived, ("TaskRelay.c", 1009), ("TaskRelay.c", 1090))   # 收尾: 本次够不到的那两块
+    application.mixed.auto_off.auto_off_end_notes(True, ctx.waived, ("TaskRelay.c", 1009), ("TaskRelay.c", 1090))   # 收尾: 本次够不到的那两块
 
 
 def _banner():
@@ -200,16 +200,16 @@ def _banner():
             ".. 触发=645 0x1C(0x3B 解除保电 / 0x3A 保电); 注入停 %s 写 g_CashStatus[0]=%d 造透支, "
             "断 %s 读 newSta"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
-               breakpoint.text(("TaskRelay.c", 1009)), application.auto_off.AO_CASH_OVR, breakpoint.text(("TaskRelay.c", 1090))))
+               breakpoint.text(("TaskRelay.c", 1009)), application.mixed.auto_off.AO_CASH_OVR, breakpoint.text(("TaskRelay.c", 1090))))
 
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "12-3 解除保电后本地费控决定是否拉闸(注入造透支 × 断点看裁决 × 不透支阴性对照)",
-        application.auto_off.auto_off_criteria,
+        application.mixed.auto_off.auto_off_criteria,
         name="12_3_auto_off",
         parts=[("12-3 本地续拉段", part_auto_off)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.auto_off.ao_inject_allow())))
+                        inject_allow=application.mixed.auto_off.ao_inject_allow())))

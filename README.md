@@ -60,9 +60,125 @@ if __name__ == "__main__":
 
 `Plan` 不持有串口或探针对象，也不自行枚举、连接、断开设备；步骤回调才调用所属层的 API。这保证了串口和 SWD 的依赖方向不会倒置，也保证旧脚本的收尾顺序不变。
 
-### 645/698自动调试原理 
+### 串口698接口
 
-依靠脚本直接发送串口帧。
+现有文件分工：`src/meterlib/transport.py` 负责选口、打开串口和字节收发；
+`src/meterlib/p698.py` 集中维护698帧、APDU、数据类型、安全报文和对象定义；
+`src/meterlib/session.py` 负责芯片地址、事务匹配、分帧、分页和安全会话；
+`application/meter.py` 的 `Meter` 提供当前量、冻结、倍率、费率槽、认证与参数恢复接口。
+冻结、事件、费率的工具分别在 `application/freezes.py`、`events.py`、`configs.py`。
+
+```python
+import machine
+import project  # 从meta.json装载本表地址和调试环境
+from application.meter import Meter
+from meterlib import p698
+
+with Meter() as meter:
+    oad = p698.energy_oad(p698.OI_ENERGY_FORWARD, p698.ATTR_ENERGY_4, 1)
+    tag, raw = meter.read(oad)
+    values = meter.read_values([oad])
+    rows = meter.read_record(2, (oad,), pos=1)
+```
+
+协议层使用数字编码和符号常量：`compose_oad(oi, attribute, index)` 组合对象标识，
+`build_get_request`、`build_set_request`、`build_action_request`、`build_record_request` 构造请求。
+`energy_oad(p698.OI_ENERGY_FORWARD, p698.ATTR_ENERGY_REMAINDER, 1)` 生成总槽尾数OAD。
+完整6位值使用 `ATTR_ENERGY_6`，实际支持以设备应答为准。
+
+`p698.py` 保存协议常量、链路、AXDR、APDU、换算和安全适配。
+固件对象表、内部存储schema及固件默认安全模式副本已删除。
+业务候选事件、记录列和型号限制位于 `application/objects.py`，协议层不导入业务模块。
+事件工具接受整数事件编号；日志可以显示中文名称。安全权限以实际认证和设备应答为准。
+
+工程环境由现有 `project/ez315_fm33a0610.meta.json` 提供，`project/__init__.py` 装载为
+`CURRENT`。旧 `project/ez315_fm33a0610.py` 已删除。645定义归入 `p645.py`，
+混测的RAM布局、样例和等待参数归入对应的 `application/mixed/` 模块。
+切换环境后，组帧通过 `p698.default_address()`、`p645.table_address()` 获取当前地址。
+
+`read` 返回 `(类型, 原始值)`；`read_batch` 返回以OAD为键的字典，每项保留类型和值，
+单项拒读保留带DAR的 `ReadError`。数值倍率、单位由对应对象属性读出，业务层完成换算。
+`read_record` 返回 `[{seq, stamp, values}]`，其中 `values` 也以OAD为键。
+`write(oad, (类型, 值))` 和 `action(omd, (类型, 值))` 返回整数DAR，0表示成功。
+超时、损坏帧、对象不匹配及截断数据会明确报错。
+
+需要修改参数时，先用 `snapshot(parameters=((芯片, OAD), ...),
+freezes=((芯片, 冻结子类), ...), chips=(芯片, ...))` 保存实际原值，
+在 `finally` 中调用 `restore(state)`。恢复返回 `(项目, 是否成功, 回读详情)` 列表，
+表钟补上测试耗时，冻结配置按原值回读验证。重新配置冻结对象会清除该通道历史记录，
+快照保存配置及表钟，历史记录无法通过这些接口恢复。
+
+纯串口脚本位于 `project/tests_com/`，日志写入该目录的 `log/`。
+旧串口698接口已移除，仓库调用统一迁移；645、广播及故意构造损坏帧的测试使用原始字节收发。
+
+### 载波端口工具
+
+依据Q/ND 10902 41-2023 §4.1、§5.8，`application/plc.py` 提供端口列表读取、
+指定端口读取、方法128配置和当前载波口速率协商。`p698.py` 保存OAD/OMD、
+COMDCB标准枚举及编码校验；串口参数操作复用pySerial。
+
+```python
+from application import plc
+from meterlib import p698 as p
+
+ports = plc.read_ports(meter)
+port = plc.read_port_config(meter, plc.port_oad(1))
+# 仅在实际读到有效配置时取出COMDCB；拒读/null/超时由调用脚本记录。
+if port['decoded'] is not None and not port['diagnostics']:
+    current = port['decoded']['comdcb']
+    result = plc.negotiate_baud(meter, p.COMDCB_BAUD_115200, current,
+                                local_link=meter.ser)
+```
+
+以上协商需要直连电表载波口，`local_link` 显式指定当前pySerial串口。
+工具发送 `F2098000`，参数端口固定为 `F20902FD`，只修改波特率枚举；
+收到完整成功应答后才切换PC速率，其余串口参数和接收缓冲保留。
+本地切速失败单独记录 `local_error`，设备DAR仍保留实际值。
+通过外部通信设备时省略 `local_link`，工具不改变PC串口速率。
+RawCom和BLE链路不支持本地串口变速。
+
+`write_port_config(meter, comdcb, port=p.OAD_PLC_PORT)` 配置指定端口，
+使用同一方法128；只发送一次，不改变PC速率，不附带读回。
+`p.make_comdcb(波特率枚举, 校验枚举, 数据位枚举, 停止位枚举, 流控枚举)`
+构造通信参数，例如9600bps使用 `p.COMDCB_BAUD_9600`，115200bps使用
+`p.COMDCB_BAUD_115200`。实际Data、null、DAR、异常、请求应答及原帧分别保留，
+工具不生成测试通过结论。上电5秒、模组通信和断电回落需要实物测量验证。
+
+### 事件工具
+
+事件工具集中在 `application/events.py`，事件名称、OAD、列定义和设计参数倍率在
+`application/objects.py` 的 `EVENT_DEFINITIONS`。脚本自行编排触发、采集和判断。
+
+```python
+from decimal import Decimal
+from application.events import (
+    event_definition, read_event_config, write_event_config,
+    read_event_count, read_event_records,
+)
+
+definition = event_definition(p698.EVENT_CODE_OVER_CURRENT)
+config = read_event_config(meter, p698.EVENT_CODE_OVER_CURRENT, fields=('current_lower', 'delay'))
+writes = write_event_config(meter, p698.EVENT_CODE_OVER_CURRENT,
+    {'current_lower': Decimal('60.0000'), 'delay': 60})
+count = read_event_count(meter, '过流')
+records = read_event_records(meter, '过流', positions=10)
+```
+
+`associated`、`report`、`enabled` 分别指定关联对象、上报配置、使能配置；
+各事件额外的设计参数见 `definition['config']`。名称、事件编码和30xx对象标识均可传入。
+显式OAD读取保留实际返回值，未知倍率不作推测；显式OAD写入须提供 `scales={OAD: 倍率}`，
+或使用 `raw=True` 传入 `(AXDR类型, 原始值)`。
+
+配置读取返回 `raw`、`values`、`metadata`、`units`；写入返回逐项请求/应答、DAR、回读及比较结果，
+默认遇到拒绝、超时或回读不符即停止后续写入。记录的 `data` 保留原始事务，
+`converted` 保存换算结果；`null`、DAR和读取异常保留，不填成0。
+
+事件总清与分项清零使用 `clear_all_events_698`、`clear_event_698`，执行需显式传入
+`execute=True`。电表清零使用 `application/clearing.py` 的 `clear_meter_698`，
+三者共用一次清零收发，不自动重试、进入厂内或建立认证。
+
+当前画像列出60个固件候选事件，实表支持情况和配置可写性按实际DAR、回读判断。
+修改事件关联配置会清除对应事件历史记录；源码未定义的事件及参数不补造。
 
 
 
@@ -165,9 +281,8 @@ dio
 │   │   ├── p645.py                 **DL/T645-07 协议**：组帧 / 校验 / 解码 / 标准 DI 与指令码
 │   │   │                           + **AA80 直读入口**
 │   │   ├── p698.py                 **DL/T698.45 协议**：组帧 / 校验 / 解码 / **对象模型** + **开表口**
-│   │   ├── ble.py                  **蓝牙透传通道**。模组 `C0:00:00:00:00:01` = `BT2603_Meter`
-│   │   │                           主机→表**已通**
-│   │   │                           表→主机**未打通**
+│   │   ├── ble.py                  **蓝牙传输工具**：Bleak扫描、GATT分包、通知缓冲、公开WinRT配对和状态
+│   │   │                           目标设备由扫描结果传入；实机收发证据见每次7-1日志
 │   │   ├── cmd_bank.py             **语义层**：帧目录 SPECS + 用例 + 语义动词 + verdict + CLI
 │   │   └── watch.py                **AA80 只读观察簇**：按名直读管理芯 RAM / 快照 + diff / 任意区直读
 │   │
@@ -195,9 +310,7 @@ dio
 │
 ├── project/                        **表卡带** = 配合这块表的**一切**
 │   ├── __init__.py                 `profile.configure` = 『装卡带』的正式落点
-│   ├── ez315_fm33a0610.py *        本表**工程画像**
-│   │                               + **卡带布局声明**
-│   ├── ez315_fm33a0610.meta.json * 本表**环境清单**：固件锁 / 双芯可达 / 串口 + firmware 指纹块
+│   ├── ez315_fm33a0610.meta.json * 本表环境清单：表号 / 双芯AF / RAM与变量地图 / 固件路径及指纹
 │   ├── ez315_fm33a0610.frames.json * 本表**已验证帧**叠加层
 │   ├── firmware.py                 把卡带的固件声明读成探测要的输入
 │   ├── env_check.py                装包即验
@@ -333,7 +446,7 @@ dio
 
 **1. `trial.run_subitem(...)`（328 行）——总入口。** 脚本里写死的参数（分几段、判据、断点、超时）在这里交下去。它做三件事：把终端输出同时写进 `log/4_6_aa80_20260918_105517.log` 和同名 `.jsonl`，建 `Judge` 记录每条结果，把 `cmd_bank.bill_freeze_criteria` 里的四条判据读进来。不发表。
 
-**2. 选串口（`portsel.open_com`）。** 机器卡带里没钉死 COM 号，按 `COM_MATCH`（vid 0x10C4 / pid 0xEA60 / desc CP210x）筛出候选，再逐个发一帧 698 读表钟（`p698.handshake_clock`）确认对端是这块表，只有一个口会应。日志：
+**2. 选串口（`portsel.open_com`）。** 机器卡带里没钉死 COM 号，按 `COM_MATCH`（vid 0x10C4 / pid 0xEA60 / desc CP210x）筛出候选，再逐个发一帧 698 读表钟（`Meter.read_clock`）确认对端是这块表，只有一个口会应。日志：
 
 ```text
 [串口] 判据 [vid=0x10C4 pid=0xEA60 desc=CP210x] 命中 1 个候选, 逐个证明『口后面是本表』…
@@ -563,6 +676,8 @@ dio
 ---
 ## 本调试程序的库 API 
 
+下方长篇API树包含早期接口快照；当前串口入口和698对象定义以本文开头的“串口698接口”、 “事件工具”及源文件为准。
+
 ```apitree
 ├── common/                              中立层 · 两条通路都用 —— 不认表、不认协议、不认探针
 │   ├── cli.py                           
@@ -654,7 +769,7 @@ dio
 │   │   ├── tri_eq() / tri_all()          三态相等 / 三态与
 │   │   └── 常量 11: SERIAL DEBUG TRIG_INJECT STATUS_PASS STATUS_FAIL STATUS_TBD STATUS_NO_TOTAL EXIT PHASE_OBSERVE
 │   │           PHASE_ENFORCE PHASE_DEFAULT
-│   ├── portsel.py                       零协议：选口 + 收发，本机 USB-485 桥在哪、怎么用
+│   │                                   串口选口和收发已迁入meterlib/transport.py
 │   │   ├── list_ports()                  系统当前认得的所有串口
 │   │   ├── candidates()                   哪些口像管理芯
 │   │   ├── describe()                    为什么挑它、别的为什么没挑上
@@ -665,7 +780,7 @@ dio
 │   │   │   ├── flush()
 │   │   │   ├── reset_input_buffer()
 │   │   │   └── close()
-│   │   ├── tx_recv()                     发一帧收应答
+│   │   ├── exchange_bytes()                     发一帧收应答
 │   │   ├── open_com()                    开管理芯串口，线路参数从装机卡带取
 │   │   ├── set_probe() / probe_installed()  探活的装配点 / 装上了没 —— 由协议层装进来
 │   │   └── PortselError                  枚举不可用 / 判据不命中 / 候选含糊
@@ -712,21 +827,15 @@ dio
 │   │   └── 常量 12: P TABLE_ADDR BROADCAST_ADDR SRAM_BASE PERIPH_BASE INFO_BASE SRAM_TOP AA80_MAX_LEN
 │   │           BILLDAY_DI_HEX BILLDAY_READ_DI CLEAR_645_ALL CLEAR_645_EV
 │   ├── p698.py                          只有 698
-│   │   ├── frame_698()                   698 组帧
-│   │   ├── build_read_apdu()             读对象属性：05 01 <PIID> <OAD4> 00
-│   │   ├── build_getrecord_apdu() / build_getrecord_apdu_oad()  GetRequestRecord / 任意 OAD 通用版
-│   │   ├── record_req_oad()              规范 OAD → 记录型对象请求 OAD
-│   │   ├── build_action_apdu()           操作对象方法：07 01 <PIID> <OMD4> [参数] 00
-│   │   ├── build_set_apdu() / build_settime_apdu()  698 设置请求通用 / 写表钟 40000200
-│   │   ├── crc_x25()                     CRC-16 / X.25，poly 0x8408 init 0xFFFF
-│   │   ├── validate_698()                逐字节校验一帧 698
-│   │   ├── split_apdu()                  从应答帧切出 APDU
-│   │   ├── decode_action_ack() / decode_set_ack()  698 操作应答 / 设置应答 → DAR
-│   │   ├── decode_ts_698() / decode_clock()  698 时标 / 读表钟应答 → 时间串
-│   │   ├── decode_freeze_row()           冻结记录行 →
-│   │   ├── dar_from_ud() / decode_getrecord_dar()  判"记录读回被拒"，取 DAR
-│   │   ├── ud_record_count()             成功应答里的记录条数
-│   │   ├── handshake_clock()             开表口：发一帧 698 读表钟证明口后面是本表，经 portsel.set_probe 装进中立层
+│   │   ├── encode_frame() / decode_frame()  组帧与长度、地址、HCS/FCS校验
+│   │   ├── extract_frame()               字节流分帧，保留未完整的帧
+│   │   ├── encode_request()              普通读、批量读、写、动作及记录请求
+│   │   ├── decode_response()             应答、DAR、跟随报告及时间标签
+│   │   ├── encode_data() / decode_data()  保留类型的数据编解码
+│   │   ├── crc_x25() / oad_bytes()        CRC与对象标识
+│   │   ├── record_req_oad() / record_rows() / record_head()  记录投影
+│   │   ├── decode_freeze_row() / decode_getrecord_dar()  冻结读回信息
+│   │   ├── dar_from_ud() / ud_record_count() / dar_reason()  状态与条数
 │   │   └── 常量 19: P ADDR_698 KNOWN_READ_FRAME FREEZE_SUB FREEZE_RCSD EVENT_RCSD DAR REC_SEQ_OAD REC_TIME_OAD
 │   │           ENE_COMB_FULL_OAD ENE_FWD_FULL_OAD CLOCK_SET_OAD FREEZE_OMD FREEZE_SUBCLASS_NAME EVENT_CODE_NAME
 │   │           EVENT_REC_OAD EVENT_REC_SEQ_OAD EVENT_REC_TIME_OAD EVENT_REC_DEF_OAD
@@ -734,7 +843,7 @@ dio
 │       ├── 〔判过口径〕4
 │       │       machine_verdict verdict_exit smoke smoke_verdict
 │       ├── 〔发帧底座〕10
-│       │       send_frame send send_frame_id chip_addr chip_of retarget_frame reload_overlay by_id
+│       │       send send_frame_id chip_addr chip_of retarget_frame reload_overlay by_id
 │       │       specs_for resolve
 │       ├── 〔用例编排〕9
 │       │       plan runcase cmd_list cmd_search cmd_show cmd_dry cmd_cases verbs cmd_verbs
@@ -1039,10 +1148,10 @@ dio
         │  两条都只认「一个口的字节进出」
         ↓
 ④ 传输、tty_driver
-     common/portsel.py             选口 + tx_recv + open_com
+     meterlib/transport.py             选口 + exchange_bytes + open_com
      ⚙ 装配点、全仓唯一一处
-          p698.handshake_clock  →  portsel.set_probe()
-          收下之后，portsel 不再知道 698、不再知道帧
+          session._probe_clock  →  transport.set_probe()
+          transport调用已注册的探活函数，字节收发由transport实现
 
 ── 以上是一条链：运行期，每次发帧都走 ──
 
@@ -1056,7 +1165,7 @@ dio
 
         ↓
 ⑥ 设备树（卡带）、 数据，不是层
-     project/ez315_fm33a0610.py    这块表：双芯 AF / 表号 / RAM 基址 / 变量地图 / 固件事实
+     project/ez315_fm33a0610.meta.json  这块表：双芯 AF / 表号 / RAM 基址 / 变量地图 / 固件事实
      project/knowledge/            规格真源 / 对表总纲 / 探测报告
      machine/win11_c07751.py       这台机器：口名 / J-Link 序列号 / 路径
      ✅ 纯数据，文件头明写「不放函数 / 逻辑」
@@ -1091,11 +1200,11 @@ dio
 #### `p645.py` / `p698.py` —— 两个协议各一个文件（第 0 层 · 原语）
 
 **一个协议一个文件**：645 的一切住 [`p645.py`](src/meterlib/p645.py)，698 的一切住 [`p698.py`](src/meterlib/p698.py)。
-两个文件里都**没有电表业务词**：帧怎么拼、CRC 怎么算、应答怎么切、标准号是哪些。
+两文件分别维护所属协议的编解码、校验、数据类型和对象定义。测试动作编排及判定由application和测试脚本负责。
 
-**串口那一半不在这儿** —— 开、发、收、选口搬去了 [`common/portsel.py`](src/common/portsel.py)。
+开串口、发字节、收字节和选口统一调用 [`transport.py`](src/meterlib/transport.py)。
 这是本次拆分的设计意图：**串口既不属于 645 也不属于 698，它在它们下面**（零协议的中立层）。
-同理，"**口后面是不是本表**"那半截也不在 `common`（那要发一帧去问，是协议动作），它住在 `p698.py`。
+读钟探活由 `meterlib/session.py` 注册；`transport.py` 调用已注册函数确认串口对端。
 
 #### `p645.py` —— DL/T645-07
 
@@ -1117,32 +1226,22 @@ dio
 
 #### `p698.py` —— DL/T698.45
 
-| 分组 | API | 作用 |
-|---|---|---|
-| 组帧 | `frame_698()` | 698 组帧（补 `68 L C` + 表地址 + HCS + FCS + `16`） |
-| | `build_read_apdu()` | 读普通对象属性：`05 01 <PIID> <OAD4> 00` |
-| | `build_getrecord_apdu()` | GetRequestRecord（冻结） |
-| | `build_getrecord_apdu_oad()` | 同上的通用版，OAD 任意给 |
-| | `record_req_oad()` | 规范 OAD → 记录型对象请求 OAD |
-| | `build_action_apdu()` | 操作对象方法：`07 01 <PIID> <OMD4> [参数] 00` |
-| | `build_set_apdu()` | 698 Set-Request-Normal 通用 |
-| | `build_settime_apdu()` | 698 写表钟 `40000200`（OOPT 成功校钟的命令形） |
-| 校验 | `crc_x25()` | CRC-16/X.25，`poly 0x8408 init 0xFFFF` |
-| | `validate_698()` | 逐字节校验一帧 698（L / HCS / FCS / 尾 `16`；容忍前置 `FE×4`） |
-| 解码 | `split_apdu()` | 从应答帧切出 APDU（去掉 `68 L C 8addr HCS` 与 `FCS+16`） |
-| | `decode_action_ack()` | 698 操作应答 →（DAR，数据） |
-| | `decode_set_ack()` | 698 设置应答 → DAR |
-| | `decode_clock()` / `decode_ts_698()` | 698 读表钟应答 / 698 时标 → 时间串 |
-| | `decode_freeze_row()` | 冻结记录行 →（记录序号，冻结时标） |
-| | `dar_from_ud()` / `decode_getrecord_dar()` | 从用户数据里取 DAR / 判「记录读回被拒」，取 DAR 值 |
-| | `ud_record_count()` | 成功应答里的记录条数 |
-| 开表口 | `handshake_clock()` | **「口后面是不是本表」那半截**：按本表服务器地址单播读一帧表钟，读得回才算数；经 `portsel.set_probe()` 装进中立层（装配点，与 `common/varresolve` 的 configure 同一套做法） |
+| API | 作用 |
+|---|---|
+| `encode_frame()` / `decode_frame()` | 组帧、校验长度、地址、HCS/FCS并提取APDU |
+| `extract_frame()` | 从连续字节流提取合法完整帧；保留半帧 |
+| `encode_request()` | 普通读、批量读、写、动作和记录请求 |
+| `decode_response()` | 解应答、逐对象DAR、记录、跟随报告与时间标签 |
+| `encode_data()` / `decode_data()` | 数据类型编解码，嵌套值保留类型 |
+| `crc_x25()` / `oad_bytes()` | CRC与OAD编码 |
+| `record_req_oad()` / `record_rows()` / `record_head()` | 记录对象及解码结果投影 |
+| `dar_reason()` | DAR中文说明 |
+| `energy_oad()` / `compose_oad()` | 数字OI、属性及索引组合 |
+| `event_definition()` / `event_clear_omd()` | 事件参数、记录列和分项清零方法 |
+| `application.objects.day_table_oad()` | 业务日时段表地址 |
 
-**对象模型**：记录 OAD / 冻结子类名 / 事件编码与事件记录 OAD / 标准对象号，
-以模块级常量收在本文件里（`REC_SEQ_OAD`、`FREEZE_SUBCLASS_NAME`、`EVENT_REC_OAD`、`DAR` 表…共 19 个）。
-
-> ⚠ 换通路（比如 IIC）时要换的是 `handshake_clock` 这一句，不是整个 `open_com` —— 所以它必须住在协议层，
-> 不能住进 `common`（`p698.py` 文件头写着这条边界）。
+记录、冻结的辅助读取调用同一个应答解码器。地址选择、PIID分配、应答匹配和
+读钟探活由 `meterlib/session.py` 管理；协议编解码模块无需打开串口。
 
 #### `watch.py` —— AA80 只读观察簇（第 1 层）
 
@@ -1151,8 +1250,7 @@ dio
 脚本直接 `from meterlib import watch` 再 `watch.watch_vars(...)`。
 
 它只 import `common.*` 与 `meterlib.p645`，不 import `cmd_bank`：反向 import 会成环。
-为此两样零协议的薄壳已同时下沉到中立层 —— `common.portsel.send_frame`（现成串口才发，否则抛）与
-`common.loglabel.opout`（判定行的出口）。`cmd_bank` 对它是使用者：内部调用点写 `watch.xxx(...)`。
+原始字节收发调用 `meterlib.transport.exchange_bytes`，判定输出调用 `common.loglabel.opout`。`cmd_bank` 对它是使用者：内部调用点写 `watch.xxx(...)`。
 
 另有两个名字是本文件从别处取来的，不是它自己定义的：`aa80_snap_diff` 取自 `common/snapdiff.py`，
 `abs_to_aa80` 取自 `p645.py`。
@@ -1179,9 +1277,8 @@ dio
 
 这一个文件干三件事，是整仓最厚的一个。它的定位写在文件头：**把所有要发的帧收敛成「数据」—— 帧是资源，不是代码**。
 
-其中 `send_frame` / `_opout` 两个名字是从 `common` 取来的（`portsel.send_frame` / `loglabel.opout`），
-不是本文件定义的。它们零协议，下沉到中立层之后 watch 通路才用得着而不成环。调用点仍写
-`send_frame(...)` / `_opout(...)`，名字照旧。
+普通698事务调用 `Meter.exchange`，645、广播及损坏帧测试调用
+`transport.exchange_bytes`；判定行由 `loglabel.opout` 输出。
 
 **〔判过口径〕4** —— 全仓唯一一份
 
@@ -1196,7 +1293,8 @@ dio
 
 | API | 作用 |
 |---|---|
-| `send_frame()` | 底层一轮收发，发任意已组好的帧（698 / 645 均可）；定义在 `common/portsel.py` |
+| `Meter.exchange()` | 普通698事务，校验并匹配地址、PIID、服务与对象 |
+| `transport.exchange_bytes()` | 645、广播及损坏帧测试的原始字节收发 |
 | `send()` | 发一帧并打帧行 + 自动判过 |
 | `send_frame_id()` | 按 id 取预置帧发出去 |
 | `chip_addr()` | 管理芯 / 计量芯各自的 698 地址 |
@@ -1816,7 +1914,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | `degradation()` | 降级声明 —— 哪一条从白盒退成了黑盒、为什么 |
 | `tri_eq()` / `tri_all()` | 三态相等 / 三态与 |
 
-#### `portsel.py` —— 本机 USB-485 桥在哪
+#### `transport.py` —— 本机 USB-485 桥在哪
 
 | API | 作用 |
 |---|---|
@@ -2003,7 +2101,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 
 | kind | 什么时候发 | 数据从哪儿收编 | 这个 kind 自己的字段 |
 |---|---|---|---|
-| `serial.tx` | 发出一帧 | `portsel.tx_recv` | `n` `tag` `hex` |
+| `serial.tx` | 发出一帧 | `transport.exchange_bytes` | `n` `tag` `hex` |
 | `serial.rx` | 收完一帧（对端不回 ⇒ 收 0） | 同上 | `n` `tag` `hex` `waited` |
 | `gdb.cmd` | 一条 MI 命令发出去 | `_trace_sent` | `cmd` |
 | `gdb.reply` | 一条 MI 应答回来 | `_trace_recv` | `text` |
@@ -2020,3 +2118,55 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 
 
 ---
+
+
+### 蓝牙7-1黑盒测试
+
+Bleak安装在本仓库`.venv/Lib/site-packages`，依赖登记在`pyproject.toml`的`bluetooth`可选组。
+
+```powershell
+.venv/Scripts/python.exe -m pip install -e ".[bluetooth]"
+.venv/Scripts/python.exe -m meterlib.ble scan --timeout 8
+.venv/Scripts/python.exe project/tests_com/_test_7_1_bluetooth.py --address C0:00:00:00:00:01
+```
+
+地址参数选择实际扫描到的设备；省略地址时仅允许唯一通信服务匹配。正式脚本默认采集3轮，主动断开重连后再采集3轮，空闲观察120秒。`--timeout`设置单次698事务预算（默认3秒），`--connect-timeout`设置连接和服务发现预算（默认10秒），`--pair-timeout`设置独立配对预算（默认20秒），`--write-timeout`设置GATT写入预算（默认3秒）。`--idle-seconds`设置空闲观察时间。
+
+`--pair-policy 0/1/2`分别表示不发起配对、需要时配对、要求系统已有配对。默认1，沿用已有配对，不自动删除绑定。`--pairing-mode 1`使用Just Works；模式2使用Passkey Entry，通过`--pin-env`读取6位ASCII数字。数值确认、带外配对需要相应授权或凭据，当前工具明确报未实现。PIN配对、已保存配对关系均不能证明当前链路已加密，链路加密状态缺少系统观测时保存null。
+
+扫描、服务、逐轮实际返回、收发字节和断线时间保存在`project/tests_com/log/7_1_bluetooth_*.json/.html/.log`。7-1脚本只执行操作、采集和记录数据，不生成项目结论；null、DAR和异常原样保留。单次超时或断线后仍尝试其余计划读取，空闲观察独立执行。退出码0表示采集文件已保存，功能结论另写结果文档。
+
+混测7-1和8-7使用环境变量`METER_BLE_ADDRESS`明确指定目标。全部调用先执行`ble.scan()`，再将扫描结果中的`device`传给`ble.open_link()`。连接函数不接受地址字符串，不隐式扫描、不自动重连，不保留旧配对参数或旧结构兼容分支。UUID可通过显式参数覆盖。
+
+`application/bluetooth.py`提供Q/ND 10902 41-2023表28的基础工具：`read_modules/read_slaves/read_connections/read_parameters/read_locks`、`write_slaves/write_parameters/write_locks`、`set_enabled/reset_port/configure_port/update_password/configure_calibration`及`snapshot_config/restore_config`。方法127的`configure_port`保留规范“电表暂不支持”的注释，调用方明确调用才会发送。参数使用协议常量、数字和字节值；每个基础读、写、动作只执行一次事务，写后读取由脚本单独调用。复用已有安全会话，不自动进入厂内模式。`snapshot_config`明确执行三个读取；`restore_config`仅发送选定的、结构和范围有效的快照值，跳过项保留原因，恢复后读取由脚本执行。启停剩余授权时长缺少读取属性，密码不加入配置快照。
+
+基础操作统一返回`operation/address/request_apdu/tx_frames/rx_frames/response_apdu/response_choice/response/dar/raw/decoded/diagnostics/error/elapsed`，已有会话同时附`transaction`。`response_choice`为`Data`、`DAR`或null；Data应答的`dar`为null，不编造DAR=0。null、空数组、设备拒绝和通信异常分别保留。结构错误记录字段路径、预期结构和实际结构；数值越界保留实收数值并记录范围诊断。AXDR错误保留类型、元素偏移、截断位置和实收APDU；事务记录保留已发送帧、未完成发送尝试、接收片段、合法帧、校验错误和残留缓冲。不输出`ok/verified/accepted`等功能判定。
+
+```python
+from meterlib import ble
+from application.meter import Meter
+from application import bluetooth
+
+devices = ble.scan(timeout=8)
+# target是本脚本按明确地址选定的扫描行。
+with ble.open_link(target['device'], pair_policy=ble.PAIR_NONE) as link:
+    meter = Meter.attach(link)
+    before = bluetooth.read_parameters(meter, timeout=3, quiet=True)
+    services = link.services()   # 实际服务、特征、属性和描述符的副本
+    state = link.state()         # 系统可观测状态；未提供的值保留None及原因
+    records = link.records()     # 时间、阶段、分包和通知记录的副本
+
+# 只有脚本显式安排写入时，才调用write_parameters；随后单独调用read_parameters。
+```
+
+调用链：7-1脚本 → `application.bluetooth`或`Meter.exchange` → 共用698会话及`p698` → `transport.write_bytes/read_bytes` → `BleLink` → Bleak → 操作系统BLE栈。通知按到达顺序进入缓冲，698会话收齐并校验帧。无应答写按特征实际允许长度分包；系统接受写入请求仅记为本地提交，远端接收情况取决于实际应答。一次写入失败后禁止继续发送，直到显式重连；重连时记录并清理旧连接缓冲。BLE发送保留4个FE前导字节，串口波特率帧间隔仅用于串口。
+
+`p698.py`顶部的`OAD_BLE_* / OMD_BLE_* / BLE_PULSE_* / BLE_POWER_*`标明Q/ND标准来源。示例：`bluetooth.set_enabled(meter, True, minutes=p698.BLE_ENABLE_UNLIMITED)`；`bluetooth.configure_calibration(meter, p698.BLE_PULSE_ACTIVE, bytes.fromhex('123456789999'), [2402, 2426, 2480])`。配置成功只证明命令被接受，检定输出仍需接收仪器测量。
+
+正式7-1脚本采集广播及扫描响应字段、扫描MAC、698通信地址及配置实际返回，不比较预期值、不判定功能是否通过。`--control-port COMx`选择串口配置读取通道；`--meter-address`可显式给出十进制通信地址，省略时读698通信地址对象。默认不改开关、从机、密码或工作参数。扫描历史逐条保留WinRT数据字段及操作系统重组字段来源，无法取得的原始空口包和链路加密状态保存为null。`BleLink.state()/pair()/unpair()`复用Bleak/Windows能力；PIN密文算法、密钥未在这些规范中定义，未自行实现解密。
+
+当前固件`DLT698App.c`的F20B02仍提供旧通信端口结构，F20B7F用于波特率配置；尚未找到规范表28的属性4～7、方法3/128/129实现。库按规范发送请求，旧结构和拒绝应答会保留，避免据此判定蓝牙功能通过。`TaskBluet.h`里的模组命令需要独立验证，不能直接当成电表698配置接口。
+
+历史回程定位记录保存在`log/7_1_frame_dispatch_20260921_165213.log`；该记录的地址对照不能代替当前实表验证。当前测试工作仅修改本测试仓库；`E:\Study Source\Project`中的固件及规范保持只读，不编译、不烧录。BLE无通知时保留完整本地写入和等待记录，不增加私有外壳，不伪造应答。
+
+依据和外部实现：广播、UUID及初始化顺序按39-2023附录F，单相表链路指标及MAC按35-2023附录F/G，F20B对象按41-2023表28。BLE扫描、连接、服务发现、通知及GATT写入复用[Bleak](https://bleak.readthedocs.io/en/stable/)，Windows配对复用[公开WinRT Custom Pairing](https://learn.microsoft.com/en-us/uwp/api/windows.devices.enumeration.deviceinformationcustompairing)。依赖固定为Bleak 3.0.2、WinRT Bluetooth/Enumeration 3.2.1。当前API未提供PHY、连接间隔、CSA2、实际链路加密等观测；单PC连接也未覆盖两主三从并发或射频、检验脉冲波形，这些项目保留观测缺失，不作通过判断。

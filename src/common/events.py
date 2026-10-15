@@ -20,7 +20,7 @@ common/events.py —— **事件流**: 与运行日志并列的第二路输出, 
 
 因此本模块的边界是**收编已存在的数据, 只新造一条**:
 
-    serial.tx / serial.rx   串口收发        来源 `common.portsel.tx_recv`(已打印)
+    serial.tx / serial.rx   串口收发        来源 `meterlib.transport.exchange_bytes`(已打印)
     gdb.cmd / gdb.reply      MI 收发        来源 `_trace_sent` / `_trace_recv`(已留痕)
     srv                      J-Link server 来源 `_trace_srv`(已留痕)
     bp.set                   下断点          来源 `bp_set`(已打印)

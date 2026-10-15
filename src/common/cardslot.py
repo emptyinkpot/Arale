@@ -221,7 +221,7 @@ class _Proxy(object):
     def __getattr__(self, name):
         # dunder 探测(copy/deepcopy/pickle/hasattr)不触发自举: 让 hasattr() 老实回答,
         # 也不为了一个探测把 RuntimeError 抛出来。`__file__` 是 dunder 但真有人用
-        # (cmd_bank 拿它定位仓根), 所以已装配时照常给。
+        # (commands 拿它定位仓根), 所以已装配时照常给。
         if name.startswith("__") and name.endswith("__"):
             if self._slot.obj is None:
                 raise AttributeError(name)

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """在证什么: 费率参数(时区表 / 时段表 / 费率数)被管理芯**读对、用对** —— ④a 费率数上限 12 生效且 13 被
   645 与 698 两条写入口各自拒; ② 逐段拨钟逼一次重算后, 全局镜像 `g_RateNo`/`g_SoltNo`/`g_ListNo`
   与表上那张时段表逐段一致; ③ 节假日 / 周休日 / 普通日三条取表路径各取到对的表号;
@@ -10,7 +10,8 @@
 跑法: `python project/tests/_test_3_1_rate_num.py`(真串口 + 真探针)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=9; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+from application.meter import Meter
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
 # ②③ 拨钟只在这**一天**里挪时刻(段中点都是当天), 故 ③ 的假日条目也写这天的 (日,月,年)。
@@ -18,7 +19,7 @@ DATE = "2026-09-10"
 # 本表当前费率数(2026-09-10 实读 = 4): ② 每段用它做"等值写 ⇒ 强制重算"。库会拿表上的实际值复核,
 # 不一致时**按表上的来**并打印(别让一个写死的常量把整轮测试判成"参数没写进去")。
 RATE_N = 4
-# 断点(纯数据; 源 = cmd_bank 3-1 段头那段"规格里原来的断点是不成立的断点"的核对断点记录)。
+# 断点(纯数据; 源 = commands 3-1 段头那段"规格里原来的断点是不成立的断点"的核对断点记录)。
 # ④b 的注入观测(纯数据): 注入点由**名字**推(不许抄地址), 判据断点取兜底支与正常支都会走到的 :190。
 # ⚠ 这两个是**符号名**不是断点(无线号可抄) ⇒ **有意不叫 `BP_*`**: `scripts/_check_anchors.py`
 #   按命名约定把每个 `BP_*` 当 `(文件, 行号)` 去对源码核对断点, 叫 `BP_` 会让它报『形状不是 (文件, 行号)』
@@ -29,7 +30,7 @@ INJ_CALLEE = "Read_ParaData"          # 断点 = 紧跟这个调用之后(它会
 #   为什么不能整条读 —— gdb 对 `INT8U[10]`(实为 char 数组)**按 C 字符串打印**, 整条回来的是带转义的
 #   **文本**不是 bytes(又难解又不稳); 逐元素读到的是标量, gdb 必打成整数(`1 '\001'`)。
 #   仓里早记过这条(3-2 的 `swTime` 用同一招)。
-# ---- 风险①/②(工程师提的两条"源码里不存在这些风险(有校验)"; 见 cmd_bank 3-1 段尾那块 ⚠) ----
+# ---- 风险①/②(工程师提的两条"源码里不存在这些风险(有校验)"; 见 commands 3-1 段尾那块 ⚠) ----
 # ① 判据⑤ **免注入**: 645 写 noWeekDay=0xFF(写入口受理/守卫拒) ⇒ 内部镜像静默回默认, EEPROM 不动。
 #    没有可调参数 —— 预置物/块地址都在库里(`CB.RATE_PARA_EE` / `CB.PLANT_NW`)。
 # ② 判据⑥a/⑥b **注入造"读底稿失败"** + 698 对照组。三个断点都是**数据**:
@@ -56,7 +57,7 @@ TRACE_VARS = ("g_RateNo", "g_ListNo", "g_SoltNo", "g_RatePara", "g_ZoneSwNo", "g
 def _trace(ser, tag=""):
     """AA80 直读 3-1 要 Watch 的那几个全局量 → **原始字节快照** `{变量名: bytes|None}`。
 
-    ⚠ **只读不解码**: 解码归库(`cmd_bank.rate_trace_decode`), 由 `rate_at`/`date_type_evidence`
+    ⚠ **只读不解码**: 解码归库(`commands.rate_trace_decode`), 由 `rate_at`/`date_type_evidence`
       在拿回这份快照后各调一次。本函数若顺手解一次, 到库里就是**解第二遍**——在已解码的 dict 上
       找 `g_RateNo` 这些原始键必然全取不到, 于是 g_RateNo/g_ListNo/g_SoltNo 全变 None,
       看着像"读不回来"。读不出回 None 而不是 0(免与"真值就是 0"混)。
@@ -75,7 +76,7 @@ def _mirror8(ser, tag="", wait=WAIT):
     return None if v is None else v[:8]
 
 
-def _ee8(ser, ee=application.rate.RATE_PARA_EE, tag="", wait=WAIT):
+def _ee8(ser, ee=application.mixed.rate.RATE_PARA_EE, tag="", wait=WAIT):
     """AA80 直读**外部 EEPROM** 里的费率参数 8 字节块(区号/偏移/长度见 `CB.RATE_PARA_EE`) → bytes|None。
 
     ⚠ **这条读法的区内偏移在本台未经验证**: 仓里只实测过区 1(RAM, 基址 0x20000000)的偏移换算;
@@ -102,7 +103,7 @@ def part_rate(ctx):
 
     ⚠ 次序是承重的: 风险① 必须排在 风险② 之前(见下)。
     """
-    cmd_bank.enter_factory(ctx.ser)                     # 0x14 受控写的前提(费率参量全走 0x14)
+    Meter.attach(ctx.ser).enter_factory()                     # 0x14 受控写的前提(费率参量全走 0x14)
 
     # ---- 开后调试会话(断点观测)。台面没接 J-Link → None, 后面自动降级(并大声说明) ----
     ctx.session()
@@ -140,7 +141,7 @@ def part_rate(ctx):
         # 那正是"降级只能降白盒、不能降黑盒"那条铁律(见 breakpoint.fire_hit 的 ⚠)。
         # ⚠ **断点给 `(文件,行号)` 元组、不预先 break_at**: 由 breakpoint 当场挂、用完必撤。
         #   理由: 本断点在主循环高频行上(见下), 断点活过自己那一次就会自命中撂停核心。
-        ctx.take([breakpoint.fire_hit(ctx.g, ("call", "Run_TaskRate", "Calculate_RateNo", 1), cmd_bank.force_rate_recalc, ctx.ser, RATE_N, wait=2.5,
+        ctx.take([breakpoint.fire_hit(ctx.g, ("call", "Run_TaskRate", "Calculate_RateNo", 1), commands.force_rate_recalc, ctx.ser, RATE_N, wait=2.5,
                               label="断[A] 汇合点 Run_TaskRate:85", vars=("backup",), drop=True)])
 
     # `bp` 里的断点**只用于**② 那一拍的"强制重算"那一次 —— ② 有 8 段各一次, 一次里同时拿到写应答与 rateNo。
@@ -161,7 +162,7 @@ def part_rate(ctx):
     def _why(line):
         print("      · %s" % line)
 
-    orig = cmd_bank.read_rate_para(ctx.ser, wait=WAIT)
+    orig = commands.read_rate_para(ctx.ser, wait=WAIT)
     _why("基线费率参数: %s" % {k: orig.get(k) for k in
                              ("zone", "list", "slot", "rate", "holiday", "step", "zWeekDay", "noWeekDay")})
     if orig.get("rate") is None or orig.get("zone") is None:
@@ -171,20 +172,20 @@ def part_rate(ctx):
     if orig["rate"] != RATE_N:
         _why("⚠ 传入 rate_n=%s 与表上费率数 %s 不一致 ⇒ 按表上的来" % (RATE_N, orig["rate"]))
         rate_n = orig["rate"]
-    _d, _m, _y = cmd_bank.ymd_of(DATE)
-    list_exp, alt = cmd_bank.active_slot_no(ctx.ser, _m, _d, wait=WAIT + 0.5)
+    _d, _m, _y = commands.ymd_of(DATE)
+    list_exp, alt = commands.active_slot_no(ctx.ser, _m, _d, wait=WAIT + 0.5)
     _why(alt)
     if list_exp is None:
         ctx.J.note("3-1 费率段: 半途中止(这一次没做成) —— 生效时段表号读不出, ② 无期望值可比")
         return
-    entries = cmd_bank.read_slot_tab(ctx.ser, "cur", list_exp, wait=WAIT + 0.5)
+    entries = commands.read_slot_tab(ctx.ser, "cur", list_exp, wait=WAIT + 0.5)
     _why("第%d号时段表: %s" % (list_exp, ("%d 段" % len(entries)) if entries else "读不出"))
     if not entries:
         ctx.J.note("3-1 费率段: 半途中止(这一次没做成) —— 生效时段表内容读不出, ② 无期望值可比")
         return
 
     # ---- ④a: 费率数上限 12 生效(做完即把费率数写回原值) ----
-    r4, l4 = application.rate.rate_num_limit_evidence(ctx.ser, orig["rate"], wait=WAIT)
+    r4, l4 = application.mixed.rate.rate_num_limit_evidence(ctx.ser, orig["rate"], wait=WAIT)
     ctx.take(r4)
     for _line in l4:
         _why("【④a】%s" % _line)
@@ -192,7 +193,7 @@ def part_rate(ctx):
     # ---- ②: 逐段拨钟 → 强制重算 → 读全局镜像, 比 rate/solt/list ----
     # `read_trace=_trace` = 把 AA80 读原语交给库: ② 的 8 拍与 ③ 的三条路径, 每次读都从**本脚本**这一行
     # 发出去(裸 `watch.watch_vars`), 库只拿回来的字节去解码与判读。
-    r2, l2 = application.rate.rate_attribution_evidence(
+    r2, l2 = application.mixed.rate.rate_attribution_evidence(
         ctx.ser, entries, list_exp, DATE, rate_n, settle=SETTLE, wait=WAIT,
         trig=ctx.trig(), bp=bp, read_trace=_trace)
     ctx.take(r2)
@@ -201,7 +202,7 @@ def part_rate(ctx):
         _why(_line)
 
     # ---- ③: 三条取表路径(节假日/周休日/普通日), 自带还原 ----
-    r3, l3 = application.rate.date_type_evidence(
+    r3, l3 = application.mixed.rate.date_type_evidence(
         ctx.ser, "%s 10:00:00" % DATE, rate_n, list_exp, settle=SETTLE, wait=WAIT, read_trace=_trace)
     ctx.take(r3)
     _why("【③】")
@@ -211,7 +212,7 @@ def part_rate(ctx):
     # ---- ④b: 注入观测(帧路造不出那个状态 ⇒ 换触发通道) ----
     # `inj` 的两种台面: 有会话 = `ctx.inject()`(打 trig=注入 标记); 没会话 = None
     # ⇒ 库返回空证据并**说明 ④b 未做**(不记 FAIL —— "台面没接"与"固件不对"不是一回事)。
-    r4b, l4b = application.rate.rate_fallback_evidence(
+    r4b, l4b = application.mixed.rate.rate_fallback_evidence(
         ctx.ser, inj=ctx.inject(), at=inj_at, watch=("prev", "Calculate_RateNo", "Fetch_CRC", 1), mirror=("g_RatePara[0]", "g_RatePara[1]", "g_RatePara[2]", "g_RatePara[3]",           "g_RatePara[4]", "g_RatePara[5]", "g_RatePara[6]", "g_RatePara[7]"), read_mirror=_mirror8)
     ctx.take(r4b)
     for line in l4b:
@@ -223,13 +224,13 @@ def part_rate(ctx):
     # ⇒ 顺序错了不是"脏一点", 是两支的读数都不可信。
     # ---- 风险①: 越界参数被静默回默认(免注入, 真故障) ----
     # 两条读都从本脚本发: EEPROM 块走 `_ee8`(裸 `watch.read_mem_aa80`), 内存镜像走 `_mirror8`。
-    ctx.hold(*application.rate.rate_silent_default_evidence(
+    ctx.hold(*application.mixed.rate.rate_silent_default_evidence(
         ctx.ser, read_ee=_ee8, read_mirror=_mirror8), "①(判据⑤)")
 
     # ---- 风险②: 写入口读底稿失败 ⇒ 拿厂默认当底稿整块写回(注入造故障) + 698 对照 ----
     # `inj` 没会话 = None ⇒ 库返回空证据并说明"未做"(不记 FAIL)。
     # 三个断点全是纯数据: 两处注入点 `(inj_ee["at"], inj_ee["watch"])` + 两条写入口各自的汇合点行。
-    ctx.hold(*application.rate.rate_write_fallback_evidence(
+    ctx.hold(*application.mixed.rate.rate_write_fallback_evidence(
         ctx.ser, inj=ctx.inject(),
         at=(inj_ee or {}).get("at"), watch=(inj_ee or {}).get("watch"),
         gate645=GATE_645, gate698=GATE_698, rate_n=RATE_N, read_ee=_ee8), "②(判据⑥a/⑥b)")
@@ -243,7 +244,7 @@ def _banner():
 
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
-        "3-1 最多12费率", application.rate.rate_para_criteria,
+        "3-1 最多12费率", application.mixed.rate.rate_para_criteria,
         name="3_1_rate_num", parts=[("3-1 费率段", part_rate)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。

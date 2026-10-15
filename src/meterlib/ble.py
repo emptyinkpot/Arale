@@ -1,236 +1,589 @@
-# -*- coding: utf-8 -*-
-"""
-meterlib/ble.py —— 蓝牙透传通道: 找模组 / 连上 / 发帧 / 收帧
-
-**一条通道一个文件。** 本文件里只有"怎么把字节送进表、怎么把字节取回来"。
-
-装的是什么
-----------
-  · 模组事实: `MODULE_ADDR` / `MODULE_NAME` / `SVC` / `CHR_WRITE` / `CHR_NOTIFY`
-  · `BleLink` —— 与 `common/portsel.RawCom` **同形**的传输对象
-    (`reset_input_buffer` / `write` / `flush` / `read` / `close`)
-  · `scan()` 找广播 / `open_link()` 连上并返回 `BleLink`
-
-为什么 `BleLink` 要长成 `RawCom` 那个形状
-----------------------------------------
-`common/portsel.tx_recv(ser, frame, …)` 只用到那五个方法。形状对齐 ⇒ 上层
-(`cmd_bank.send_frame`、各 `_test_*.py`)一行都不用改就能跑在蓝牙上。不对齐就得在每一处
-分叉"串口这样、蓝牙那样" —— 那是两条收帧逻辑, 迟早对不上。
-
-⚠ 与串口不同的两条(实测, 不是设计选择)
-  · 模组**空闲会掉线**: 连着不发, 60 s 内被断开(`Not connected`)。所以 `write` 之前先
-    `_ensure_connected()` 现连。
-  · `read` 无阻塞 —— 同 `RawCom`: 有数据立即给, 没数据给空串(`tx_recv` 本来就是轮询)。
-
-不在这里的东西(有意, 不是漏)
---------------------------
-  · 698 / 645 的组帧解码          -> `meterlib/p698.py` / `meterlib/p645.py`
-  · 串口对象 / 选口 / 探活        -> `common/portsel.py`
-  · 读写怎么判过 / 记录怎么落库    -> `meterlib/cmd_bank.py`
-
-本通路的边界(2026-09-21 台面实测, 别照着想象写)
----------------------------------------------
-  · 主机 -> 表: **通**。往 `CHR_WRITE` 写一条**裸 698 帧**(不加壳、不加 FE 前缀) ——
-    模组自己补 `FE FE FE FE` 与 `Blue_645` 外壳再交给管理芯。停在 `DLT698Link.c:283`
-    读到的入参 `pFrame` 逐字节等于发出的那一帧, `port = 4`(`PT_BLE_M`)。
-    ⚠ **不要自己组蓝牙壳**: 组了就是"壳里套壳" —— 管理芯从壳里掏出来交给 698 解析器的
-      是你的壳, 解析必失败, 且没有任何应答(实测 47 字节壳帧就是这个下场: 解析口收到
-      `len=47` 的壳帧)。
-  · 表 -> 主机: **未打通**。管理芯把应答帧完整组好了(`TaskBluet.c:306` 命中 `Datalen=38`;
-    `g_BLEMBuff` 里是带校验和与结束符的完整外套帧), 但 `CHR_NOTIFY` 一条通知都没有。
-    所以本模块现在**只承诺发得出去**, 不承诺收得回来 —— 收的那一半在打通之前,
-    任何"读回来了什么"的结论都不成立。
-
-命令(在 帧收发基础/ 下)
-----------------------
-    python -m meterlib.ble scan            找广播, 认模组
-    python -m meterlib.ble send <十六进制>  连上、发这一帧、看收回了什么
-"""
+import argparse
 import asyncio
+import json
+import sys
 import threading
+import time
+from copy import deepcopy
+from meterlib import p698
+from concurrent.futures import TimeoutError as FutureTimeout
+from datetime import datetime, timezone
 
-MODULE_ADDR = "C0:00:00:00:00:01"          # 模组的静态地址(台面实测)
-MODULE_NAME = "BT2603_Meter"               # 设备名(0x2A00); 厂商(0x2A29) = DynCloud
-# ⚠ 服务基址是 Nordic UART Service 的**仿制品**: 正版末段是 `…e50e24dc` `ca9e`,
-#   这颗是 `…e50e24dc4179`。抄错是这类透传模组的通病 —— 照抄台面上读到的, 别改成"正版"。
-SVC = "6e400001-b5a3-f393-e0a9-e50e24dc4179"
-CHR_WRITE = "6e400002-b5a3-f393-e0a9-e50e24dc4179"    # 主机写这里 → 模组的串口出
-CHR_NOTIFY = "6e400003-b5a3-f393-e0a9-e50e24dc4179"   # 模组串口收的 → 主机在这里等通知
+SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dc4179"  # 电表蓝牙通信服务
+WRITE_UUID = "6e400002-b5a3-f393-e0a9-e50e24dc4179"  # 主机无应答写特征
+NOTIFY_UUID = "6e400003-b5a3-f393-e0a9-e50e24dc4179"  # 电表通知特征
+PAIR_NONE = 0  # 不执行配对；适用于开放GATT通道
+PAIR_IF_NEEDED = 1  # 复用系统配对，缺失时按指定仪式配对
+PAIR_REQUIRE_EXISTING = 2  # 只允许系统已有配对，缺失即停止
 
 
 def _bleak():
-    """延迟取 bleak, 且取不到时**说清怎么装** —— 没装是"这台没这个能力", 不是"蓝牙坏了"。
-
-    延迟的理由: 本仓大部分脚本跑在串口上, 不该因为这台机器没装蓝牙库就连 import 都进不来
-    (与 `p698` 的"没有画像也 import 得进来"同一条边界)。
-    """
-    try:
-        from bleak import BleakClient, BleakScanner
-    except ImportError:
-        raise RuntimeError(
-            "没装 bleak —— 蓝牙通路要它。装法:\n"
-            "    python -m pip install bleak\n"
-            "pypi 直连若被 TLS 拦(企业网常见 `SSL: UNEXPECTED_EOF_WHILE_READING`), 换镜像:\n"
-            "    python -m pip install bleak -i https://pypi.tuna.tsinghua.edu.cn/simple")
+    from bleak import BleakClient, BleakScanner
     return BleakClient, BleakScanner
 
 
+def _enum_value(value):
+    return dict(value=int(value), name=getattr(value, 'name', str(value))) if value is not None else None
+
+
+async def _windows_device(device):
+    """通过公开WinRT接口取得设备；沿用扫描结果中的实际地址类型。"""
+    from winrt.windows.devices.bluetooth import BluetoothLEDevice
+    address = getattr(device, 'address', device)
+    number = int(address.replace(':', '').replace('-', ''), 16)
+    details = getattr(device, 'details', None)
+    event = getattr(details, 'adv', None) or getattr(details, 'scan', None)
+    address_type = getattr(event, 'bluetooth_address_type', None)
+    if address_type is None:
+        requester = await BluetoothLEDevice.from_bluetooth_address_async(number)
+    else:
+        requester = await BluetoothLEDevice.from_bluetooth_address_with_bluetooth_address_type_async(
+            number, address_type)
+    if requester is None:
+        raise ConnectionError('WinRT未取得目标蓝牙设备')
+    return requester
+
+
+async def _pairing_state(requester):
+    from winrt.windows.devices.enumeration import DeviceInformation
+    info = await DeviceInformation.create_from_id_async(requester.device_information.id)
+    pairing = info.pairing
+    return dict(address_type=_enum_value(requester.bluetooth_address_type),
+        paired=bool(pairing.is_paired), can_pair=bool(pairing.can_pair),
+        pairing_protection_level=_enum_value(pairing.protection_level),
+        pairing_source='WinRT公开设备接口；已保存配对状态')
+
+
+async def _windows_pair(device, pin, record, policy=PAIR_IF_NEEDED,
+                        pairing_mode=p698.BLE_PAIR_JUST_WORKS):
+    """公开WinRT配对接口；仪式与表28配对模式一致，保留系统状态。"""
+    from winrt.windows.devices.enumeration import (
+        DevicePairingKinds, DevicePairingProtectionLevel, DevicePairingResultStatus)
+    requester = await _windows_device(device)
+    token = custom = None
+    try:
+        state = await _pairing_state(requester)
+        if policy == PAIR_REQUIRE_EXISTING:
+            record('pair_required', state=state)
+            if not state['paired']:
+                raise ConnectionError('当前策略要求已有配对，系统中未找到配对')
+            return state
+        if state['paired']:
+            record('pair_already_paired', state=state)
+            return state
+        if pairing_mode == p698.BLE_PAIR_JUST_WORKS:
+            ceremony = DevicePairingKinds.CONFIRM_ONLY
+            protection = DevicePairingProtectionLevel.ENCRYPTION
+        elif pairing_mode == p698.BLE_PAIR_PASSKEY_ENTRY and pin is not None:
+            ceremony = DevicePairingKinds.PROVIDE_PIN
+            protection = DevicePairingProtectionLevel.ENCRYPTION_AND_AUTHENTICATION
+        else:
+            raise NotImplementedError('当前工具支持Just Works及显式PIN输入；数值确认和带外凭据没有自动授权入口')
+        custom = requester.device_information.pairing.custom
+        def requested(sender, args):
+            record('pairing_requested', kind=_enum_value(args.pairing_kind), requested_mode=pairing_mode)
+            if args.pairing_kind != ceremony:
+                record('pairing_ceremony_unhandled', kind=_enum_value(args.pairing_kind))
+                return
+            if ceremony == DevicePairingKinds.PROVIDE_PIN:
+                args.accept_with_pin(pin)
+            else:
+                args.accept()
+        token = custom.add_pairing_requested(requested)
+        result = await custom.pair_with_protection_level_async(ceremony, protection)
+        record('pair_result', status=_enum_value(result.status),
+               protection=_enum_value(result.protection_level_used))
+        if result.status not in (DevicePairingResultStatus.PAIRED, DevicePairingResultStatus.ALREADY_PAIRED):
+            raise ConnectionError(f'WinRT配对失败：{result.status.name} ({int(result.status)})')
+        state = await _pairing_state(requester)
+        if not state['paired']:
+            raise ConnectionError('WinRT配对完成后未取得已配对状态')
+        return state
+    finally:
+        try:
+            if token is not None:
+                custom.remove_pairing_requested(token)
+        finally:
+            requester.close()
+
+
+class BleConnectionError(ConnectionError):
+    """构造连接失败时仍携带阶段和收发记录，供调用方落盘。"""
+    def __init__(self, stage, error, records):
+        super().__init__(f'蓝牙{stage}失败：{error}')
+        self.ble_stage, self.ble_records = stage, list(records)
+
+
+def _windows_observations(advertisement):
+    """保存WinRT实际AD字段；操作系统重建字段注明来源，不冒充空口PDU。"""
+    platform = getattr(advertisement, 'platform_data', ())
+    pair = platform[1] if len(platform) == 2 else None
+    events = [(False, getattr(pair, 'adv', None)), (True, getattr(pair, 'scan', None))]
+    rows = []
+    for scan_response, event in events:
+        if event is None:
+            continue
+        sections = [dict(type=int(section.data_type), data=bytes(section.data),
+                         source='WinRT data_sections') for section in event.advertisement.data_sections]
+        # WinRT可能将厂商字段从data_sections移到manufacturer_data，保留其拆分信息。
+        manufacturers = [dict(company_id=int(m.company_id), data=bytes(m.data))
+                         for m in event.advertisement.manufacturer_data]
+        if not any(section['type'] == 0xFF for section in sections):
+            sections.extend(dict(type=0xFF, data=m['company_id'].to_bytes(2, 'little') + m['data'],
+                                 source='WinRT manufacturer_data/company_id重组') for m in manufacturers)
+        # LocalName/Flags可能已被WinRT分离。保留值和未知原AD类型，避免捏造原字节。
+        data = b''.join(bytes([len(s['data']) + 1, s['type']]) + s['data'] for s in sections)
+        rows.append(dict(scan_response=scan_response, os_timestamp=str(event.timestamp),
+            address_type=_enum_value(getattr(event, 'bluetooth_address_type', None)),
+            advertisement_type=_enum_value(event.advertisement_type), rssi=event.raw_signal_strength_in_dbm,
+            sections=sections, ad_bytes=data,
+            raw_ad=data if sections and all(s['source'] == 'WinRT data_sections' for s in sections) else None,
+            local_name=event.advertisement.local_name,
+            os_service_uuids=[str(v) for v in event.advertisement.service_uuids],
+            flags=_enum_value(getattr(event.advertisement, 'flags', None)),
+            manufacturer_data=manufacturers, scope='操作系统暴露的AD字段，未抓取空口PDU'))
+    return rows
+
+
+def _scan_row(rows, device, advertisement):
+    """保持每次回调及adv/scan历史，最后一次广播用于原接口的排序。"""
+    now, tick = datetime.now(timezone.utc).isoformat(), time.monotonic()
+    row = rows.setdefault(device.address, dict(observations=[], callbacks=[]))
+    row.update(device=device, address=device.address,
+        name=advertisement.local_name or device.name, rssi=advertisement.rssi,
+        manufacturer_data=advertisement.manufacturer_data,
+        service_data=advertisement.service_data, service_uuids=advertisement.service_uuids, received_at=now)
+    callback = dict(received_at=now, monotonic=tick, rssi=advertisement.rssi,
+        name=advertisement.local_name, manufacturer_data=dict(advertisement.manufacturer_data),
+        service_data=dict(advertisement.service_data), service_uuids=list(advertisement.service_uuids))
+    row['callbacks'].append(callback)
+    try:
+        observations = _windows_observations(advertisement)
+        seen = {(r['scan_response'], r['os_timestamp'], r['ad_bytes']) for r in row['observations']}
+        for item in observations:
+            key = item['scan_response'], item['os_timestamp'], item['ad_bytes']
+            if key not in seen:
+                row['observations'].append(dict(item, received_at=now, monotonic=tick))
+                seen.add(key)
+        if not observations:
+            row['raw_unavailable_reason'] = '当前扫描后端未提供WinRT广播/扫描响应原始字段'
+    except Exception as exc:
+        callback['raw_error'] = f'{type(exc).__name__}: {exc}'
+
+
 def scan(timeout=8.0):
-    """扫 BLE 广播 → [(地址, 名字, rssi)]。**不筛选** —— 认模组是人看着挑的事。
-
-    留这个函数是因为"扫不到"有三种原因(模组不在电 / 不在范围 / 扫描器本身没收到事件),
-    它们必须能被分开: 先把周围**所有**广播源列出来, "一个都没有"才算扫描器的问题。
-    """
-    _, BleakScanner = _bleak()
-    seen = {}
-
-    async def go():
-        def cb(dev, adv):
-            seen[dev.address] = (dev.address, adv.local_name or dev.name, adv.rssi)
-
-        sc = BleakScanner(detection_callback=cb)
-        await sc.start()
-        await asyncio.sleep(timeout)
-        await sc.stop()
-
-    asyncio.run(go())
-    return sorted(seen.values(), key=lambda r: -(r[2] or -999))
+    if timeout <= 0:
+        raise ValueError('扫描时间必须大于0')
+    _, scanner = _bleak()
+    async def discover():
+        rows = {}
+        def received(device, advertisement):
+            _scan_row(rows, device, advertisement)
+        async with scanner(detection_callback=received):
+            await asyncio.sleep(timeout)
+        return sorted(rows.values(), key=lambda row: row['rssi'], reverse=True)
+    return asyncio.run(discover())
 
 
-def open_link(addr=MODULE_ADDR, connect_timeout=20.0):
-    """连上模组 → `BleLink`。形状对齐 `portsel.open_com`, 便于两处同写法。"""
-    return BleLink(addr=addr, connect_timeout=connect_timeout)
+def open_link(device, *, service_uuid=SERVICE_UUID, write_uuid=WRITE_UUID,
+              notify_uuid=NOTIFY_UUID, pair_policy=PAIR_IF_NEEDED,
+              pairing_mode=p698.BLE_PAIR_JUST_WORKS, pin=None,
+              connect_timeout=10.0, pair_timeout=20.0, write_timeout=3.0,
+              use_cached_services=False):
+    return BleLink(device, service_uuid=service_uuid, write_uuid=write_uuid,
+        notify_uuid=notify_uuid, pair_policy=pair_policy, pairing_mode=pairing_mode,
+        pin=pin, connect_timeout=connect_timeout, pair_timeout=pair_timeout,
+        write_timeout=write_timeout, use_cached_services=use_cached_services)
 
 
 class BleLink:
-    """一条蓝牙透传链路。与 `common/portsel.RawCom` 同形(见模块头)。
+    transport_kind = 'ble'
 
-    bleak 是 asyncio 的, 本仓是阻塞式的 —— 所以这里起一个**后台事件循环线程**, 把
-    `write`/`read` 让给主线程按串口的节奏用。⚠ 线程只跑 I/O, 不碰任何 gdb/串口资源。
-    """
-
-    def __init__(self, addr=MODULE_ADDR, connect_timeout=20.0):
-        BleakClient, BleakScanner = _bleak()
-        self._BleakClient = BleakClient
-        self._BleakScanner = BleakScanner
-        self.addr = addr
+    def __init__(self, device, *, service_uuid=SERVICE_UUID, write_uuid=WRITE_UUID,
+                 notify_uuid=NOTIFY_UUID, pair_policy=PAIR_IF_NEEDED,
+                 pairing_mode=p698.BLE_PAIR_JUST_WORKS, pin=None,
+                 connect_timeout=10.0, pair_timeout=20.0, write_timeout=3.0,
+                 use_cached_services=False):
+        if isinstance(device, str) or not getattr(device, 'address', None):
+            raise TypeError('device使用scan返回的BLEDevice，连接函数不隐式扫描')
+        if min(connect_timeout, pair_timeout, write_timeout) <= 0:
+            raise ValueError('连接、配对及写入超时必须大于0')
+        if type(pair_policy) is not int or pair_policy not in (PAIR_NONE, PAIR_IF_NEEDED, PAIR_REQUIRE_EXISTING):
+            raise ValueError('未知配对策略')
+        if type(pairing_mode) is not int or pairing_mode not in range(4):
+            raise ValueError('配对模式使用表28枚举0～3')
+        if pin is not None and (pairing_mode != p698.BLE_PAIR_PASSKEY_ENTRY or not isinstance(pin,str)
+                               or len(pin)!=6 or not pin.isascii() or not pin.isdecimal()):
+            raise ValueError('PIN仅用于显式口令输入模式，使用6位ASCII数字')
+        if pair_policy != PAIR_NONE and pairing_mode == p698.BLE_PAIR_PASSKEY_ENTRY and pin is None:
+            raise ValueError('口令输入模式缺少PIN')
+        if pair_policy != PAIR_NONE and pairing_mode in (p698.BLE_PAIR_NUMERIC_COMPARISON,p698.BLE_PAIR_OUT_OF_BAND):
+            raise NotImplementedError('数值确认和带外配对需要交互授权或带外凭据，当前接口未实现')
+        if pair_policy == PAIR_REQUIRE_EXISTING and sys.platform != 'win32':
+            raise NotImplementedError('已有配对检查使用Windows公开WinRT接口')
+        if pin is not None and sys.platform != 'win32':
+            raise NotImplementedError('指定PIN配对使用Windows公开WinRT接口')
+        self._Client, self._Scanner = _bleak()
+        self.device, self.port = device, device.address
+        self.service_uuid, self.write_uuid, self.notify_uuid = service_uuid, write_uuid, notify_uuid
+        self._pin, self.pair_timeout = pin, pair_timeout
+        self.pair_policy, self.pairing_mode = pair_policy, pairing_mode
+        self.use_cached_services, self.write_timeout = bool(use_cached_services), write_timeout
+        self._generation, self._write_failed = 0, False
         self.connect_timeout = connect_timeout
-        self.port = addr            # 与 RawCom 同名同义: 日志里"这一轮开的是什么口"那一格
+        self._stage = '初始化'
         self._client = None
+        self._disconnect_intents = {}
+        self._connect_started = time.monotonic()
+        self._closed = False
         self._rx = bytearray()
         self._lock = threading.Lock()
-        self._closed = False
+        self._write_lock = threading.Lock()
+        self._available = threading.Event()
+        self._records = []
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._thread.start()
-        self._ensure_connected()
+        try:
+            self._submit(self._connect(), timeout=self.connect_timeout + self.pair_timeout + 5)
+        except BaseException as error:
+            try:
+                self.close()
+            except Exception as cleanup_error:
+                self._record('cleanup_failed', error=self._error(cleanup_error))
+            if isinstance(error, Exception):
+                raise BleConnectionError(self._stage, self._error(error), self.records()) from None
+            raise
 
-    # ---- 事件循环桥 ----------------------------------------------------------
+    def _error(self, error):
+        text = f'{type(error).__name__}: {error}'
+        return text.replace(self._pin, '[PIN已隐藏]') if self._pin else text
+
+    def _record(self, event, **fields):
+        with self._lock:
+            self._records.append(dict(event=event, time=datetime.now(timezone.utc).isoformat(),
+                monotonic=time.monotonic(), generation=self._generation,
+                stage=fields.pop('stage', self._stage),
+                elapsed=fields.pop('elapsed', round(time.monotonic() - self._connect_started, 6)), **fields))
+
     def _submit(self, coro, timeout=None):
-        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(self.connect_timeout if timeout is None else timeout)
+        if self._loop.is_closed() or not self._thread.is_alive():
+            coro.close()
+            raise ConnectionError('蓝牙事件循环已关闭')
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            return future.result(self.connect_timeout if timeout is None else timeout)
+        except FutureTimeout:
+            future.cancel()
+            raise TimeoutError('蓝牙操作超时') from None
 
-    def _on_notify(self, _ch, data):
-        """通知回调, 跑在事件循环线程上 ⇒ 必须加锁(主线程同时在 `read`)。"""
-        if data:
-            with self._lock:
-                self._rx += bytes(data)
+    def _disconnected(self, client):
+        if client is not self._client:
+            self._record('stale_disconnect_ignored')
+            return
+        reason = self._disconnect_intents.get(id(client))
+        self._record('disconnected', local_request=reason,
+                     initiator='local' if reason else None, disconnect_reason=None)
+        self._available.set()
+
+    async def _disconnect_client(self, client, reason):
+        """仅标记本程序已发起的断开；系统未提供的远端原因保留None。"""
+        self._disconnect_intents[id(client)] = reason
+        self._record('disconnect_requested', reason=reason)
+        try:
+            await client.disconnect()
+        finally:
+            self._disconnect_intents.pop(id(client), None)
+
+    def _notify(self, characteristic, data, generation=None):
+        if generation is not None and generation != self._generation:
+            self._record('stale_notify_ignored', size=len(data), hex=bytes(data).hex().upper(), source_generation=generation)
+            return
+        self._record('notify', handle=characteristic.handle, hex=bytes(data).hex().upper())
+        with self._lock:
+            self._rx.extend(data)
+        self._available.set()
 
     async def _connect(self):
-        dev = await self._BleakScanner.find_device_by_address(self.addr,
-                                                              timeout=self.connect_timeout)
-        if dev is None:
-            raise RuntimeError(
-                "%s 在 %.0f s 内没广播 —— 模组不在电/不在范围(不是'连不上', 是'没看见')"
-                % (self.addr, self.connect_timeout))
-        c = self._BleakClient(dev, timeout=25.0)
-        await c.connect()
-        await c.start_notify(CHR_NOTIFY, self._on_notify)
-        return c
-
-    def _ensure_connected(self):
-        """掉了就现连。模组空闲会主动断, 所以这件事**每次 `write` 之前都要做**。"""
-        if self._closed:
-            raise RuntimeError("BleLink 已关闭")
-        if self._client is not None and self._client.is_connected:
-            return
-        if self._client is not None:
+        started = time.monotonic()
+        self._connect_started = started
+        self._generation += 1
+        self.reset_input_buffer()
+        self._record('connect_started', address=self.port, use_cached_services=self.use_cached_services)
+        device = self.device
+        if self.pair_policy != PAIR_NONE and sys.platform == 'win32':
+            self._stage = '配对'
+            await self._pair_device()
+        self._stage = '连接及服务发现'
+        client = self._Client(device, disconnected_callback=self._disconnected,
+            pair=self.pair_policy != PAIR_NONE and sys.platform != 'win32',
+            timeout=self.connect_timeout,
+            **({'winrt': {'use_cached_services': self.use_cached_services}} if sys.platform == 'win32' else {}))
+        self._client = client
+        try:
+            budget = self.connect_timeout + (self.pair_timeout if sys.platform != 'win32' and self.pair_policy != PAIR_NONE else 0)
+            await asyncio.wait_for(client.connect(), budget)
+            self._record('connect_completed', elapsed=time.monotonic() - started,
+                         mtu=client.mtu_size, includes_pairing=self.pair_policy != PAIR_NONE,
+                         scope='Bleak.connect完成，包括该后端的服务发现；未单独观测MTU交换')
+            self._stage = '服务检查'
+            service = client.services.get_service(self.service_uuid)
+            if service is None:
+                raise ValueError(f'缺少服务 {self.service_uuid}')
+            self._write_char = next((c for c in service.characteristics if c.uuid.lower() == self.write_uuid.lower()), None)
+            notify = next((c for c in service.characteristics if c.uuid.lower() == self.notify_uuid.lower()), None)
+            if self._write_char is None or 'write-without-response' not in self._write_char.properties:
+                raise ValueError('接收特征缺少write-without-response属性')
+            if notify is None or 'notify' not in notify.properties:
+                raise ValueError('发送特征缺少notify属性')
+            self._services = [dict(uuid=s.uuid, handle=s.handle, characteristics=[dict(
+                uuid=c.uuid, handle=c.handle, properties=list(c.properties),
+                max_write_without_response_size=c.max_write_without_response_size if 'write-without-response' in c.properties else None,
+                descriptors=[dict(uuid=d.uuid, handle=d.handle) for d in c.descriptors])
+                for c in s.characteristics]) for s in client.services]
+            self._record('services_available', services=self._services)
+            self._stage = '通知订阅'
+            self._record('notify_subscription_started')
+            generation = self._generation
+            self._notify_char = notify
+            await client.start_notify(notify, lambda char, data: self._notify(char, data, generation))
+            self._record('notify_subscription_completed')
+            self._record('connected', address=self.port)
+            self._stage = '已连接'
+        except BaseException as error:
+            self._record('connect_failed', stage=self._stage, error=self._error(error),
+                         error_type=type(error).__name__)
             try:
-                self._submit(self._client.disconnect(), timeout=5.0)
-            except Exception:
-                pass
-            self._client = None
-        self._client = self._submit(self._connect())
+                await self._disconnect_client(client, 'connect_failed_cleanup')
+            except Exception as cleanup_error:
+                error.add_note(f"蓝牙断开失败: {cleanup_error}")
+            raise
 
-    # ---- 与 RawCom 同形的五个方法 --------------------------------------------
-    def write(self, b):
-        self._ensure_connected()
-        b = bytes(b)
-        self._submit(self._client.write_gatt_char(CHR_WRITE, b, response=False))
-        return len(b)
+    @property
+    def is_connected(self):
+        return self._client is not None and self._client.is_connected
 
-    def read(self, n=1):
+    @property
+    def in_waiting(self):
         with self._lock:
-            if not self._rx:
-                return b""
-            take = bytes(self._rx[:n])
-            del self._rx[:n]
-            return take
+            return len(self._rx)
+
+    def records(self):
+        with self._lock:
+            return deepcopy(self._records)
+
+    def services(self):
+        return deepcopy(self._services)
+
+    def state(self):
+        """配对存储状态和MTU；当前链路加密没有可用API时保留None。"""
+        result = dict(connected=self.is_connected, paired=None, can_pair=None, address_type=None,
+            mtu=None, max_write_without_response_size=None, pairing_protection_level=None,
+            encrypted=None, encryption_reason='Bleak未暴露当前链路加密状态，配对结果不作加密证据')
+        for key in ('phy','connection_interval_ms','slave_latency','supervision_timeout_ms','data_length','csa2'):
+            result[key] = None
+        result['unavailable_reason'] = 'Bleak公开接口未暴露这些控制器链路参数'
+        if self._client is None:
+            return result
+        # WinRT clears its session during disconnect; mtu_size then raises an
+        # assertion. Keep link-only values unavailable once the link is down.
+        if result['connected']:
+            try:
+                result['mtu'] = self._client.mtu_size
+            except Exception as exc:
+                result['state_error'] = f'{type(exc).__name__}: {exc}'
+            characteristic = getattr(self, '_write_char', None)
+            if characteristic is not None:
+                try:
+                    result['max_write_without_response_size'] = characteristic.max_write_without_response_size
+                except Exception as exc:
+                    result['state_error'] = f'{type(exc).__name__}: {exc}'
+        if sys.platform == 'win32' and not self._closed:
+            try:
+                result.update(self._submit(self._state(), timeout=5))
+            except Exception as exc:
+                result['state_error'] = f'{type(exc).__name__}: {exc}'
+        return result
+
+    async def _state(self):
+        requester = await _windows_device(self.device)
+        try:
+            return await _pairing_state(requester)
+        finally:
+            requester.close()
+
+    async def _pair_device(self):
+        self._record('pair_started', mode=self.pairing_mode, policy=self.pair_policy)
+        try:
+            if sys.platform == 'win32':
+                state = await asyncio.wait_for(_windows_pair(self.device,self._pin,self._record,
+                    self.pair_policy,self.pairing_mode),self.pair_timeout)
+            else:
+                if self._client is None:
+                    raise ConnectionError('当前后端配对需要已打开的连接')
+                await asyncio.wait_for(self._client.pair(),self.pair_timeout)
+                state = dict(paired=None)
+            self._record('pair_completed',state=state)
+            return state
+        except BaseException as error:
+            self._record('pair_failed',error=self._error(error))
+            raise
+
+    def pair(self):
+        """显式配对沿用连接前的同一实现；PIN由构造参数提供。"""
+        if self._closed:
+            raise ConnectionError('蓝牙连接已关闭')
+        return self._submit(self._pair_device(), timeout=self.pair_timeout + 5)
+
+    def unpair(self):
+        """删除操作系统配对关系；实际断线通过回调记录。"""
+        if self._closed or self._client is None:
+            raise ConnectionError('蓝牙连接已关闭')
+        self._record('unpair_started')
+        self._disconnect_intents[id(self._client)] = 'unpair'
+        try:
+            self._submit(self._client.unpair())
+            state = self.state()
+            self._record('unpair_completed', state=state)
+            return state
+        except Exception as exc:
+            self._record('unpair_failed', error=f'{type(exc).__name__}: {exc}')
+            raise
+        finally:
+            self._disconnect_intents.pop(id(self._client), None)
+
+    def reconnect(self, timeout=None):
+        if self._closed:
+            raise ConnectionError('蓝牙连接已关闭')
+        if not self.is_connected or self._write_failed:
+            budget = self.connect_timeout + self.pair_timeout + 5 if timeout is None else timeout
+            deadline = time.monotonic() + budget
+            if self.is_connected:
+                self._submit(self._disconnect_client(self._client, 'reconnect'), timeout=budget)
+            session = getattr(self, '_meter_session', None)
+            if session is not None:
+                session.reset_link_state()
+            self._submit(self._connect(), timeout=max(0, deadline - time.monotonic()))
+            self._write_failed = False
+
+    def write(self, data):
+        return self.write_with_timeout(data, self.write_timeout)
+
+    def write_with_timeout(self, data, timeout):
+        """等待写锁和全部GATT分包共用写超时及事务剩余预算中的较小值。"""
+        timeout = min(timeout, self.write_timeout)
+        deadline = time.monotonic() + timeout
+        if timeout <= 0:
+            raise TimeoutError('蓝牙写入预算耗尽')
+        if self._closed:
+            raise ConnectionError('蓝牙连接已关闭')
+        if not self.is_connected or self._write_failed:
+            raise ConnectionError('蓝牙已断开或前次写入失败，需要显式重新连接')
+        payload = bytes(data)
+        async def send():
+            limit = self._write_char.max_write_without_response_size
+            if type(limit) is not int or limit <= 0:
+                raise ValueError('后端未提供有效GATT无应答写长度')
+            self._record('tx', hex=payload.hex().upper(), chunk_limit=limit)
+            for offset in range(0, len(payload), limit):
+                chunk = payload[offset:offset + limit]
+                self._record('write_chunk_started', offset=offset, size=len(chunk))
+                await self._client.write_gatt_char(self._write_char, chunk, response=False)
+                self._record('write_chunk', offset=offset, hex=chunk.hex().upper(),
+                             scope='操作系统已接收写入请求，远端接收状态未知')
+        if not self._write_lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise TimeoutError('等待蓝牙写锁超时')
+        try:
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise TimeoutError('蓝牙写入预算耗尽')
+            self._submit(send(), timeout=budget)
+        except Exception as exc:
+            self._write_failed = True
+            self._record('write_failed', error=self._error(exc), error_type=type(exc).__name__,
+                         scope='本次写入可能只提交了部分字节，后续发送要求重连')
+            raise
+        finally:
+            self._write_lock.release()
+        return len(payload)
+
+    def read(self, size=1):
+        if size <= 0:
+            return b''
+        with self._lock:
+            if self._rx:
+                result = bytes(self._rx[:size])
+                del self._rx[:size]
+                return result
+            self._available.clear()
+        if self._closed or not self.is_connected:
+            raise ConnectionError('蓝牙已断开，已接收字节保留在会话缓冲中')
+        self._available.wait(0.01)
+        return b''
 
     def flush(self):
-        pass                        # 无缓冲要冲: `write` 已经把整帧交给 bleak 了
+        pass
 
     def reset_input_buffer(self):
         with self._lock:
+            discarded = bytes(self._rx)
+            dropped = len(discarded)
             self._rx.clear()
+        if dropped:
+            self._record('input_discarded', size=dropped, hex=discarded.hex().upper(), reason='显式清空或连接代次改变')
 
     def close(self):
         if self._closed:
             return
         self._closed = True
+        self._available.set()
+        async def cleanup():
+            try:
+                if self._client is not None:
+                    await self._disconnect_client(self._client, 'close')
+            finally:
+                tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         try:
-            if self._client is not None:
-                self._submit(self._client.disconnect(), timeout=5.0)
-        except Exception:
-            pass
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        self._thread.join(timeout=5.0)
-        self._loop.close()
+            self._submit(cleanup(), timeout=10)
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=10)
+            if not self._thread.is_alive():
+                self._loop.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
 
-# =====================================================================================
-# 命令行 —— 两件事: 认模组 / 跑一次真实的往返
-# =====================================================================================
-def main(argv=None):
-    import sys
-
-    from common.portsel import tx_recv
-
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in ("scan", "send"):
-        print("用法:\n    python -m meterlib.ble scan [秒数]\n"
-              "    python -m meterlib.ble send <十六进制帧> [等秒]")
-        return 2
-
-    if argv[0] == "scan":
-        sec = float(argv[1]) if len(argv) > 1 else 8.0
-        rows = scan(sec)
-        print("扫到 %d 个广播源:" % len(rows))
-        for addr, name, rssi in rows:
-            mark = " ← 本表模组(%s)" % MODULE_NAME if addr == MODULE_ADDR else ""
-            print("    %s  rssi=%s  name=%r%s" % (addr, rssi, name, mark))
-        return 0 if any(r[0] == MODULE_ADDR for r in rows) else 1
-
-    frame = bytes.fromhex(argv[1].replace(" ", ""))
-    wait = float(argv[2]) if len(argv) > 2 else 3.0
-    link = open_link()
-    try:
-        rx = tx_recv(link, frame, wait=wait, tag="ble", what="蓝牙往返")
-    finally:
-        link.close()
-    print("收回 %d 字节: %s" % (len(rx), rx.hex(" ").upper() if rx else "(无)"))
-    return 0 if rx else 1
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=('scan', 'send'))
+    parser.add_argument('--address')
+    parser.add_argument('--hex')
+    parser.add_argument('--timeout', type=float, default=8.0)
+    args = parser.parse_args()
+    if args.mode == 'scan':
+        rows = scan(args.timeout)
+        print(json.dumps([{k: v for k, v in row.items() if k != 'device'} for row in rows],
+                         ensure_ascii=False, indent=2, default=lambda v: v.hex() if isinstance(v, bytes) else str(v)))
+        return 0
+    if not args.address or not args.hex:
+        parser.error('send需要--address和--hex')
+    from meterlib.transport import exchange_bytes
+    matches = [row for row in scan(args.timeout) if row['address'].lower() == args.address.lower()]
+    if len(matches) != 1:
+        parser.error(f'扫描目标数量为{len(matches)}')
+    with open_link(matches[0]['device'], pair_policy=PAIR_NONE) as link:
+        received = exchange_bytes(link, bytes.fromhex(args.hex), wait=args.timeout)
+        print(received.hex().upper())
+        return 0 if received else 1
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     raise SystemExit(main())

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """console.py —— 控制台编码单点(与协议无关; 谁要往 stdout 打中文都引这里)
 
-本模块这段逻辑在 meterlib 里被复制过 5 份(cmd_bank/aa80/elf/watch_runner/whitebox),
-其中 cmd_bank 那份后来单独修强了(幂等 + 非可重配流回退), 另外 4 份还是简化版 —— 典型的"复制粘贴各自演化"。
+本模块这段逻辑在 meterlib 里被复制过 5 份(commands/aa80/elf/watch_runner/whitebox),
+其中 commands 那份后来单独修强了(幂等 + 非可重配流回退), 另外 4 份还是简化版 —— 典型的"复制粘贴各自演化"。
 收敛到一处, 以后只改这里。
 
 ⚠ 与 swdbg 的关系(2026-09-18 更新): 真正还成立的边界是【swdbg 不 import meterlib】(见 CLAUDE.md
@@ -50,3 +50,5 @@ def show_result(label, value, check=None, stream=None):
         print('%s：%s' % (label, value), file=stream, flush=True)
     else:
         print('%s：%s 核对：%s' % (label, value, check), file=stream, flush=True)
+
+

@@ -6,13 +6,13 @@ project/tests/_suite.py —— 把在册的子项脚本装订成一册: 一处�
 + 一个报表(每项最新的那份日志读成事实)。三样都在本文件里, 没有第二个入口。
 
 **它不是什么**(这条比上面那句重要):
-  · 它**不是**判据的真源。判据本体的实现在 `meterlib.cmd_bank` 的库动词里,
+  · 它**不是**判据的真源。判据本体的实现在 `application.mixed.commands` 的库动词里,
     子项脚本只调用它们。本文件只**读**、只**排队**。
   · 它**不自己跑测试**。每个子项都**起子进程**跑它自己的 `_test_<编号>_*.py` —— 见下面 ⚠。
   · 它**不碰串口、不碰 J-Link**。本文件里没有一行开串口或连调试器的代码。
 
 ⚠ **为什么必须起子进程, 不许 import**(2026-09-17 定)
-  每个 `_test_*.py` 的收尾都走 `common.trial.run_subitem`, 它包掉了「开串口 / 开会话 /
+  每个 `_test_*.py` 的收尾都走 `application.mixed.trial.run_subitem`, 它包掉了「开串口 / 开会话 /
   收尾三连 / 退出码」; 而且脚本是**在 `main()` 里** `raise SystemExit(...)` 结束的。
   import 进来就叫不动它 —— 要么把外壳拆成可重入的(那是改 21 个脚本的契约),
   要么在本文件里重写一遍开串口/收尾(那是把外壳抄第二份, 迟早分叉)。
@@ -44,7 +44,7 @@ project/tests/_suite.py —— 把在册的子项脚本装订成一册: 一处�
 (有凭据说真 / 有凭据说假 / 一条凭据都没读到=判不出来)。**干跑与真跑在对端不答时都是 `RX(0)`**,
 从别处分不开 ⇒ 这个量只有一个出处, 本文件不自己判(见 `common/runlog.real_run_of`)。
 """
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 仓根(向上找含 src/ 的那一级), **只用来定位文件** ----
 _p = os.path.dirname(os.path.abspath(__file__))
@@ -337,21 +337,21 @@ def _registry_dict():
 
 
 def _roundtrip_needs():
-    """{库动词名: 它(含委托的驱动)会从 `wb` 里读的键} —— 从 `cmd_bank` 源码现抠。
+    """{库动词名: 它(含委托的驱动)会从 `wb` 里读的键} —— 从 `commands` 源码现抠。
 
     「读哪些键」不许在这里手列第二份: 库加一个 `wb.get("hold")`, 手列的清单不会跟着动,
     而本检查存在的全部意义就是**发现脚本少给了库要用的东西**。
     委托只跟一层: 那几个 `*_roundtrip` 要么自己读(`wb.get`), 要么 `return _meas_event_roundtrip(...)`
     (5-2 过载 / 9-2 反向 / 9-3 复验走的就是这条) —— 一层不够时这里会报不出来, 那就把遍历加深。
 
-    扫的是**两个地方**: 机制还在 `src/meterlib/cmd_bank.py`, 而各子项的 `*_roundtrip`
-    2026-09-30 拆去了 `application/`。只扫 cmd_bank 的话这里会一个都抠不到 —— 那反而是最坏的结果:
+    扫的是**两个地方**: 机制还在 `src/application/mixed/commands.py`, 而各子项的 `*_roundtrip`
+    2026-09-30 拆去了 `application/`。只扫 commands 的话这里会一个都抠不到 —— 那反而是最坏的结果:
     检查不报错, 却再也不发现"脚本少给了库要用的键"。
     """
     import ast as _ast
     import glob as _glob
     import re
-    files = [os.path.join(ROOT, "src", "meterlib", "cmd_bank.py")]
+    files = [os.path.join(ROOT, "src", "meterlib", "commands.py")]
     files += sorted(_glob.glob(os.path.join(ROOT, "application", "*.py")))
     body, deleg = {}, {}
     for p in files:
@@ -427,7 +427,7 @@ def _wb_gate(mine):
         want = set()
         for fn in called:
             if fn not in need:
-                bad.append("%s 的脚本 %s 调了 `CB.%s()`, 而 cmd_bank 里没这个函数(或名字改了)"
+                bad.append("%s 的脚本 %s 调了 `CB.%s()`, 而 commands 里没这个函数(或名字改了)"
                            % (no, script, fn))
                 continue
             want |= need[fn]
@@ -775,7 +775,7 @@ if __name__ == "__main__":
     # 本册子自己**也留一份运行日志**(与 21 个子项脚本同款), 于是"这一轮轮了哪些项、
     # 各自的退出码、什么时候跑的"在 `log/` 里查得到, 而不是只在屏幕上滚过去。
     # ⚠ 落 `log/工具/` —— `log/` 根下那个名字空间只装**表应答过的子项跑次**(见 `log/README.md`
-    #   与 `common.portsel.live_proof`), 册子这份是工具自己的输出, 不住那儿。
+    #   与 `meterlib.transport.live_proof`), 册子这份是工具自己的输出, 不住那儿。
     with runlog.run("suite", logdir=os.path.join(runlog.default_logdir(), "工具")) as _logpath:
         try:
             _rc = main()

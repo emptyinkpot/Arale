@@ -1,5 +1,5 @@
 {
-  "comment": "OOPT/实测抓取的纯静态已验证帧叠加层。新增已验证帧在此贴 hex 登记即可, 不改 cmd_bank.py。id 与内置 SPECS 冲突时本层覆盖。schema: {\"frames\":[{\"id\":\"user.xxx\",\"name\":\"读xxx\",\"kind\":\"645|action|read|raw\",\"hex\":\"68 ... 16\",\"tags\":[],\"alias\":[],\"oad\":\"\",\"expect\":\"\",\"note\":\"\",\"check\":{\"expect\":\"get_resp\"},\"evidence\":\"\"}]}. 用 UTF-8(可带 BOM)。",
+  "comment": "OOPT/实测抓取的纯静态已验证帧叠加层。新增已验证帧在此贴 hex 登记即可, 不改 commands.py。id 与内置 SPECS 冲突时本层覆盖。schema: {\"frames\":[{\"id\":\"user.xxx\",\"name\":\"读xxx\",\"kind\":\"645|action|read|raw\",\"hex\":\"68 ... 16\",\"tags\":[],\"alias\":[],\"oad\":\"\",\"expect\":\"\",\"note\":\"\",\"check\":{\"expect\":\"get_resp\"},\"evidence\":\"\"}]}. 用 UTF-8(可带 BOM)。",
   "frames": [
     {
       "id": "user.wr.billday.d1.v05",

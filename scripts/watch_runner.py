@@ -10,8 +10,8 @@ scripts/watch_runner.py —— AA80 用例执行器(project/knowledge/cases71.js
 数据化成 {banks 观察区 + readers 读回 + actions 触发步骤 + checks 判据},
 由本执行器用 AA80(看内存)/协议读回(看应答)代替 IAR「断点+Watch」跑判.
 
-心智映射(cmd_bank CASES/runcase 的 AA80 版):
-    cmd_bank.run case(纯发帧判过)   -> 本 runner 再加: 动作前后 snapshot 冻结区/各镜像、
+心智映射(commands CASES/runcase 的 AA80 版):
+    commands.run case(纯发帧判过)   -> 本 runner 再加: 动作前后 snapshot 冻结区/各镜像、
                                          触发前/后 读回记录(rec_advance)做落库证据.
 
 运行位置: 帧收发基础/ 下。用例数据层的位置**由卡带声明**(`project/<表>.py` 的 `CASES_FILE`,
@@ -25,7 +25,7 @@ CLI(在 帧收发基础/ 下):
     python scripts/watch_runner.py show <case-id>             # 一条 case 全文
     python scripts/watch_runner.py run   <case-id> [--wait S] # 真实执行(开 COM3, 触发动作)
     python scripts/watch_runner.py anchors                    # 待打点断点清单(事件落库区等)
-退出码(镜像 cmd_bank runcase): PASS=0 / FAIL=1 / TBD=2; 无此 case / 状态非 ready = 3。
+退出码(镜像 commands runcase): PASS=0 / FAIL=1 / TBD=2; 无此 case / 状态非 ready = 3。
 """
 import argparse
 import json
@@ -37,7 +37,8 @@ import time
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isdir(os.path.join(_ROOT, "src")) and os.path.dirname(_ROOT) != _ROOT:
     _ROOT = os.path.dirname(_ROOT)
-from meterlib import cmd_bank                 # 语义动作 + 帧目录
+from application.meter import Meter
+from application.mixed import commands                 # 语义动作 + 帧目录
 from meterlib import watch                     # AA80 只读观察簇(WatchBank): 一条独立通路, 独立成文件
 from common import profile              # 卡带取用入口: 用例数据层的位置由卡带声明
 
@@ -95,21 +96,21 @@ def run_reader(data, ser, reader_spec):
         return dict(_EMPTY_REC, verdict="N/A", reason="records 注册表无 %r(待登记)" % reader_spec["rec"])
     if rec.get("driver") != "freeze_row":
         return dict(_EMPTY_REC, verdict="N/A", reason="driver %r 未实现(待打点)" % rec.get("driver"))
-    return cmd_bank.read_freeze_row(ser, int(rec["subclass"]), int(reader_spec.get("pos", 1)))
+    return commands.read_freeze_row(ser, int(rec["subclass"]), int(reader_spec.get("pos", 1)))
 
 
 def dispatch_semantic(data, ser, act, wait):
-    """语义动作: cmd_bank 现成函数名 + act 里携带的 kwargs -> (verdict, reason)。"""
+    """语义动作: commands 现成函数名 + act 里携带的 kwargs -> (verdict, reason)。"""
     name = act["semantic"]
-    fn = getattr(cmd_bank, name, None)
+    fn = getattr(commands, name, None)
     if fn is None:
-        return "FAIL", "语义 %r 不在 cmd_bank(无此函数)" % name
+        return "FAIL", "语义 %r 不在 commands(无此函数)" % name
     if name == "settle_across_master":
         fn(ser, act.get("target"), timeout=act.get("timeout", 150),
            wait=wait, billday=act.get("billday", 5))
         return "PASS", "语义 settle_across_master 已执行(自打印) —— 结算日冻结判读看其上输出"
     if name == "read_clock":
-        ts = cmd_bank.read_clock(ser, chip=act.get("chip"), wait=wait)
+        ts = Meter.attach(ser).read_clock(chip=act.get('chip'), timeout=wait)
         return ("PASS" if ts else "FAIL"), ("读钟=%s" % ts if ts else "读钟无应答")
     return "FAIL", "语义 %r 尚无专门适配(需补 dispatch_semantic 分支)" % name
 
@@ -179,10 +180,10 @@ def run(case_id, wait=3.0):
     # ---- 真实执行(开 COM3 一次) ----
     ser = None
     try:
-        from common.portsel import open_com
+        from meterlib.transport import open_com
         ser = open_com()
         if case.get("factory"):
-            v = cmd_bank.enter_factory(ser)
+            v = Meter.attach(ser).enter_factory()
             print("前置 645.factory -> %s" % v)
         # 1) 动作前快照 + 前置读回
         pre_shots = {}
@@ -196,7 +197,7 @@ def run(case_id, wait=3.0):
         send_worst = "PASS"
         for a in actions:
             if "send" in a:
-                res = cmd_bank.send(a["send"], wait=wait, ser_shared=ser)
+                res = commands.send(a["send"], wait=wait, ser_shared=ser)
                 send_worst = _worse(send_worst, res["verdict"])
                 if a.get("note"):
                     print("  注: %s" % a["note"])

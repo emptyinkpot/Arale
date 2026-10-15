@@ -1,5 +1,5 @@
 {
-  "_comment": "EZ315/FM33A0610 单相表【环境清单】= 机器可用的条件数据, 不是给人读的知识。字段全是值/列举, 无散文。env_check 据此断言'该表环境是否完好'。换固件版本后若地址/帧不再对得上, 改这里(见 env_check 输出)。firmware 块同时是**探测声明**(_probe_all.py --from-project 据此拿齐输入): src_root/ewp 说'这版固件由哪份源码编出来', out_sha256 说'必须是那一份'。",
+  "_comment": "运行环境、地址、固件及调试符号。698对象定义位于meterlib.p698；混测参数位于application.mixed。",
   "firmware": {
     "name": "EZ315-FM33A0610EV-APP",
     "toolchain": "IAR for ARM",
@@ -12,8 +12,10 @@
   },
   "dualchip": {
     "manage_af": 5,
-    "meter_af": 15,
-    "meter_reachable": ["40000200"],
+    "meter_af": 21,
+    "meter_reachable": [
+      "40000200"
+    ],
     "meter_rejected": [],
     "conditions": [
       "管理芯 AF=0x05 本地应答; 计量芯 AF=0x15 经管理芯 UARTM 透传代答桥回(机制在 meterlib, 此处只记可达性数据)",
@@ -31,7 +33,178 @@
   "table": {
     "addr_645": "111111111111",
     "af_manage": 5,
-    "af_meter": 15,
-    "ca": 161
+    "af_meter": 21,
+    "ca": 161,
+    "server_tail_hex": "111111111111A1"
+  },
+  "environment": {
+    "PROJECT": "EZ315 单相智能电表",
+    "MCU": "FM33A0610 管理芯",
+    "RAM_BASE": 536870912,
+    "IWDT_SERV": [
+      1073812480,
+      305420890
+    ],
+    "VAR_INFO": {
+      "g_PrgTimer": [
+        "watch",
+        "厂内/编程态计时器(Is_EnablePrg() 的真值源: TaskRecord.c:687 `g_PrgTimer[0]!=0`; 645.factory 置非0, 645 0x1F/0F AA 00 清 0)"
+      ],
+      "g_KeyStat": [
+        "watch",
+        "密钥状态字(0x12345678=KEY_Testing, KEY_Formal=正式密钥); DLT645App.c:3153 远程清零长帧路拿它当判定, 本台=KEY_Testing"
+      ],
+      "g_HisTime": [
+        "watch",
+        "表钟·低频锁存副本(冻结取数时点)"
+      ],
+      "g_CurTime": [
+        "watch",
+        "表钟·低频锁存副本(冻结取数时点)"
+      ],
+      "g_FrezAdr": [
+        "watch",
+        "分钟冻结 FIFO 台账·地址"
+      ],
+      "g_FrezNum": [
+        "watch",
+        "分钟冻结 FIFO 台账·数量(域内记账, 非总量)"
+      ],
+      "g_FrezLen": [
+        "watch",
+        "分钟冻结 FIFO 台账·长"
+      ],
+      "s_stFrzStorageInfo": [
+        "watch",
+        "瞬时冻结存储信息区(整块 240B; AA80 读须 clamp=128)"
+      ],
+      "g_MaxDemand": [
+        "watch",
+        "各费率最大需量 6 项 × 4B(TaskMetering.c:290; 清零点只在 :523 上电 / :3182 / :3210 事件清零, 冻结那一路没有)"
+      ],
+      "g_RateNo": [
+        "clock",
+        "当前费率号(固件 INT8U[1+2]: [0]=费率号, [1][2]=Fetch_CRC; 每轮 MSG_MinStep 里 Calculate_RateNo() 重算 → 日期一变就变)"
+      ],
+      "g_ListNo": [
+        "clock",
+        "Calculate_RateNo 取到的**日时段表号**(TaskRate.c:258; 0=未取到。三条取表路径——节假日/周休日/时区——的落点)"
+      ],
+      "g_SoltNo": [
+        "clock",
+        "Calculate_RateNo 取到的**日时段号**(TaskRate.c:264/270; 命中第几个时段, 用于判『无错位』)"
+      ],
+      "g_RatePara": [
+        "watch",
+        "费率参数镜像(8字段+4B Fetch_CRC; 偏移 0年时区数 1日时段表数 2日时段数 3费率数 4公共假日数 5阶梯数 6周休日特征字 7周休日时段表号) —— 规格点名的 g_RatePara[nRateNum] 就是偏移 3"
+      ],
+      "g_ZoneSwNo": [
+        "stable",
+        "时区套号"
+      ],
+      "g_SlotSwNo": [
+        "stable",
+        "时段套号"
+      ],
+      "g_RelayCmd": [
+        "stable",
+        "继电器命令"
+      ],
+      "g_RelaySta": [
+        "stable",
+        "继电器状态"
+      ],
+      "g_RelayFlg": [
+        "stable",
+        "继电器标志"
+      ],
+      "g_RelayBlk": [
+        "stable",
+        "继电器动作闭锁标志(0xAA=闭锁: 未接PLC且未达75%Un, 见 relay_precheck)"
+      ],
+      "g_CompFlg": [
+        "stable",
+        "比较标志串[CMP_060Un,065,075,120,ProtI]; [2]低4位=F → 电压≥75%Un(继电器动作许可)"
+      ],
+      "g_CashStatus": [
+        "watch",
+        "费控状态字([0]=状态: ST_OvrCash2=4=低于透支门限 / ST_OvrCash1=3=清零后; [1][2]=Fetch_CRC, TaskLclFee.c:121); 12-3 阴性对照靠它证明本次**真的**不透支"
+      ],
+      "g_CtrlStat": [
+        "stable",
+        "控制裁决状态字"
+      ],
+      "g_DispPara": [
+        "stable",
+        "显示参数"
+      ],
+      "g_DispStatus": [
+        "watch",
+        "显示状态机(ST_DISP; TaskDisplay.c:3961 停显区间判据)"
+      ],
+      "lcd_buffer": [
+        "watch",
+        "液晶影子缓冲(整块 2080B; AA80 读须按块 clamp)"
+      ],
+      "g_ReportEn": [
+        "watch",
+        "上报使能(总开关/事件/通道; TaskReport.c:85 `[LEN_ReportEn+2]` 尾 2B 是 CRC)。13-1 的前置: [1]!=1 或 [3+PT_PLC_M]!=1 就不上送"
+      ],
+      "g_AutoRptNum": [
+        "watch",
+        "轮询上报计数(TaskReport.c:99, 尾 2B CRC): [0]=事件[n] / [1]=掉电[n]"
+      ],
+      "g_FollowSta": [
+        "watch",
+        "跟随上报状态字(TaskReport.c:91, 按通道 [PT_Num+1]=28B) —— 规格点名的『跟随上报状态字』就是它"
+      ],
+      "g_ReportIdx": [
+        "watch",
+        "上报事件索引表(TaskReport.c:88 `[PT_Num][NUM_RptObj]`, 504B; AA80 读须按块 clamp, 见 s_stFrzStorageInfo 的先例) —— 规格点名的『新增上报事件列表』的落点"
+      ],
+      "g_AutoRptGap": [
+        "watch",
+        "轮询上报间隔剩余(初值 C_AutoRptGap=10s, TaskReport.c:76)"
+      ],
+      "g_CheckAutoRptSta": [
+        "watch",
+        "轮询上报进行中标志(TaskReport.c:101)"
+      ]
+    },
+    "WATCH_VARS": [
+      "g_HisTime",
+      "g_CurTime",
+      "g_FrezAdr",
+      "g_FrezNum",
+      "g_FrezLen"
+    ],
+    "STABLE_VARS": [
+      "g_ZoneSwNo",
+      "g_SlotSwNo",
+      "g_RelayCmd",
+      "g_RelaySta",
+      "g_RelayFlg",
+      "g_RelayBlk",
+      "g_CompFlg",
+      "g_CtrlStat",
+      "g_DispPara"
+    ],
+    "CLOCK_VARS": [
+      "g_RateNo"
+    ],
+    "OUT_PATH": "E:\\tmp_out_test\\app.out",
+    "FRAMES_FILE": "ez315_fm33a0610.frames.json",
+    "META_FILE": "ez315_fm33a0610.meta.json",
+    "TESTS_DIR": "tests",
+    "KNOWLEDGE_DIR": "knowledge",
+    "MASTER_DOC": "knowledge/对表操作总纲.md",
+    "CASES_FILE": "knowledge/cases71.json",
+    "REPORTS_DIR": "knowledge/探测报告",
+    "NOTES": [
+      "结算日冻结记录写【外部存储】, 管理芯 RAM 无命名台账顶序号(经验总结 §15); 白盒证据看表钟变量.",
+      "校时 Set 40000200 只认 →计量芯(AF=0x15); 管理芯同帧 Set 被拒 DAR=FF(负知识, 勿用).",
+      "实时计量采样量(g_Volt/g_Curr/g_PowP/g_PowQ)随 AFE 每周期刷新, 非'稳定态', 故不进 STABLE_VARS.",
+      "g_RateNo 是**时钟派生量**, 不进 STABLE_VARS(2026-09-10 4-6 跑出来的): 固件 Run_TaskRate.c 在每轮 MSG_MinStep 里 Calculate_RateNo() 重算费率号(且先 Check_Switch_BillDay), 一变就 Fetch_CRC+写库。4-6 的链A 故意把钟从 09-10 拨到 10-05(跨月+跨结算日) ⇒ 费率号 4→1、CRC 随之变, 是**表的预期行为**, 不是结算路径野写。它进 stable 会让'稳定态快照'每跑必红, 真野写反而被淹没。改登记为 role=clock + CLOCK_VARS。"
+    ]
   }
 }

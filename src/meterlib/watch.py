@@ -8,7 +8,7 @@ CPU 全程不停(AA80 是固件自己留的读后门, 走 645 的 `C=0x11`), 与
 与 IAR 的心智映射
 ----------------
     IAR 设断点(断点一个全局符号)   -> WatchPoint(名字, symbol=全局变量名, length=...)
-    IAR Go(跑一个动作)           -> 发触发帧(前置/动作帧由调用方走 cmd_bank 的语义动词)
+    IAR Go(跑一个动作)           -> 发触发帧(前置/动作帧由调用方走 commands 的语义动词)
     IAR 停在断点看 Watch         -> WatchBank.snapshot(); WatchBank.diff(pre, post)
     等真实时钟/冻结自然到点      -> wait_change() 轮询到某观察区发生变化
 
@@ -26,16 +26,17 @@ AA80 语义铁律
 
 依赖方向
 --------
-本文件只 import `common.*` 与 `meterlib.p645` —— **不 import `meterlib.cmd_bank`**(那是它的使用者,
-不是它的下层)。反向 import 会成环: cmd_bank 要用本簇, 本簇又要用 cmd_bank。
+本文件只 import `common.*` 与 `meterlib.p645` —— **不 import `application.mixed.commands`**(那是它的使用者,
+不是它的下层)。反向 import 会成环: commands 要用本簇, 本簇又要用 commands。
 """
+from meterlib.transport import exchange_bytes
 import time
 
 from common import profile
 from swdbg import elf as elfsym
 from swdbg import resolve as varresolve
 from common.loglabel import opout
-from common.portsel import send_frame, tx_recv
+
 from common.snapdiff import aa80_snap_diff
 from meterlib.p645 import read_aa80_645, decode_645_reply, abs_to_aa80, AA80_MAX_LEN
 
@@ -53,7 +54,7 @@ def read_mem_aa80(ser, region, addr, length, wait=2.0):
     frame = read_aa80_645(region, addr, length)
     # 协议那一格是 AA80 而不是 645, 但**这里一个字都不用写** —— `read_aa80_645` 组帧时已经钉上
     # (`frame_645(..., proto=PROTO_AA80)`), 见 loglabel 模块头。
-    rx = send_frame(ser, frame, wait=wait, tag="aa80_r%d" % region, peer="管理芯", what=head)
+    rx = exchange_bytes(ser, frame, wait=wait, tag='aa80_r%d' % region, peer='管理芯', what=head)
     cmd, seg, _ = decode_645_reply(rx)
     if cmd == 0x91:
         body = seg[4:] if len(seg) >= 4 else seg          # 应答=4B地址回显+数据
@@ -79,9 +80,7 @@ def aa80_ram_snapshots(ser, blocks, tag="snap", wait=2.0):
         #   信息, 只说明"从这儿开始是一组".
         #   帧长那一格由 `loglabel` 按**实际发出去多少字节**填, 所以 `what` 里**不再写 ln** ——
         #   写了会看着像"8B … 19B"两个长度打架(ln 是要读多少, 19B 是整帧含帧头帧尾多少)。
-        rx = send_frame(ser, read_aa80_645(1, off, ln), wait=wait,
-                        tag="aa80_%s_%s" % (tag, name), peer="管理芯",
-                        what="直读 RAM %s(=0x%08X-基址)  [%s]" % (name, absaddr, tag))
+        rx = exchange_bytes(ser, read_aa80_645(1, off, ln), wait=wait, tag='aa80_%s_%s' % (tag, name), peer='管理芯', what='直读 RAM %s(=0x%08X-基址)  [%s]' % (name, absaddr, tag))
         cmd, seg, _ = decode_645_reply(rx)
         body = seg[4:] if (cmd == 0x91 and len(seg) >= 4) else None
         out[name] = body
@@ -211,9 +210,7 @@ class WatchBank:
         fr = read_aa80_645(p.region, p.offset, p.length)      # 表地址默认 0x11×6 (TABLE_ADDR)
         # ⚠ 原样传 `fr`, **不许 `bytes(fr)`** —— 那会把 Frame 降级回裸 bytes, 协议字段丢光
         #   (同 send_frame 里那条注)。它本来就是 bytes。
-        rx = tx_recv(ser, fr, wait=wait, tag="aa80_" + p.name, peer="管理芯",
-                     what="直读 观察点 %s(区%d 偏移0x%X %dB)" % (p.name, p.region, p.offset, p.length),
-                     quiet=quiet)                             # quiet 只关"给人看的那一路", 事件流照发
+        rx = exchange_bytes(ser, fr, wait=wait, tag='aa80_' + p.name, peer='管理芯', what='直读 观察点 %s(区%d 偏移0x%X %dB)' % (p.name, p.region, p.offset, p.length), quiet=quiet)                             # quiet 只关"给人看的那一路", 事件流照发
         cmd, seg, _ = decode_645_reply(rx)
         if cmd == 0x91 and len(seg) >= 4:
             return bytes(seg[4:])                              # 应答 = 4B 地址回显 + N 原样字节

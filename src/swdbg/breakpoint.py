@@ -2642,7 +2642,7 @@ class Session(object):
                "assigns": [[e, v] for e, v in (assigns or [])],
                "unavailable": False, "note": "", "result": None, "trigger_error": None,
                # 放行→停住之间的墙钟秒数(None = 没停住)。**"这一停归谁"的线索, 不是凭据**, 见下 ⚠。
-               # 本层只**记账**, 不判 —— 归不归这一次是**调用方**的策略(cmd_bank 的 `_inject_shot`)。
+               # 本层只**记账**, 不判 —— 归不归这一次是**调用方**的策略(commands 的 `_inject_shot`)。
                "stop_latency": None,
                # 命中那一刻的寄存器(`watch_regs=`)与单步落点(`step=`) —— 就地读判定用, 见参数说明
                "regs": {}, "step_pc": None, "step_trace": None,
@@ -3515,7 +3515,7 @@ def wait_hit(sess, bpno, timeout, vars=(), label="断点", crit=None, falsify=No
       (本文件:1478/1499)。传一个元组进去, `want` 就成了 `"('TaskMetering.c', 1882)"`,
       **永远不会等于任何一个断点号** ⇒ 每一停都被当"掠过非目标断点"放行, 直到超时返回 `None`。
       现象是"这个断点从没命中过", 而真相是"它压根没被挂上" —— 两者在日志里长得一模一样。
-      实踩点: `cmd_bank._meas_event_roundtrip` 的 pre-flight(`:6711`)正是拿 `wb["hit"]`
+      实踩点: `commands._meas_event_roundtrip` 的 pre-flight(`:6711`)正是拿 `wb["hit"]`
       (脚本给的是 `partial(GD.wait_hit, g)`)去等 `bp_judge` 这个**元组** ⇒ 9-2/9-3 两次跑的
       pre-flight 都报「没命中该断点」, 于是 `_branch_off` 恒 False、"本台证不了"那一层**从来不写**。
       `fire_hit:2714` 与 `expect_no_hit:2790` 两处**都**做了这个转换, 只有这里漏了 —— 同族三兄弟
@@ -4087,5 +4087,5 @@ _ADDR = re.compile(r"^0x[0-9a-fA-F]+\s*(<[^>]*>)?$")          # ② gdb 的地�
 _SCALAR = re.compile(r"^-?\d+ '[^']*'$")                      # ③ gdb 打印的标量(`4 '\004'`; char 数组的文本形态)
 
 # ⚠ 本模块**没有 `main()` 也没有 `__main__` 入口**(2026-09-18): 它原本只有一个 CLI, 就是跑自检。
-#   自检层已按用户指令删除(本仓禁止非实物测试)。本模块的入口是**被 `common.trial` import**,
+#   自检层已按用户指令删除(本仓禁止非实物测试)。本模块的入口是**被 `application.mixed.trial` import**,
 #   经 `GD.*` 调用 —— 它不是给命令行跑的。

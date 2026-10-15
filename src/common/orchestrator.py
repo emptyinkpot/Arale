@@ -3,10 +3,10 @@
 
 This module is deliberately placed in ``common``.  It coordinates a test's
 order and cleanup, but it does not import or call serial, SWD, GDB, or
-protocol drivers.  A step receives ``common.trial.Ctx`` and uses the driver
+protocol drivers.  A step receives ``application.mixed.trial.Ctx`` and uses the driver
 that belongs to its own layer.
 
-The runtime remains ``common.trial.run_subitem``.  ``Plan`` is a compatible
+The runtime remains ``application.mixed.trial.run_subitem``.  ``Plan`` is a compatible
 builder around it, so existing test scripts can keep their current entry
 point while new scripts get one explicit lifecycle:
 
@@ -87,7 +87,7 @@ class Plan(object):
         if not self._steps:
             raise PlanError("a plan needs at least one step")
         self._sealed = True
-        from common import trial
+        from application.mixed import trial
         return trial.run_subitem(
             self.title,
             self.criteria,

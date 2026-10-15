@@ -100,7 +100,7 @@ STATUS_FAIL = "失败"
 STATUS_TBD = "未定论"
 STATUS_NO_TOTAL = "不构成总结论"
 
-# 判过→退出码: 与 `meterlib.cmd_bank.verdict_exit` 同一套口径(PASS*→0 / FAIL*→1 / 其余→2),
+# 判过→退出码: 与 `application.mixed.commands.verdict_exit` 同一套口径(PASS*→0 / FAIL*→1 / 其余→2),
 # 只是这边的输入是记录而不是 verdict 字符串。"不构成总结论"→0: 本次范围之内做成了。
 EXIT = {STATUS_PASS: 0, STATUS_FAIL: 1, STATUS_TBD: 2, STATUS_NO_TOTAL: 0}
 
@@ -128,7 +128,7 @@ def tri_eq(*pairs):
     **任一个"值"是 `None` ⇒ 整个回 `None`** —— 不是 `False`。
 
     **为什么要有这个函数**(2026-09-11 立, 因为同一个错犯了三次):
-    本仓"读不出来"一律回 `None`(见 `meterlib.cmd_bank.rate_trace_decode` 的 "读不出回 None 而不是 0
+    本仓"读不出来"一律回 `None`(见 `application.mixed.commands.rate_trace_decode` 的 "读不出回 None 而不是 0
     —— 免与『真值就是 0』混")。但拿 `None` 去 `==` 会**当场变 `False`**, 于是
     **一次读取失败被记成"固件的值不对"**, 报出来还带着编好的理由。三次现场:
       · `rate_fallback_evidence` 的 ④b 判读 —— 镜像读回 `None`, 记成"越界值被留下了(守卫没拦)",
@@ -513,7 +513,7 @@ class Judge:
         # `status_without_degradations()` / `render()` 反复调用, emit 放进它一次跑要发好几条 ——
         # 而"一次跑恰好一条结论"正是这一路存在的理由。这里是脚本收尾取码的那一步: 到这儿
         # `phase` 与降级的影响都已经算进去了, 发出来的就是**返回的那个码对应的那个结论**。
-        # ⚠ 为什么还要 `_verdict_sent` 兜一道(**别删**): `common.trial` 收尾**连调两次**
+        # ⚠ 为什么还要 `_verdict_sent` 兜一道(**别删**): `application.mixed.trial` 收尾**连调两次**
         #   `exit_code()`(它先打"退出码: N"那一行、再 return 同一个码), 于是"emit 放在这个函数里"
         #   并不等于"只走了一次"。这与本仓反复治理的"以为只走一次、实际走了两次"是同一类错,
         #   故用实例上的标志钉死, 不指望调用方只调一次。

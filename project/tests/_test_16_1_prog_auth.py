@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """在证什么: 厂外写第1结算日 == 被权限判定打回 —— 停在写参量的**拒绝点** `DLT645App.c:1548`
   (`return ER_PSWD`, 该行只有被拒那一支到得了), 且那一趟**没走到写库位置**、两条事件口都不新增;
   厂内写同一帧 == 落一条编程记录(停在 `TaskRecord.c:824`), 入参非空, 『结算日编程』口序号 +1;
@@ -12,7 +12,8 @@
 跑法: `python project/tests/_test_16_1_prog_auth.py`(真串口 + 真探针; `--no-gdb` 只做黑盒半边)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=7; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+from application.meter import Meter
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 WAIT = 3.0                     # 每次记录读回 / 写参应答的单次等待
@@ -46,7 +47,7 @@ def _add(J, label, ok, why, crit, obs=judge.SERIAL, falsify=None, trig=None):
 
 def _stop_unproven(ctx, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(application.energy.unproven_records(ENTRIES_ALL, why))
+    ctx.J.extend(application.mixed.energy.unproven_records(ENTRIES_ALL, why))
     ctx.J.note("16-1 权限/记录段: 半途中止(这一次没做成) —— %s" % why)
     raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
@@ -82,22 +83,22 @@ def part_auth(ctx):
 
     # ---- 0. 进厂内读基线: 记录读回受 Chk_SafeMode 管, 厂外读一律被 DAR=20 打回 ----
     ctx.enter_factory()
-    bd = cmd_bank.read_billday(ser, wait=WAIT)
+    bd = commands.read_billday(ser, wait=WAIT)
     if not bd:
         _stop_unproven(ctx, "读第1结算日无应答(d0 不可得)⇒ 写参的载体都没确认住")
     d0 = bd[1]
     alt = d0 + 1 if d0 < 31 else d0 - 1
-    t0 = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
-    pre = cmd_bank.read_event_row(ser, application.program.PROG_EVENT, 1, wait=WAIT)
-    pre_sub = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
+    t0 = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    pre = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
+    pre_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
     print("   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
           % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")))
 
     w_free = {}
     try:
         # ============ 厂外那两趟(① ②a) ============
-        vf = cmd_bank.exit_factory(ser)
-        if not vf or vf != "PASS":
+        vf = Meter.attach(ser).exit_factory()
+        if vf is not True:
             _add(J, "厂外写参停在权限拒绝点 %s:%d" % ("DLT645App.c", 1548), None,
                  "645 0x1F 未受理(verdict=%s)⇒ 厂外那一趟没做成" % vf,
                  crit="①", obs=judge.DEBUG,
@@ -110,7 +111,7 @@ def part_auth(ctx):
             # ⚠ 触发帧包一层小函数, 为的是**留下它的应答** —— `fire_hit` 只交回 judge 记录,
             #   不带被调函数的返回值, 而 ① 要拿"受理还是被拒"去分辨"是谁拦下的"。
             def write_free1():
-                w_free["v"], w_free["n"] = cmd_bank.write_billday(ser, alt, wait=WAIT)
+                w_free["v"], w_free["n"] = commands.write_billday(ser, alt, wait=WAIT)
 
             deny_rec = None
             if have_wb:
@@ -148,7 +149,7 @@ def part_auth(ctx):
 
             # ---- 厂外写 #2: 写库位置的否定期望 ----
             def write_free2():
-                w_free["v2"], w_free["n2"] = cmd_bank.write_billday(ser, alt, wait=WAIT)
+                w_free["v2"], w_free["n2"] = commands.write_billday(ser, alt, wait=WAIT)
 
             if have_wb:
                 J.extend([breakpoint.expect_no_hit(
@@ -167,10 +168,10 @@ def part_auth(ctx):
         # ============ 回厂内读回: 两条口都不新增(②b) ============
         # ⚠ 必须**回厂内之后**才读(厂外读一律被 DAR=20 打回, 拿"没读到"当"没新增"是假通过)。
         ctx.enter_factory()
-        post = cmd_bank.read_event_row(ser, application.program.PROG_EVENT, 1, wait=WAIT)
-        post_sub = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
-        a1, y1 = cmd_bank.event_advanced(post, pre, t0)
-        a2, y2 = cmd_bank.event_advanced(post_sub, pre_sub, t0)
+        post = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
+        post_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
+        a1, y1 = commands.event_advanced(post, pre, t0)
+        a2, y2 = commands.event_advanced(post_sub, pre_sub, t0)
         _add(J, "厂外写参之后两条事件口都不新增",
              (a1 is False and a2 is False) if (a1 is not None and a2 is not None) else None,
              "编程: %s; 结算日编程: %s" % (y1, y2), crit="②b",
@@ -180,7 +181,7 @@ def part_auth(ctx):
         w_res = {}
 
         def write_alt():
-            w_res["v"], w_res["n"] = cmd_bank.write_billday(ser, alt, wait=WAIT)
+            w_res["v"], w_res["n"] = commands.write_billday(ser, alt, wait=WAIT)
 
         r_rec = None
         if have_wb:
@@ -212,15 +213,15 @@ def part_auth(ctx):
                  ("写参本身没被受理(应答=%s)⇒ 触发没发生, 本条没做成" % w_res.get("v")),
                  crit="③", obs=judge.DEBUG,
                  falsify="写参被受理而固件不走 `Recd_Program`(或落库前 return)⇒ 不停在 %s:%d" % ("TaskRecord.c", 824))
-            nonnull = (all(application.program.nn(v) for v in _vals.values()) if _vals else None)
+            nonnull = (all(application.mixed.program.nn(v) for v in _vals.values()) if _vals else None)
             _add(J, "Recd_Program 入参非空(pOper 操作者 / pDIs 参数项)", nonnull,
                  "读到 %s" % (_vals or "没停到, 入参没读到"), crit="④", obs=judge.DEBUG,
                  falsify="固件把空操作者/空参数项传进 Recd_Program(丢掉入参)⇒ 两个指针里出现 0")
 
         # ============ 厂内写之后『结算日编程』口 +1(⑤) ============
-        post_alt = cmd_bank.read_event_row(ser, application.program.PROG_EVENT_SUB, 1, wait=WAIT)
+        post_alt = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
         trig_ok = (w_res.get("v") == "PASS")
-        a3, y3 = cmd_bank.event_advanced(post_alt, post_sub, t0)
+        a3, y3 = commands.event_advanced(post_alt, post_sub, t0)
         _add(J, "『结算日编程』口 301A0B0A 厂内写之后序号 +1", a3 if trig_ok else None,
              y3 if trig_ok else
              "厂内写第1结算日=%d 本身没成(应答=%s)⇒ 触发没发生, 本条未证" % (alt, w_res.get("v")),
@@ -231,8 +232,8 @@ def part_auth(ctx):
         # ⚠ 这一段**必须在 `finally` 里**: 厂内那次把结算日改成了 alt, 而 `_restore_all.py` 明文
         #   "不动结算日"(依据是"测试脚本跑完已自恢复")—— 那个假设的兑现点就在这里。`d0` 只存在于
         #   本次调用的内存里, 事后没人知道原值 ⇒ 只能由发过帧的这一方兜。
-        w2, _n2 = cmd_bank.write_billday(ser, d0, wait=WAIT)
-        v2 = cmd_bank.read_billday(ser, wait=WAIT)
+        w2, _n2 = commands.write_billday(ser, d0, wait=WAIT)
+        v2 = commands.read_billday(ser, wait=WAIT)
         ok_back = bool(v2 and v2[1] == d0)
         print("   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
               % (d0, w2, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"))
@@ -242,15 +243,15 @@ def part_auth(ctx):
                  % (w2, (v2[1] if v2 else None), alt), crit=None, obs=judge.SERIAL)
 
     # ---- 收尾: 把台面交回厂外态(本项起点也是厂外; 需要厂内的那几步已经做完) ----
-    cmd_bank.exit_factory(ser)
+    Meter.attach(ser).exit_factory()
 
     # ============ 软件标识(⑥) ============
-    tsv = cmd_bank.read_clock(ser, chip="管理芯", wait=WAIT, quiet=True)
-    sv = application.softver.sv_read_698_ver(ser, wait=WAIT)
+    tsv = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    sv = application.mixed.softver.sv_read_698_ver(ser, wait=WAIT)
     _add(J, "698 读 0xFF3005(内部软件版本) 正文 == 本机发布标识",
-         None if sv is None else (sv == application.softver.SV_ID),
+         None if sv is None else (sv == application.mixed.softver.SV_ID),
          ("读到「%s」, 本机发布标识「%s」%s"
-          % (sv, application.softver.SV_ID, "" if sv == application.softver.SV_ID else " —— **不等**"))
+          % (sv, application.mixed.softver.SV_ID, "" if sv == application.mixed.softver.SV_ID else " —— **不等**"))
          if sv is not None else "没读回(或形态对不上两种封装)⇒ 本条没做成",
          crit="⑥",
          falsify="固件返回的版本串与本机发布标识不一致(填错/截断/取自别的区)⇒ 逐字节不等")
@@ -267,7 +268,7 @@ def _banner():
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "16-1 参数设置权限(厂外写被拒停拒绝点、厂外不落记录、厂内写落一条、入参、软件标识)",
-        application.program.prog_auth_criteria,
+        application.mixed.program.prog_auth_criteria,
         name="16_1_prog_auth",
         parts=[("16-1 权限/记录段", part_auth)],
         gdb=breakpoint, banner=_banner(),

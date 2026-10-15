@@ -36,7 +36,7 @@ _restore_all.py —— 总复位: 跑完测试后一键把试验台收拾回正�
 
 有意不做的(经评审确认, 勿"顺手加上")
 ----------------------------------
-* **不碰 clear_meter / clear_event**(cmd_bank 的清零动词): 它们真清空 电量/需量/冻结 与
+* **不碰 clear_meter / clear_event**(commands 的清零动词): 它们真清空 电量/需量/冻结 与
   事件库, 高风险且未实测。总复位的语义是"收拾回正常态", 不是清库。
 * **不动结算日**(只读复核, 不写): 改结算日的脚本自己负责写回原值 —— `billday_rw_roundtrip` 是
   写→验→写回; `_test_4_6_aa80.py` 在 `finally` 里还有一道强制兜底。本脚本在第 [5] 步**读出来给人看**,
@@ -58,9 +58,11 @@ import sys
 import time
 
 
-from meterlib import cmd_bank            # 协议/动词层
+from meterlib.p698 import dar_reason
+from application.meter import Meter
+from application.mixed import commands            # 协议/动词层
 from common.cli import guard_argv              # 入口参数守卫(机制, 不认表)
-from common.portsel import open_com         # 串口
+from meterlib.transport import open_com         # 串口
 from swdbg import restore                # SWD 恢复(放行核心 + 清 FPB)
 from swdbg import resolve as varresolve        # 变量名→地址(.out 符号表)
 from project import CURRENT               # 画像(库不认表)
@@ -142,7 +144,7 @@ def main():
     ensure_utf8_stdout()
     # 未识别开关=拦死。本脚本会真拨表钟, 而 _has() 只按【存在的开关】分支 —— 拼错一个字母
     # (如 --dryy) 它不报错, 直接退化成"全量真跑"。宁可入口拦死, 也不要以为在预演、实际动了表。
-    # 守卫从 common.cli 取,**不是** CB.guard_argv: 它住 common, cmd_bank 只是重导出。
+    # 守卫从 common.cli 取,**不是** CB.guard_argv: 它住 common, commands 只是重导出。
     guard_argv(sys.argv[1:],
                allow=("--dry", "--no-debug", "--no-clock", "--no-relay",
                       "--no-smoke", "--keep-servers", "--help", "-h"),
@@ -212,7 +214,7 @@ def main():
         return 2
 
     try:
-        if cmd_bank.enter_factory(ser) != "PASS":
+        if Meter.attach(ser).enter_factory() is not True:
             print("   !! 进厂内未 PASS, 中止(后续动作帧缺前置安全判定, 发了也会被拒)")
             rec("进厂内", "ABORT", "645.factory 未 PASS")
             print("\n== 中止 ==")
@@ -224,7 +226,8 @@ def main():
         clock_ok = True
         if do_clock:
             print("\n[3] 拨表钟回真实时间: 698 Set 40000200 -> 计量芯 写 %s ..." % target)
-            v, note, dar = cmd_bank.set_meter_clock_set(ser, target, chip="计量芯")
+            dar = Meter.attach(ser).set_clock(target, chip='计量芯', timeout=3.0)
+            v, note = ('PASS' if dar == 0 else 'FAIL'), f'DAR={dar} ({dar_reason(dar)})'
             if v != "PASS":
                 print("   !! 计量芯 Set 拒写(%s, DAR=%s), 中止" % (note, dar))
                 rec("拨表钟", "ABORT", "计量芯拒写 dar=%s" % dar)
@@ -232,8 +235,8 @@ def main():
                 return 2
             time.sleep(0.5)
             print("   回读双芯确认 ...")
-            got_m = cmd_bank.read_clock(ser, chip="计量芯")
-            got_n = cmd_bank.read_clock(ser, chip="管理芯")
+            got_m = Meter.attach(ser).read_clock(chip='计量芯')
+            got_n = Meter.attach(ser).read_clock(chip='管理芯')
             ok_m = bool(got_m and got_m[:16] == target[:16])
             ok_n = bool(got_n and got_n[:16] == target[:16])
             print("   主钟(计量芯)=%s  %s" % (got_m, "命中" if ok_m else "未命中!"))
@@ -248,13 +251,13 @@ def main():
         # ---------- [4] 继电器恢复合闸 ----------
         if do_relay:
             print("\n[4] 继电器恢复合闸(正常态 = 负载通电) ...")
-            rp_ok, rp_note = cmd_bank.relay_precheck(ser)
+            rp_ok, rp_note = commands.relay_precheck(ser)
             print("   relay_precheck: %s (%s)" % ("通过" if rp_ok else "不满足", rp_note))
             if not rp_ok:
                 # 电压判定(75%Un)不满足 → 固件闭锁, 发了也不动。这不是故障, 是台面条件。
                 rec("继电器合闸", "TBD", "电压判定未满足, 跳过: %s" % rp_note)
             else:
-                v = cmd_bank.ctrl_relay(ser, RELAY_RESTORE_OP)
+                v = commands.ctrl_relay(ser, RELAY_RESTORE_OP)
                 rec("继电器合闸", "PASS" if v == "PASS" else "FAIL", "ctrl_relay %s" % v)
         else:
             print("\n[4] 继电器合闸 ... 跳过(--no-relay)")
@@ -262,8 +265,8 @@ def main():
 
         # ---------- [5] 收尾复核 ----------
         print("\n[5] 收尾复核: 双芯读钟 ...")
-        fin_m = cmd_bank.read_clock(ser, chip="计量芯")
-        fin_n = cmd_bank.read_clock(ser, chip="管理芯")
+        fin_m = Meter.attach(ser).read_clock(chip='计量芯')
+        fin_n = Meter.attach(ser).read_clock(chip='管理芯')
         print("   主钟(计量芯)=%s" % fin_m)
         print("   管理芯      =%s" % fin_n)
         rec("双芯读钟", "PASS" if (fin_m and fin_n) else "FAIL")
@@ -271,7 +274,7 @@ def main():
         # 它是"脚本跑完已自恢复"那条假设的兑现检查。4-6 这类改结算日的脚本若中途死/台面没接 J-Link,
         # 表会**静默留在 alt 号**上; 这里是唯一会发现它的地方(2026-09-10: 那条假设确实曾不成立 ——
         # breakpoint 的 `_drop` 参数泄漏把写回那次变成了静默 TypeError)。详见 _test_4_6_aa80.py 的 finally 兜底。
-        bd = cmd_bank.read_billday(ser)
+        bd = commands.read_billday(ser)
         print("   第1结算日  =%s" % ("每月%d号%d点" % (bd[1], bd[0]) if bd else "读不到"))
         rec("结算日复核", "PASS" if bd else "FAIL", "每月%s号" % (bd[1] if bd else "?"))
 
@@ -287,7 +290,7 @@ def main():
     #   CreateFileW(COM3) 会 err=5(拒绝访问) → 假 UNHEALTHY。2026-09-10 首跑踩到。
     if do_smoke:
         print("\n[5b] 串口冒烟(证明链路真的活了) ...")
-        rc = cmd_bank.smoke()
+        rc = commands.smoke()
         rec("串口冒烟", "PASS" if rc == 0 else "FAIL",
             "SMOKE %s" % ("HEALTHY" if rc == 0 else "UNHEALTHY(rc=%s)" % rc))
     else:
@@ -309,7 +312,7 @@ def main():
     try:
         ser2 = open_com(PORT)
         try:
-            v = cmd_bank.exit_factory(ser2)
+            v = 'PASS' if Meter.attach(ser2).exit_factory() else 'FAIL'
         finally:
             ser2.close()
         prg_after = _prgtimer() if do_debug else None
@@ -339,7 +342,7 @@ def main():
     print("   -- FAIL %d / TBD %d / 共 %d 步 --" % (n_fail, n_tbd, len(results)))
     print()
     print("   厂内态: 见上面 [5c] 一行(2026-09-10 起本脚本**会**发 645 0x1F/0F AA 00 退出去;"
-          "\n   该步 PASS 即 g_PrgTimer 已归 0。若跳过或 FAIL, 可单独发 `cmd_bank send 退厂内`。)")
+          "\n   该步 PASS 即 g_PrgTimer 已归 0。若跳过或 FAIL, 可单独发 `commands send 退厂内`。)")
     print("   提醒: 测试落下的冻结/事件记录不可撤销, 本脚本有意不动它们。")
     print("\n== %s ==" % ("总复位完成" if n_fail == 0 else "总复位完成但有失败, 需人工核"))
     return 0 if n_fail == 0 else 1

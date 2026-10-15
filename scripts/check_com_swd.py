@@ -2,7 +2,7 @@
 """
 check_com_swd.py —— 台面体检: 一条命令问清 "串口和 SWD 两条链路现在还通不通"
 
-位置: 帧收发基础/scripts/ (顶层运行脚本; 库在 src/common/bench.py)
+位置: 帧收发基础/scripts/ (顶层运行脚本; 库在 src/application/mixed/bench.py)
 运行: 在 帧收发基础/ 下 —— python scripts/check_com_swd.py [--full] [--serial-only|--swd-only]
 
     python scripts/check_com_swd.py               快检(默认): 串口 + 探针
@@ -12,7 +12,7 @@ check_com_swd.py —— 台面体检: 一条命令问清 "串口和 SWD 两条�
 
 本脚本**不是** `project/tests/` 里的测试子项: 它不产生测试结论、不写 `log/`。它只回答台子通不通,
 随时可以单独喊一声。以后 `project/tests/_suite.py` 要在每项之前插一次, 是 import 库里的
-`common.bench.check_bench` 再调一下, 不必经过本脚本。
+`application.mixed.bench.check_bench` 再调一下, 不必经过本脚本。
 
 退出码: 0=要跑的步全过 / 2=有一步不过, 或者开关配得不对
 """
@@ -20,8 +20,7 @@ import sys
 import time
 
 
-from common.bench import check_bench                    # noqa: E402
-from meterlib import p698                          # noqa: E402  (import 时装上 portsel 探活函数)
+from application.mixed.bench import check_bench                    # noqa: E402
 from common.cli import guard_argv                       # noqa: E402
 from common.console import ensure_utf8_stdout           # noqa: E402
 

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """扫全仓 .py: 找出**真做了 % 格式化**的字符串里, 那个不是合法转换符的 `%`。
 
-由来 —— 2026-09-16 跑 5-9(拉闸) 时, `meterlib/cmd_bank.py` 的 `relay_roundtrip`
+由来 —— 2026-09-16 跑 5-9(拉闸) 时, `application/mixed/commands.py` 的 `relay_roundtrip`
 (5-9 转成脚本显式步骤后已删, 那段文字现住 `project/tests/_test_5_9_relay_off.py`) 里有一句:
 
     "判定闭锁(电压<75%Un), 本次%s按防误跳不产生 —— 本条本次不适用" % ev

@@ -27,7 +27,7 @@ requires-python = ">=3.11"
 
 # ---- 基础依赖: 不装就跑不起来的那几个 ----------------------------------------
 dependencies = [
-    "pyserial",       # 串口 —— common/portsel + meterlib 的 645/698 收发都走它
+    "pyserial",       # 串口 —— meterlib/transport + meterlib 的 645/698 收发都走它
     "pyelftools",     # 解 .out 的符号/DWARF —— 白盒断点的锚点全靠它
     "openpyxl",       # 读写交付册 xlsx
     "pyflakes",       # 静态检查工具(非运行时依赖)。2026-09-25 全仓搜索无引用点 —— 旧环境装过而
@@ -37,6 +37,11 @@ dependencies = [
 # ---- 可选依赖: 按"台上接了哪一端探针 / 要不要装工具链"挑着装 ------------------
 # 装法: pip install -e ".[jlink]"   /   pip install -e ".[jlink,cmsis-dap]"
 [project.optional-dependencies]
+bluetooth = [
+    "bleak==3.0.2",  # BLE扫描和GATT收发
+    "winrt-Windows.Devices.Bluetooth==3.2.1; sys_platform == 'win32'",  # 公开设备状态接口
+    "winrt-Windows.Devices.Enumeration==3.2.1; sys_platform == 'win32'",  # Just Works / PIN公开配对仪式
+]
 jlink = ["pylink-square"]      # J-Link 端 SWD(经 SEGGER DLL); 没这支探针就不用装
 cmsis-dap = ["pyocd"]          # CMSIS-DAP 端 SWD(如 DAPLink); 没这支探针就不用装
 install = ["zstandard"]        # 只有 scripts/_install_gdb.py 解 MSYS2 包时才要
@@ -47,7 +52,7 @@ install = ["zstandard"]        # 只有 scripts/_install_gdb.py 解 MSYS2 包时
 # 下面的显式映射就是把这七个一起装出来 —— 装完以后满仓那七十多处
 # `while not os.path.isdir(os.path.join(_p, "src"))` 的路径引导样板就能删了。
 [tool.setuptools]
-packages = ["common", "discover", "meterlib", "swdbg", "project", "machine", "application"]
+packages = ["common", "discover", "meterlib", "swdbg", "project", "machine", "application", "application.mixed"]
 
 [tool.setuptools.package-dir]
 common      = "src/common"
@@ -57,6 +62,7 @@ swdbg       = "src/swdbg"
 project     = "project"
 machine     = "machine"
 application = "application"
+"application.mixed" = "application/mixed"
 
 # ⚠ scripts/ 有意**不装**: 那里全是"在仓里跑"的动作入口(_check_*.py / _init_meter.py /
 #   _probe_all.py / _restore_all.py / watch_runner.py), 不是库。装成包反而给了它一个

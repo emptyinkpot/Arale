@@ -652,7 +652,7 @@ def main(argv=None):
         return 1
     print()
     print("已恢复正常。建议接着跑一次串口冒烟确认:")
-    print("    cd 帧收发基础 && python -m meterlib.cmd_bank smoke")
+    print("    cd 帧收发基础 && python -m application.mixed.commands smoke")
     return 0
 
 

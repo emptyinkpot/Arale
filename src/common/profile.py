@@ -4,7 +4,7 @@ common/profile.py —— 当前活动画像(那块表的"机器条件")的**中�
 
 为什么要有它(阶段二去耦合的枢纽)
 --------------------------------
-原先 `cmd_bank` / `ez_meter` / `whitebox` 三个共享引擎模块各自写着
+原先 `commands` / `ez_meter` / `whitebox` 三个共享引擎模块各自写着
 `from project import CURRENT as P`。方向是**反的**: 共享引擎(换表不变)依赖了
 每表专属的环境包(换表就换)。后果很具体: **换一块表要改的是 project/,
 可 meterlib 也得跟着 import 一个可能不存在的 project**, 于是"引擎"和"卡带"焊死了。
@@ -31,13 +31,10 @@ common/profile.py —— 当前活动画像(那块表的"机器条件")的**中�
 
 怎么避开"装配有时序"
 --------------------
-画像属性可能在**模块级**被读(如 `ADDR_698 = ... P.SERVER_TAIL` 这类模块级派生常量 ——
-换表前它们就长在 meterlib 里)。若直接 `P = profile.current()` 在 import 期取值, 就要求
-**先 import project 再 import meterlib**, 极脆。
-
-所以给的是 `Proxy`(见 cardslot): `P = profile.Proxy()`, 属性**每次访问现取**。
-模块级那句在 import 时求值 → 触发自举(默认卡带), 效果与今天完全一致;
-而 `configure()` 换过画像之后, 函数体里的 `P.XXX` 也会跟着换 —— 模块级与函数级一视同仁。
+环境清单由 load_json 读取，project/__init__.py 装配为 CURRENT。
+Proxy 的属性每次访问现取。p698.default_address() 和 p645.table_address()
+在组帧时读取当前环境，configure() 后立即更新。
+通过 from ... import 导入的地址快照不会更新，调用处应使用上述函数。
 
 没卡带时的分寸
 --------------
@@ -61,6 +58,37 @@ common/profile.py —— 当前活动画像(那块表的"机器条件")的**中�
     profile.need("OUT_PATH")   # 要一串必备属性, 缺了就抛(装配期就炸)
 """
 from common import cardslot
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+
+def load_json(path):
+    """读取环境清单，恢复地址字节及调试元组；不加载协议或混测模块。"""
+    path = Path(path).resolve()
+    data = json.loads(path.read_text(encoding='utf-8-sig'))
+    table = data['table']
+    manage, meter = table['af_manage'], table['af_meter']
+    for value in (manage, meter):
+        if type(value) is not int or not 0 <= value <= 255:
+            raise ValueError('芯片AF地址应为0..255整数')
+    address = bytes.fromhex(table['addr_645'])
+    tail = bytes.fromhex(table['server_tail_hex'])
+    if len(address) != 6 or len(tail) != 7:
+        raise ValueError('表号应为6字节，698地址尾部应为7字节')
+    dual = data.get('dualchip', {})
+    if dual.get('manage_af', manage) != manage or dual.get('meter_af', meter) != meter:
+        raise ValueError('table与dualchip芯片AF地址不一致')
+    fields = dict(data.get('environment', {}))
+    for key in ('IWDT_SERV',):
+        if key in fields:
+            fields[key] = tuple(fields[key])
+    if 'VAR_INFO' in fields:
+        fields['VAR_INFO'] = {key: tuple(value) for key, value in fields['VAR_INFO'].items()}
+    fields.update(TABLE_ADDR=address, SERVER_TAIL=tail, MANAGE_AF=manage,
+                  METER_AF=meter, CHIP_AF={'管理芯': manage, '计量芯': meter},
+                  __file__=str(path), __name__=path.stem)
+    return SimpleNamespace(**fields)
 
 # "默认卡带"：没显式 configure 过时, 去哪找画像。**这里是个字符串, 不是 import 语句** ——
 # 于是 meterlib 静态上不依赖 project(它只知道 common.profile), 换部署只改这一处或调
@@ -70,7 +98,7 @@ _SLOT = cardslot.Slot(("project", "CURRENT"), label="画像",
                        howto="组合根要先调 `common.profile.configure(project.CURRENT)`")
 
 __all__ = ["configure", "current", "get", "need", "has", "clear", "bootstrap",
-           "set_default_source", "Proxy", "resolve"]
+           "set_default_source", "Proxy", "resolve", "load_json"]
 
 configure = _SLOT.configure
 clear = _SLOT.clear

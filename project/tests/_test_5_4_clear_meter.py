@@ -1,5 +1,8 @@
-﻿# -*- coding: utf-8 -*-
-from common.test_imports import *    # 公共 import 表: 见 common/test_imports.py(库那侧调整只改那一处)
+# -*- coding: utf-8 -*-
+from meterlib.p698 import encode_request
+
+from application.meter import Meter
+from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
 
 # ---- 子项参数(纯数据) ----
 EVENT = "电表清零"            # 事件编码 0x13, 记录 OAD 30130B0A —— 判据①/第 4 步的观测对象
@@ -10,7 +13,7 @@ SUB_SETTLE = 0x05            # 结算冻结 —— 判据③ 主观测(:9257 Cle
 SUB_HOUR = 0x03              # 小时冻结 —— 判据③ 副观测(两个子类里任一个被清/重置即算数)
 
 # ---- 第 1/3 步要抄读的六样 698 参数量(OAD 与固件分派表对上的行号见各自注释) ----
-# 六处都是普通 GET, 读回来的是 `read_oad_ud` 的原始 ud, 数据域由 `cmd_bank.oad_ud_data` 切出。
+# 六处都是普通 GET, 读回来的是 `read_oad_ud` 的原始 ud, 数据域由 `commands.oad_ud_data` 切出。
 # 六样都压在 `Clear_MeterData` 的五处写参量上(:9262/:9264/:9271/:9278/:9279), 所以清后该全是 0 ——
 #   这就是判据 ⑥ 的期望。⚠ md 第 1 步列的十样里, 需量那一半**走 645 读, 不走 698** ——
 #   `0x20170200/20180200/20190200` 的 698 读分派在 DLT698App.c:13740-13744 整块被注释掉,
@@ -77,7 +80,7 @@ def _tri(halves):
 
 def _read_oads(ser):
     """第 1/3 步共用的**六样 698 参数量**抄读 → {OAD: 数据域 bytes}(读不成的是 b'')。"""
-    return dict((oad, cmd_bank.oad_ud_data(cmd_bank.read_oad_ud(ser, oad))) for oad in OAD_ALL)
+    return dict(((oad, commands.oad_ud_data(Meter.attach(ser).exchange(encode_request('read', 0, oad), chip='管理芯', timeout=3.0)['apdu'])) for oad in OAD_ALL))
 
 
 def _oad_rows(pre, post, ctx, pre_dmd, post_dmd):
@@ -141,16 +144,16 @@ def part_clear(ctx):
     """5-4 电表清零: 抄读基线 → 编程态发 645 0x1A 并停两处取证 → 回读比对 → 记录口条数不动 → 容量离线核。"""
     # ---- 阶段一(第 1 步): 进编程态 + 抄读基线 ----
     # 两处冻结记录要求台面在清之前已有(一处整点冻结、一处结算日冻结) —— 那是台上条件, 不是脚本能造出来的。
-    cmd_bank.enter_factory(ctx.ser)
-    t0 = cmd_bank.read_clock(ctx.ser, quiet=True)
+    Meter.attach(ctx.ser).enter_factory()
+    t0 = Meter.attach(ctx.ser).read_clock(chip='管理芯', quiet=True)
 
-    pre_evt = cmd_bank.read_event_row(ctx.ser, EVENT, 1)               # 判据①/第 4 步: 电表清零记录
-    pre_prg = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)          # 判据④: 编程(分水岭)
-    pre_n = application.event_rows.event_area_count(ctx.ser, EVENT)                  # 第 4 步: 记录口**条数**
-    pre_frz = {s: cmd_bank.read_freeze_row(ctx.ser, s, 1) for s in (SUB_SETTLE, SUB_HOUR)}   # 判据③
-    pre_elec = cmd_bank.read_param_di(ctx.ser, ELEC_DI)                # 判据②
+    pre_evt = commands.read_event_row(ctx.ser, EVENT, 1)               # 判据①/第 4 步: 电表清零记录
+    pre_prg = commands.read_event_row(ctx.ser, EVENT_KEEP, 1)          # 判据④: 编程(分水岭)
+    pre_n = application.mixed.event_rows.event_area_count(ctx.ser, EVENT)                  # 第 4 步: 记录口**条数**
+    pre_frz = {s: commands.read_freeze_row(ctx.ser, s, 1) for s in (SUB_SETTLE, SUB_HOUR)}   # 判据③
+    pre_elec = commands.read_param_di(ctx.ser, ELEC_DI)                # 判据②
     pre_oad = _read_oads(ctx.ser)                                      # 第 1 步: 六样参数量
-    pre_dmd = cmd_bank.read_param_di(ctx.ser, DMD_DI, quiet=True)      # 第 1 步: 需量(645 那一格)
+    pre_dmd = commands.read_param_di(ctx.ser, DMD_DI, quiet=True)      # 第 1 步: 需量(645 那一格)
 
     # ---- 开调试会话(断点观测)。台面没接 J-Link → 返回 None, 后面 trigger 自动直呼 ----
     ctx.session()
@@ -171,7 +174,7 @@ def part_clear(ctx):
         # 一行一次: 下断点 → 发帧 → 等命中 → 读量 → 包成证据记录, 全在 `GD.fire_hit` 里。
         # `drop=True`: 趁停住把断点撤了再放行 —— 腾槽(Cortex-M0 只有 4 个), 也让下一次的断点
         #   一定是新下的, 不靠上一次残留。
-        rec = breakpoint.fire_hit(ctx.g, bp, application.clear_meter.clear_meter, ctx.ser, timeout=WAIT_BP,
+        rec = breakpoint.fire_hit(ctx.g, bp, application.mixed.clear_meter.clear_meter, ctx.ser, timeout=WAIT_BP,
                                   vars=vars_, drop=True,
                                   label="断[%s] %s %s" % (tag, breakpoint.text(bp), note), falsify=fals)
         # `rec is None` = 台面没接 J-Link(或 `--no-gdb`), **不是"没命中"**: 这一次的清零帧
@@ -188,28 +191,28 @@ def part_clear(ctx):
                       crit=None, falsify="帧长不是 0x08 或 DI0 不是 0x02 ⇒ :3171 那道判定回 ER_PSWD")
 
     # ---- 阶段三(第 3 步): 与第 1 步记下的数逐一比 ----
-    post_evt = cmd_bank.read_event_row(ctx.ser, EVENT, 1)
-    post_prg = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)
-    post_n = application.event_rows.event_area_count(ctx.ser, EVENT)
-    post_frz = {s: cmd_bank.read_freeze_row(ctx.ser, s, 1) for s in (SUB_SETTLE, SUB_HOUR)}
-    post_elec = cmd_bank.read_param_di(ctx.ser, ELEC_DI)
+    post_evt = commands.read_event_row(ctx.ser, EVENT, 1)
+    post_prg = commands.read_event_row(ctx.ser, EVENT_KEEP, 1)
+    post_n = application.mixed.event_rows.event_area_count(ctx.ser, EVENT)
+    post_frz = {s: commands.read_freeze_row(ctx.ser, s, 1) for s in (SUB_SETTLE, SUB_HOUR)}
+    post_elec = commands.read_param_di(ctx.ser, ELEC_DI)
     post_oad = _read_oads(ctx.ser)
-    post_dmd = cmd_bank.read_param_di(ctx.ser, DMD_DI, quiet=True)
+    post_dmd = commands.read_param_di(ctx.ser, DMD_DI, quiet=True)
 
     # 判据①: 本台已知不可达(条目里声明了为什么) ⇒ ok 记 **None 而不是 False** ——
     #   "没落记录"是本台三条准入路都够不着, 不是"观察到固件不对"; 记 False 会让整项判「失败」, 反过来冤枉固件。
     #   crit=None: 该条声明了 unprovable, 不许有认领者。
-    adv, why = cmd_bank.event_advanced(post_evt, pre_evt, t0)
+    adv, why = commands.event_advanced(post_evt, pre_evt, t0)
     ctx.J.add("电表清零记录 %s" % ("落了" if adv else "未新增"), True if adv else None, why,
               crit=None, falsify="清零受理了却没落记录 ⇒ 与『永久记录必落』不符")
     # 判据④: 黑盒(分水岭在不在) × 白盒(:9247 的 id 是哪个分区) 是否自洽
-    ctx.take([application.clear_meter.clear_library_evidence(pre_prg, post_prg, application.clear_meter.clear_partition(wb_id),
+    ctx.take([application.mixed.clear_meter.clear_library_evidence(pre_prg, post_prg, application.mixed.clear_meter.clear_partition(wb_id),
                                               tag="记录库清空范围(黑盒×白盒)")])
     # 判据③ ×2: 结算/小时冻结 序号 清前→清后
     for s, name in ((SUB_SETTLE, "结算"), (SUB_HOUR, "小时")):
-        ctx.take([application.clear_meter.clear_freeze_evidence(name, pre_frz[s], post_frz[s], tag="%s冻结被清" % name)])
+        ctx.take([application.mixed.clear_meter.clear_freeze_evidence(name, pre_frz[s], post_frz[s], tag="%s冻结被清" % name)])
     # 判据②: 电量归零(0 负载台面上本就没有区分力, 库里会如实记未证)
-    ctx.take([application.clear_meter.clear_elec_evidence(pre_elec, post_elec, ELEC_DI)])
+    ctx.take([application.mixed.clear_meter.clear_elec_evidence(pre_elec, post_elec, ELEC_DI)])
     # 第 3 步余下的参数量(六样 OAD + 需量): 逐样一条只进日志, 合起来那条认领判据 ⑥
     _oad_rows(pre_oad, post_oad, ctx, pre_dmd, post_dmd)
 
@@ -237,10 +240,10 @@ def part_clear(ctx):
     # 必须排在 post_prg **之后**(本步自己会新增『编程』记录, 早做就把判据④ 的分水岭污染了)。
     # 触发 = 写结算日再写回(库动词自带恢复, 表无净变); 写库判定只有 comSta==OK_FRAME
     # (DLT645App.c:2926), 与判据① 那些准入条件无关 ⇒ 不需任何密钥。
-    pre_prog2 = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)
-    write_ok, _d0 = cmd_bank.billday_rw_roundtrip(ctx.ser)
-    post_prog2 = cmd_bank.read_event_row(ctx.ser, EVENT_KEEP, 1)
-    ctx.take([application.clear_meter.clear_rebuild_evidence(pre_prog2, write_ok, post_prog2,
+    pre_prog2 = commands.read_event_row(ctx.ser, EVENT_KEEP, 1)
+    write_ok, _d0 = commands.billday_rw_roundtrip(ctx.ser)
+    post_prog2 = commands.read_event_row(ctx.ser, EVENT_KEEP, 1)
+    ctx.take([application.mixed.clear_meter.clear_rebuild_evidence(pre_prog2, write_ok, post_prog2,
                                               tag="清后记录库重建(写参量→读编程记录)")])
 
 
@@ -251,7 +254,7 @@ def _banner():
 if __name__ == "__main__":
     raise SystemExit(trial.run_subitem(
         "5-4 电表清零(电量/需量/冻结被清, 清零事件永久保留)",
-        application.clear_meter.clear_meter_criteria,
+        application.mixed.clear_meter.clear_meter_criteria,
         name="5_4_clear_meter",
         parts=[("5-4 清零段", part_clear)],
         gdb=breakpoint, banner=_banner(),

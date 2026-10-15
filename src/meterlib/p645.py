@@ -13,9 +13,9 @@ AA80 为什么在这里(而不是独立成第三个协议文件)
 
 不在这里的东西(有意, 不是漏)
 ----------------------------
-  · 串口怎么开、怎么收发             -> `common/portsel.py`(传输层, 与协议无关)
-  · "这个口后面是不是本表"           -> `meterlib/p698.py`(要靠发一条 698 读时钟帧证明)
-  · 读回怎么判过 / 用例怎么拼 / 记录怎么落库 -> `meterlib/cmd_bank.py`(语义层与用例层)
+  · 串口怎么开、怎么收发             -> `meterlib/transport.py`(传输层, 与协议无关)
+  · "这个口后面是不是本表"           -> `meterlib/session.py`(注册读钟探活，transport调用)
+  · 读回怎么判过 / 用例怎么拼 / 记录怎么落库 -> `application/mixed/commands.py`(语义层与用例层)
   · 冻结/事件记录的对象号与记录 OAD  -> `meterlib/p698.py`(那些是 698 的对象模型)
 
 运行(在 帧收发基础/src 下, 与其他 `python -m` 同规矩):
@@ -24,16 +24,19 @@ AA80 为什么在这里(而不是独立成第三个协议文件)
 import sys
 
 
-# 画像经**中立层**取, 不 import project(2026-09-10 阶段二)。用 Proxy 而不是 `P = profile.current()`:
-# 本模块在**模块级**取画像(TABLE_ADDR), 直接取会在 import 期把画像冻住, 且强依赖"先 import project
-# 再 import meterlib"。代理每次访问现取。没有画像时 TABLE_ADDR 是 None 而不是抛 —— 645 的组帧与
-# 校验是**通用协议知识**, 不该因为"手上没有某块表"就 import 不进来(与 p698 的 ADDR_698 同一条边界)。
-from common import profile
-from common import loglabel          # 协议词表 + Frame(协议随帧走, 见 loglabel 模块头)
-P = profile.Proxy()
+from common import profile, loglabel
 
-# 本表 645 绝对地址(画像单一源); 无画像时 None, 同 p698.ADDR_698
-TABLE_ADDR = profile.get("TABLE_ADDR")
+
+def table_address():
+    return profile.get('TABLE_ADDR')
+
+
+def __getattr__(name):
+    if name == 'TABLE_ADDR':
+        return table_address()
+    raise AttributeError(name)
+
+
 BROADCAST_ADDR = b"\x99" * 6      # 645 广播地址(协议标准, 通用)
 
 
@@ -83,12 +86,12 @@ def validate_645(b, allow_fe=True):
 def check_645_addr(a, want=None):
     """地址是不是本表. 逐字节照固件 DLT645Link.c:92(Check_ComAddr): 本表 / 6×99 / 6×AA / 逐字节 AA 通配。
     固件发应答时 `Get_MeterAddr` 把地址域改写成表自己的号(:572), 所以应答地址恒等于本表号 ⇒ 可判。
-    `want=None` 取画像本表号; 画像没加载(TABLE_ADDR is None)时无从判 ⇒ 放行(不拿"不知道"当"错")。"""
+    `want=None` 取画像本表号; 画像没加载(table_address() is None)时无从判 ⇒ 放行(不拿"不知道"当"错")。"""
     a = bytes(a)
     if len(a) != 6:
         return False, "地址 %s 非 6 字节" % a.hex(" ").upper()
     if want is None:
-        want = TABLE_ADDR
+        want = table_address()
     if want is None:
         return True, ""
     want = bytes(want)
@@ -102,27 +105,27 @@ def check_645_addr(a, want=None):
 # 时钟/电能/温度这几条是"本表可直接读回"的标准量, 语义名固定、DI 固定, 故收在协议层。
 def read_time645_dt():
     """645 读 日期时间 DI 0400010C -> 应答7B BCD [秒分时周日月年]."""
-    return frame_645(0x11, bytes.fromhex("0C 01 00 04"), addr=TABLE_ADDR)
+    return frame_645(0x11, bytes.fromhex("0C 01 00 04"), addr=table_address())
 
 
 def read_time645_date():
     """645 读 日期及星期 DI 04000101 -> [周日月年]."""
-    return frame_645(0x11, bytes.fromhex("01 01 00 04"), addr=TABLE_ADDR)
+    return frame_645(0x11, bytes.fromhex("01 01 00 04"), addr=table_address())
 
 
 def read_time645_time():
     """645 读 时间 DI 04000102 -> [秒分时]."""
-    return frame_645(0x11, bytes.fromhex("02 01 00 04"), addr=TABLE_ADDR)
+    return frame_645(0x11, bytes.fromhex("02 01 00 04"), addr=table_address())
 
 
 def read_elect645_total():
     """645 读 组合有功总电能 DI 00000000 (管理芯镜像值 == 计量芯 Watch)."""
-    return frame_645(0x11, bytes.fromhex("00 00 00 00"), addr=TABLE_ADDR)
+    return frame_645(0x11, bytes.fromhex("00 00 00 00"), addr=table_address())
 
 
 def read_temp645_e0():
     """645 0xE0 厂商读温度(子码 E0800007, 本地实现, s16 LE)."""
-    return frame_645(0x11, bytes.fromhex("07 00 80 E0"), addr=TABLE_ADDR)
+    return frame_645(0x11, bytes.fromhex("07 00 80 E0"), addr=table_address())
 
 
 # ============================ AA80 直读入口(645 的一个寻址模式, 不是第三个协议) ============================
@@ -157,7 +160,7 @@ def read_aa80_645(region, addr, length, table_addr=None):
     length = max(1, min(AA80_MAX_LEN, int(length)))
     pl = bytes([region, 0xAA, 0x80, 0x04]) + int(addr).to_bytes(4, "little") + bytes([length])
     # 全仓唯一一处 645 封装但要单列协议格的: 读私有 RAM/FLASH 区, 见 frame_645 的 docstring
-    return frame_645(0x11, pl, addr=(table_addr or TABLE_ADDR), proto=loglabel.PROTO_AA80)
+    return frame_645(0x11, pl, addr=(table_addr or table_address()), proto=loglabel.PROTO_AA80)
 
 
 # ============================ 应答解码 ============================
@@ -271,6 +274,37 @@ def main(argv=None):
     print("== meterlib.p645 离线自检(不开串口) ==")
     ok = selftest()
     return 0 if ok else 1
+
+
+# 对象/指令定义迁入；来源为原工程画像引用的固件表，不代表实表逐项通过。
+SV_DI_VER = "04CC0000"
+
+SV_DI_FAC = "E1000000"
+
+CLR_EV_DIS_ALL = 0xFFFFFFFF
+
+CLR_EV_DIS_SAVED = 0x43000500
+
+CLR_EV_DIS_PART = 0x033000FF
+
+RELAY_CMD_R = {0x1A: "拉闸", 0x1B: "允许合闸", 0x1C: "直接合闸", 0x1D: "预跳闸1", 0x1E: "预跳闸2",
+               0x3A: "保电", 0x3B: "保电解除", 0x2A: "报警", 0x2B: "报警解除"}
+
+KP_CMD_OFF = 0x1A
+
+KP_CMD_INDIR = 0x1B
+
+KP_CMD_ON = 0x1C
+
+KP_CMD_OFF1 = 0x1D
+
+KP_CMD_OFF2 = 0x1E
+
+KP_CMD_KEEP = 0x3A
+
+KP_CMD_KEEPOFF = 0x3B
+
+KP_STA3_DI = "04000503"
 
 
 if __name__ == "__main__":
