@@ -1,3 +1,5 @@
-"""串口业务：设备接口、配置、冻结、时钟和事件。"""
+"""串口业务服务：按领域组织，操作证据统一由operations返回。"""
 
-__all__ = ["meter", "configs", "freezes", "clocks", "events", "bluetooth", "plc", "mixed"]
+__all__ = ["meter", "operations", "objects", "result", "energy", "freezes",
+           "events", "rs485", "modules", "bluetooth", "plc", "services",
+           "debug", "services_debug"]

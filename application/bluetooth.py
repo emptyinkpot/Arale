@@ -1,8 +1,10 @@
 """Q/ND 10902 39/41-2023蓝牙基础操作与字段解析；每个基础操作发送一次请求。"""
+from application.result import recorded
 from copy import deepcopy
-import time
 from uuid import UUID
 
+from application import objects as _objects698
+from application.operations import collection, failed, operation
 from meterlib import p698 as p
 
 AD_FLAGS = 0x01  # Bluetooth GAP：广播标志
@@ -104,24 +106,24 @@ def _decode_list(oad, raw, diagnostics):
     decoded = []
     for i, item in enumerate(rows):
         path = f'$[{i}]'
-        if oad == p.OAD_BLE_MODULES:
+        if oad == _objects698.OAD_BLE_MODULES:
             index, module, password, mode, serial = _structure(item, 5, path)
             row = dict(index=field(index, p.D_Unsigned, path+'.index', low=1, high=255),
                 info=info(module, path+'.info'),
                 password=field(password, p.D_VisibleString, path+'.password', size=6),
                 pairing_mode=field(mode, p.D_Enum, path+'.pairing_mode', low=0, high=3),
                 serial=field(serial, p.D_OctetString, path+'.serial', size=20))
-        elif oad in (p.OAD_BLE_SLAVES, p.OAD_BLE_LOCKS):
+        elif oad in (_objects698.OAD_BLE_SLAVES, _objects698.OAD_BLE_LOCKS):
             mac, asset = _structure(item, 2, path)
             row = dict(mac=field(mac, p.D_OctetString, path+'.mac', size=6),
                 asset=field(asset, p.D_OctetString, path+'.asset',
-                            size=11 if oad == p.OAD_BLE_LOCKS else None, maximum=32))
-        elif oad == p.OAD_BLE_CONNECTIONS:
+                            size=11 if oad == _objects698.OAD_BLE_LOCKS else None, maximum=32))
+        elif oad == _objects698.OAD_BLE_CONNECTIONS:
             address, masters, slaves = _structure(item, 3, path)
             row = dict(port=port(address, path+'.port'),
                 masters=[info(v, f'{path}.masters[{j}]') for j,v in enumerate(_field(masters,p.D_Array,path+'.masters'))],
                 slaves=[info(v, f'{path}.slaves[{j}]') for j,v in enumerate(_field(slaves,p.D_Array,path+'.slaves'))])
-        elif oad == p.OAD_BLE_PARAMETERS:
+        elif oad == _objects698.OAD_BLE_PARAMETERS:
             address, power, adv, scan = _structure(item, 4, path)
             row = dict(port=port(address, path+'.port'),
                 power=field(power,p.D_Unsigned,path+'.power',low=0,high=4),
@@ -135,69 +137,31 @@ def _decode_list(oad, raw, diagnostics):
     return decoded
 
 
-def _exchange(meter, operation, address, value=None, *, timetag=None, timeout=3.0, quiet=False):
-    """执行一次事务；保留实收DAR、Data、原帧和解析诊断。"""
-    request = p.encode_request(operation, 0, address, value=value, timetag=timetag)
-    started = time.monotonic()
-    result = dict(operation=operation, address=address, request_apdu=request,
-        tx_frames=[], rx_frames=[], response_apdu=None, response_choice=None,
-        response=None, dar=None, raw=None, decoded=None, diagnostics=[], error=None)
-    trace = None
-    try:
-        response = result['response'] = meter.exchange(request, timeout=timeout, quiet=quiet)
-        trace = response.get('transaction')
-        result['response_apdu'] = response.get('apdu')
-        if operation == 'read' and response.get('service_code') != p.C_ErrorResponse:
-            raw = result['raw'] = response['values'][address]
-            if isinstance(raw, p.ReadError):
-                result.update(response_choice='DAR', dar=raw.dar)
-            else:
-                result['response_choice'] = 'Data'
-                if raw != (p.D_NULL, None):
-                    try:
-                        result['decoded'] = _decode_list(address, raw, result['diagnostics'])
-                    except SchemaError as exc:
-                        result['diagnostics'].append(exc.diagnostic)
-        else:
-            result.update(response_choice='DAR', dar=response.get('dar'))
-            result['raw'] = response.get('data')
-    except Exception as exc:
-        trace = getattr(exc, 'transaction', None)
-        result.update(error=dict(type=type(exc).__name__, message=str(exc)), dar=getattr(exc,'dar',None))
-        diagnostic = dict(kind='protocol' if isinstance(exc,p.ProtocolError) else 'transport', message=str(exc))
-        for key in ('offset', 'required_size', 'available_size', 'data_offset', 'type_tag', 'input_bytes'):
-            if hasattr(exc, key):
-                diagnostic[key] = getattr(exc, key)
-        result['diagnostics'].append(diagnostic)
-    finally:
-        if trace is not None:
-            result['transaction'] = trace
-            result.update(request_apdu=trace.get('request_apdu', request),
-                          tx_frames=trace['tx_frames'], rx_frames=trace['rx_frames'])
-            if result['response_apdu'] is None:
-                result['response_apdu'] = trace.get('response_apdu')
-        result['elapsed'] = round(time.monotonic()-started,6)
-    return result
 
 
-def read_modules(meter, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'read', p.OAD_BLE_MODULES, timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def read_modules(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'read', _objects698.OAD_BLE_MODULES, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def read_slaves(meter, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'read', p.OAD_BLE_SLAVES, timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def read_slaves(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'read', _objects698.OAD_BLE_SLAVES, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def read_connections(meter, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'read', p.OAD_BLE_CONNECTIONS, timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def read_connections(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'read', _objects698.OAD_BLE_CONNECTIONS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def read_parameters(meter, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'read', p.OAD_BLE_PARAMETERS, timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def read_parameters(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'read', _objects698.OAD_BLE_PARAMETERS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def read_locks(meter, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'read', p.OAD_BLE_LOCKS, timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def read_locks(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'read', _objects698.OAD_BLE_LOCKS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 def _devices_value(devices, locks=False):
@@ -209,13 +173,15 @@ def _devices_value(devices, locks=False):
     return p.D_Array, rows
 
 
-def write_slaves(meter, devices, *, timeout=3.0, quiet=False, timetag=None):
+@recorded
+def write_slaves(meter, devices, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """写从机MAC及资产号，允许FF/F1特殊地址供脚本验证初始化行为。"""
-    return _exchange(meter, 'write', p.OAD_BLE_SLAVES, _devices_value(devices), timeout=timeout, quiet=quiet, timetag=timetag)
+    return operation(meter, 'write', _objects698.OAD_BLE_SLAVES, _devices_value(devices), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def write_locks(meter, devices, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'write', p.OAD_BLE_LOCKS, _devices_value(devices, locks=True), timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def write_locks(meter, devices, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'write', _objects698.OAD_BLE_LOCKS, _devices_value(devices, locks=True), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 def _parameters_value(parameters):
@@ -232,34 +198,38 @@ def _parameters_value(parameters):
     return p.D_Array, rows
 
 
-def write_parameters(meter, parameters, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'write', p.OAD_BLE_PARAMETERS, _parameters_value(parameters), timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def write_parameters(meter, parameters, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'write', _objects698.OAD_BLE_PARAMETERS, _parameters_value(parameters), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def set_enabled(meter, enabled, *, minutes=p.BLE_ENABLE_UNLIMITED, index=1, timeout=3.0, quiet=False, timetag=None):
+@recorded
+def set_enabled(meter, enabled, *, minutes=_objects698.BLE_ENABLE_UNLIMITED, index=1, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """开启或关闭端口；生效、广播消失及参数保持由脚本观察。"""
     if type(enabled) is not bool:
         raise ValueError('enabled使用bool')
     _integer(index, 1, 1, '规范蓝牙端口序号')
     duration = _integer(minutes, 1, 255, '授权分钟数') if enabled else 0
-    return _exchange(meter, 'action', p.OMD_BLE_ENABLE,
-                     (p.D_Struct, [(p.D_Unsigned, index), (p.D_Unsigned, duration)]), timeout=timeout, quiet=quiet, timetag=timetag)
+    return operation(meter, 'action', _objects698.OMD_BLE_ENABLE,
+                     (p.D_Struct, [(p.D_Unsigned, index), (p.D_Unsigned, duration)]), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def reset_port(meter, port=p.OAD_BLE_PORT, *, timeout=3.0, quiet=False, timetag=None):
-    return _exchange(meter, 'action', p.OMD_BLE_RESET, (p.D_OAD, _port(port)), timeout=timeout, quiet=quiet, timetag=timetag)
+@recorded
+def reset_port(meter, port=_objects698.OAD_BLE_PORT, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'action', _objects698.OMD_BLE_RESET, (p.D_OAD, _port(port)), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def update_password(meter, password, *, port=p.OAD_BLE_PORT, timeout=3.0, quiet=False, timetag=None):
+@recorded
+def update_password(meter, password, *, port=_objects698.OAD_BLE_PORT, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """更新固定6字节ASCII密码；认证由已有698安全会话处理。"""
     value = (p.D_Struct, [(p.D_OAD, _port(port)), (p.D_VisibleString, _text(password, size=6))])
-    return _exchange(meter, 'action', p.OMD_BLE_PASSWORD, value, timeout=timeout, quiet=quiet, timetag=timetag)
+    return operation(meter, 'action', _objects698.OMD_BLE_PASSWORD, value, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def calibration_value(pulse, meter_address, channels, *, port=p.OAD_BLE_PORT,
-                      interval_ms=2, power=p.BLE_POWER_0_DBM):
+def calibration_value(pulse, meter_address, channels, *, port=_objects698.OAD_BLE_PORT,
+                      interval_ms=2, power=_objects698.BLE_POWER_0_DBM):
     """校验并编码六字段检定Data，不执行通信。"""
-    if type(pulse) is not int or pulse not in (*range(7), p.BLE_PULSE_EXIT):
+    if type(pulse) is not int or pulse not in (*range(7), _objects698.BLE_PULSE_EXIT):
         raise ValueError('脉冲类型使用规范枚举0～6或255')
     channels = list(channels)
     if not 1 <= len(channels) <= 5:
@@ -271,52 +241,60 @@ def calibration_value(pulse, meter_address, channels, *, port=p.OAD_BLE_PORT,
         (p.D_Array, [(p.D_LongUnsigned, _integer(ch, 2402, 2480, '信道MHz')) for ch in channels])])
 
 
-def configure_calibration(meter, pulse, meter_address, channels, *, port=p.OAD_BLE_PORT,
-                          interval_ms=2, power=p.BLE_POWER_0_DBM, timeout=3.0, quiet=False, timetag=None):
+@recorded
+def configure_calibration(meter, pulse, meter_address, channels, *, port=_objects698.OAD_BLE_PORT,
+                          interval_ms=2, power=_objects698.BLE_POWER_0_DBM, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """发送完整六字段检定参数；255退出仍使用同一参数结构。"""
     value = calibration_value(pulse, meter_address, channels, port=port,
                               interval_ms=interval_ms, power=power)
-    return _exchange(meter, 'action', p.OMD_BLE_CALIBRATION, value, timeout=timeout, quiet=quiet, timetag=timetag)
+    return operation(meter, 'action', _objects698.OMD_BLE_CALIBRATION, value, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def snapshot_config(meter, *, timeout=3.0, quiet=False, timetag=None):
+@recorded
+def snapshot_config(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """保存可写列表/工作参数；启停剩余时长没有可读属性，单独标明。"""
-    return dict(entries={oad: _exchange(meter, 'read', oad, timeout=timeout, quiet=quiet, timetag=timetag) for oad in
-        (p.OAD_BLE_SLAVES, p.OAD_BLE_PARAMETERS, p.OAD_BLE_LOCKS)},
-        enable_state=None, enable_state_reason='规范未提供启停剩余授权时长读取属性')
+    entries = {oad: operation(meter, 'read', oad, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list) for oad in
+        (_objects698.OAD_BLE_SLAVES, _objects698.OAD_BLE_PARAMETERS, _objects698.OAD_BLE_LOCKS)}
+    return collection(dict(entries=entries, enable_state=None,
+        enable_state_reason='规范未提供启停剩余授权时长读取属性'), entries.values())
 
 
-def restore_config(meter, snapshot, *, timeout=3.0, quiet=False, timetag=None):
+@recorded
+def restore_config(meter, snapshot, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """批量发送快照中的可写配置；读回由调用方显式执行。"""
-    rows = []
-    writers = {p.OAD_BLE_SLAVES: lambda v: _devices_value(v),
-               p.OAD_BLE_LOCKS: lambda v: _devices_value(v, locks=True),
-               p.OAD_BLE_PARAMETERS: _parameters_value}
-    for oad, saved in snapshot.get('entries', {}).items():
+    rows, steps = [], []
+    writers = {_objects698.OAD_BLE_SLAVES: lambda v: _devices_value(v),
+               _objects698.OAD_BLE_LOCKS: lambda v: _devices_value(v, locks=True),
+               _objects698.OAD_BLE_PARAMETERS: _parameters_value}
+    for oad, saved in snapshot['data']['entries'].items():
         row = dict(address=oad, response=None)
         try:
             if oad not in writers:
                 raise ValueError('快照地址不在可写范围')
-            if saved.get('response_choice') != 'Data' or saved.get('raw') in (None, (p.D_NULL,None)):
+            if failed(saved) or saved.get('response_choice') != 'Data' or saved.get('raw') in (None, (p.D_NULL,None)):
                 raise ValueError('快照未取得可恢复的Data')
             diagnostics = []
             decoded = _decode_list(oad, deepcopy(saved['raw']), diagnostics)
             if diagnostics:
                 raise ValueError(f'快照值超出规范范围: {diagnostics}')
             value = writers[oad](decoded)
-            row['response'] = _exchange(meter,'write',oad,value,timeout=timeout,quiet=quiet,timetag=timetag)
+            row['response'] = operation(meter,'write',oad,value,chip=chip,timeout=timeout,quiet=quiet,timetag=timetag, decoder=_decode_list)
+            steps.append(row['response'])
         except (ValueError,TypeError,KeyError) as exc:
             row['skip_reason'] = str(exc)
         rows.append(row)
-    return rows
+    incomplete = any(row.get('skip_reason') or failed(row['response']) for row in rows)
+    return collection(rows, steps, stopped=incomplete,
+                      reason='部分配置未恢复，详见逐项应答或跳过原因' if incomplete else None)
 
 
-def configure_port(meter, description, mac, *, port=p.OAD_BLE_PORT, timeout=3.0, quiet=False, timetag=None):
+@recorded
+def configure_port(meter, description, mac, *, port=_objects698.OAD_BLE_PORT, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """表28方法127；规范注明电表暂不支持，是否发送由调用方决定。"""
     info = (p.D_Struct, [(p.D_VisibleString, _text(description, maximum=32)),
                         (p.D_OctetString, _octets(mac,size=6))])
     value = (p.D_Struct, [(p.D_OAD,_port(port)),info])
-    return _exchange(meter,'action',p.OMD_BLE_CONFIGURE_PORT,value,timeout=timeout,quiet=quiet,timetag=timetag)
+    return operation(meter,'action',_objects698.OMD_BLE_CONFIGURE_PORT,value,chip=chip,timeout=timeout,quiet=quiet,timetag=timetag, decoder=_decode_list)
 
 
 def mac_from_meter_address(address, device_type=DEVICE_METER):

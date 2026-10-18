@@ -8,7 +8,15 @@
 跑法: `python project/tests/_test_5_2_overload.py`(要接 J-Link; 没接照样跑, 白盒那几条记未证)。
 结论怎么读: 账本末行「判据: 满足 n/N」; 每条判据的 falsify 在 `overload_criteria`。
 """
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from functools import partial
+from common import judge
+from application import execution
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.event_rows
+import application.services_debug.events
 
 # ---- 断点: 模块级**字面量元组** ----
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 这两个名字逐条对源码
@@ -86,8 +94,8 @@ def part_overload(ctx):
     #   `CB.ovl_inject_allow()`(下面 `session_kw` 那句)就是从它们推出来的白名单。
     #   再递一份进来 = 同一件事有两个事实源, 而两者一旦分叉, 白名单会放行一个表里没有的表达式,
     #   `Session.inject()` 当场抛 `GdbError`(精确串匹配), 现象却是"注入没做"。
-    run = application.mixed.events.EvtRun(
-        ctx.ser, application.mixed.events.OVL_SPEC, wb=wb, wb_waived=ctx.waived,
+    run = application.services_debug.events.EvtRun(
+        ctx.ser, application.services_debug.events.OVL_SPEC, wb=wb, wb_waived=ctx.waived,
         wait=WAIT, sample_gap=SAMPLE_GAP, nat_timeout=NAT_TIMEOUT, jump_timeout=JUMP_TIMEOUT,
         bp_judge=("line", "TaskMetering.c", 1882), bp_call=("prev", "Chk_OverLoad", "Recd_OverLoad", 1), bp_wrs=("prev", "Recd_OverLoad", "Write_RecdData", 1), bp_wre=("prev", "Recd_OverLoad", "Write_RecdData", 3), bp_guard=("call", "Recd_OverLoad", "Read_RecdData", 1),
         judge_vars=("g_SFlag", "g_PowP[0]", "g_EventSet.OverLoadPlower", "g_EventSet.OverLoadDelay",               "g_EventSta[21]", "g_EventTmr[21]", "g_EventFlg[21]"), call_vars=("i", "delay"), wrs_vars=("idx", "id", "buff", "g_EngyData", "g_EventSec[21]"), wre_vars=("idx", "id", "buff", "g_EventSec[21]"),
@@ -134,24 +142,24 @@ def _burst(ctx, g):
       那是**固件不满足规范**, 这一条就该判 FAIL(见 `overload_criteria` 那条注)。
     """
     ser = ctx.ser
-    cnt0 = application.mixed.event_rows.event_area_count(ser, application.mixed.events.EVENT_OVERLOAD_CODE, wait=WAIT)
-    seq0 = (commands.read_event_row(ser, application.mixed.events.EVENT_OVERLOAD_CODE, NUM_OVERLOAD, wait=WAIT) or {}).get("seq")
+    cnt0 = application.services_debug.event_rows.event_area_count(ser, application.services_debug.events.EVENT_CODE_OVERLOAD, wait=WAIT)
+    seq0 = (commands.read_event_row(ser, application.services_debug.events.EVENT_CODE_OVERLOAD, NUM_OVERLOAD, wait=WAIT) or {}).get("seq")
     n_fire = 0
     for k in range(1, N_BURST + 1):
         if g is None:
             break
         r = breakpoint.inject_hold(
-            g, ("line", "TaskMetering.c", 1882), application.mixed.events.OVL_INJ_ON_FAST, application.mixed.events.EVT_LAND_TICKS,
+            g, ("line", "TaskMetering.c", 1882), application.services_debug.events.OVL_INJ_ON_FAST, application.services_debug.events.EVT_LAND_TICKS,
             at_vars=("g_SFlag", "g_PowP[0]", "g_EventSet.OverLoadPlower", "g_EventSet.OverLoadDelay",               "g_EventSta[21]", "g_EventTmr[21]", "g_EventFlg[21]"), watch=("prev", "Chk_OverLoad", "Recd_OverLoad", 1), watch_vars=("i", "delay"),
-            watch_timeout=application.mixed.events.EVT_HOLD_WATCH, budget=BURST_WAIT,
+            watch_timeout=application.services_debug.events.EVT_HOLD_WATCH, budget=BURST_WAIT,
             label="断[A] 连造第 %d/%d 回: 注入 %s ⇒ 等调用点 %s"
-                  % (k, N_BURST, application.mixed.events.OVL_SPEC["on_txt"], breakpoint.text(("prev", "Chk_OverLoad", "Recd_OverLoad", 1))))
+                  % (k, N_BURST, application.services_debug.events.OVL_SPEC["on_txt"], breakpoint.text(("prev", "Chk_OverLoad", "Recd_OverLoad", 1))))
         if (r or {}).get("ok") is True:
             n_fire += 1
         else:
             print("      连造第 %d/%d 回没停到调用点 —— 这一回没做成" % (k, N_BURST))
-    cnt1 = application.mixed.event_rows.event_area_count(ser, application.mixed.events.EVENT_OVERLOAD_CODE, wait=WAIT)
-    seq1 = (commands.read_event_row(ser, application.mixed.events.EVENT_OVERLOAD_CODE, NUM_OVERLOAD, wait=WAIT) or {}).get("seq")
+    cnt1 = application.services_debug.event_rows.event_area_count(ser, application.services_debug.events.EVENT_CODE_OVERLOAD, wait=WAIT)
+    seq1 = (commands.read_event_row(ser, application.services_debug.events.EVENT_CODE_OVERLOAD, NUM_OVERLOAD, wait=WAIT) or {}).get("seq")
     # 「最早那条被顶掉」= 第 NUM_OVERLOAD 条的序号换了一个。两个序号缺一个 ⇒ 没读数(不判)。
     replaced = None if (seq0 is None or seq1 is None) else (seq1 != seq0)
     ok, why = None, None
@@ -181,17 +189,17 @@ def _banner():
             "@%d 拍上限, 参数区一个字节都不动; "
             "白盒停 %s(调用点/读 delay)/%s(「记录开始」写库位置)/%s(「记录结束」写库位置)"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
-               breakpoint.text(("line", "TaskMetering.c", 1882)), len(application.mixed.events.OVL_INJ_ON), application.mixed.events.EVT_HOLD_TICKS,
+               breakpoint.text(("line", "TaskMetering.c", 1882)), len(application.services_debug.events.OVL_INJ_ON), application.services_debug.events.EVT_HOLD_TICKS,
                breakpoint.text(("prev", "Chk_OverLoad", "Recd_OverLoad", 1)), breakpoint.text(("prev", "Recd_OverLoad", "Write_RecdData", 1)), breakpoint.text(("prev", "Recd_OverLoad", "Write_RecdData", 3))))
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "5-2 事件记录·过载(发生走「记录开始」支/恢复补进上一行/去抖秒数/时标/电量快照取自 g_EngyData)",
-        application.mixed.events.overload_criteria,
+        application.services_debug.events.overload_criteria,
         name="5_2_overload",
         parts=[("5-2 过载事件段", part_overload)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.mixed.events.ovl_inject_allow())))
+                        inject_allow=application.services_debug.events.ovl_inject_allow())))

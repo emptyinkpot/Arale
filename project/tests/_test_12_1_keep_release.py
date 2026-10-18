@@ -1,5 +1,14 @@
 # -*- coding: utf-8 -*-
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from functools import partial
+from common import judge
+from application import execution
+from meterlib import watch
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.energy
+import application.services_debug.keep
+import application.services_debug.keep_698
 
 WAIT = 3.0                                # 每次 AA80 直读等应答的上限(秒)
 
@@ -56,9 +65,9 @@ def _pending(*done):
 
 def _stop_unproven(ctx, entries, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(application.mixed.energy.unproven_records(entries, why, FALSIFY))
+    ctx.J.extend(application.services_debug.energy.unproven_records(entries, why, FALSIFY))
     ctx.J.note("12-1 保电/解除段: 半途中止(这一次没做成) —— %s" % why)
-    raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
+    raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
 
 def _byte0(body):
@@ -69,13 +78,13 @@ def _byte0(body):
 def _read_state(ser, tag):
     """AA80 直读 `g_RelayCmd[0]` → 0..255 或 None(读不到)。"""
     v = _byte0(watch.watch_vars(ser, ["g_RelayCmd"], tag=tag, wait=WAIT).get("g_RelayCmd"))
-    print("   %s: g_RelayCmd[0]=%s" % (tag, application.mixed.keep.kp_state_txt(v)))
+    print("   %s: g_RelayCmd[0]=%s" % (tag, application.services_debug.keep.kp_state_txt(v)))
     return v
 
 
 def _read_ctrlstat(ser, tag):
     """AA80 直读 `g_CtrlStat` → `[1]` 那个字(2 字节小端) 或 None(读不到)。"""
-    v = application.mixed.keep.kp_ctrlstat_word(watch.watch_vars(ser, ["g_CtrlStat"], tag=tag, wait=WAIT).get("g_CtrlStat"))
+    v = application.services_debug.keep.kp_ctrlstat_word(watch.watch_vars(ser, ["g_CtrlStat"], tag=tag, wait=WAIT).get("g_CtrlStat"))
     print("   %s: g_CtrlStat[1]=%s" % (tag, "读不到" if v is None else "0x%04X" % v))
     return v
 
@@ -91,26 +100,26 @@ def _cmd_step698(ser, fire, omd, param, op_txt, label, *, crit, falsify, tagged=
     s_before = _read_state(ser, "%s · 前" % op_txt)
     tag = None
     if tagged:
-        tag = application.mixed.keep_698.keep698_timetag(ser, wait=WAIT)
+        tag = application.services_debug.keep_698.keep698_timetag(ser, wait=WAIT)
         if tag is None:
             return [], None
     if fire is not None:
-        hit = fire(("TaskRelay.c", 851), lambda: application.mixed.keep_698.keep698_send(ser, omd, param, timetag=tag, wait=WAIT, head=op_txt),
+        hit = fire(("TaskRelay.c", 851), lambda: application.services_debug.keep_698.keep698_send(ser, omd, param, timetag=tag, wait=WAIT, head=op_txt),
                    label="%s 698 %s → 停在 %s(读 cmd/newSta)"
                          % (label or op_txt, op_txt, breakpoint.text(("TaskRelay.c", 851))),
                    vars=("cmd", "newSta"), crit=crit, falsify=falsify)
         res = (hit or {}).get("result")
     else:
         hit = None
-        res = application.mixed.keep_698.keep698_send(ser, omd, param, timetag=tag, wait=WAIT, head=op_txt)
+        res = application.services_debug.keep_698.keep698_send(ser, omd, param, timetag=tag, wait=WAIT, head=op_txt)
     s_after = _read_state(ser, "%s · 后" % op_txt)
     ctrl = _read_ctrlstat(ser, "%s · 后" % op_txt)
-    step = application.mixed.keep_698.keep698_step_decode(omd, op_txt, res, s_before, s_after, ctrl, hit)
+    step = application.services_debug.keep_698.keep698_step_decode(omd, op_txt, res, s_before, s_after, ctrl, hit)
     print("   %s: DAR=%s | g_RelayCmd[0] %s→%s | g_CtrlStat[1]=%s | 断点 cmd=%s newSta=%s"
           % (op_txt, step["dar"], step["s_before_txt"], step["s_after_txt"],
              "读不到" if ctrl is None else "0x%04X" % ctrl,
              "读不到" if step["cmd_got"] is None else step["cmd_got"],
-             application.mixed.keep.kp_state_txt(step["new_sta"])))
+             application.services_debug.keep.kp_state_txt(step["new_sta"])))
     return ([hit] if hit is not None else []), step
 
 
@@ -131,28 +140,28 @@ def part_keep698(ctx):
     # 传 bpno 则撤不撤只由 `drop=` 管, 万一没命中就留在槽里 —— 那是"核被自己撂停、其后串口全哑"的来源。
     fire = partial(breakpoint.fire_hit, g) if g is not None else None
 
-    application.mixed.keep_698.keep698_intro(fire is not None, ctx.waived)     # 开场: 本次走哪两种观测
-    application.mixed.keep.keep_goto_factory(ser)                          # 进厂内(698 动作在厂内态下才过安全判定 :6412)
+    application.services_debug.keep_698.keep698_intro(fire is not None, ctx.waived)     # 开场: 本次走哪两种观测
+    application.services_debug.keep.keep_goto_factory(ser)                          # 进厂内(698 动作在厂内态下才过安全判定 :6412)
     s_pre = _read_state(ser, "基线")                    # 起始现态 g_RelayCmd[0](后面每步的现态基线)
     ctrl_pre = _read_ctrlstat(ser, "基线")              # 起始 g_CtrlStat[1](判⑤要拿它排除"基线已置")
-    application.mixed.keep.keep_read_sta3(ser, "基线")                      # 起始运行状态字3(只打印, 不作判据)
+    application.services_debug.keep.keep_read_sta3(ser, "基线")                      # 起始运行状态字3(只打印, 不作判据)
     if s_pre is None:
         _stop_unproven(ctx, _pending(), "AA80 读不到起始现态 g_RelayCmd[0] ⇒ 整轮没做成")
 
     # ---- 第③步(排在最先): 同一个 OMD、**不带时标**。时标闸该在这里把帧挡住 ----
-    _r3, st3 = _cmd_step698(ser, None, application.mixed.keep_698.KEEP698_OMD_ON, application.mixed.keep_698.KEEP698_NULL,
+    _r3, st3 = _cmd_step698(ser, None, application.services_debug.keep_698.KEEP698_OMD_ON, application.services_debug.keep_698.KEEP698_NULL,
                             "保电 Action 0x80017F(不带时标, 应被时标闸拒)", "",
                             crit="③", falsify=FALSIFY["③"], tagged=False)
     ctx.J.add("③ 698 这条入口的时标闸在起作用: 不带时标 ⇒ DAR_TimeStamp(32) 且 "
               "g_CtrlStat[1]==0x0004(ER_InvalidTmr 被归并成 ER_Password 那位), 命令状态不动",
-              *application.mixed.keep_698.keep698_judge_timetag(st3, s_pre), crit="③", falsify=FALSIFY["③"])
+              *application.services_debug.keep_698.keep698_judge_timetag(st3, s_pre), crit="③", falsify=FALSIFY["③"])
     if st3["dar"] == 3:
         _stop_unproven(ctx, _pending("③"),
                        "DAR_RefuseOp(3) = Action_Control :11758 的 `TAB_MeterSty.relay ∈ {TP_In,TP_Ex}` "
                        "那道闸拦下的 ⇒ 698 保电/解除在本表型上**结构不可达**")
 
     # ---- 第①步: 698 保电(0x80017F, 带时标)。表第 6 行每一列都是 7 或 9 ⇒ 从任意现态都应受理 ----
-    recs1, st1 = _cmd_step698(ser, fire, application.mixed.keep_698.KEEP698_OMD_ON, application.mixed.keep_698.KEEP698_NULL,
+    recs1, st1 = _cmd_step698(ser, fire, application.services_debug.keep_698.KEEP698_OMD_ON, application.services_debug.keep_698.KEEP698_NULL,
                               "保电 0x80017F(带时标)", "断[①]",
                               crit="①", falsify=FALSIFY["①命中"])
     if st1 is None:
@@ -160,15 +169,15 @@ def part_keep698(ctx):
     ctx.J.extend(recs1)                                # 断点那一次的记录(没会话时空)
     ctx.J.add("① 698 保电入口走通: 0x80017F 这一帧走到裁决层, cmd == CMD_InKeep(5), "
               "newSta ∈ 保电位两态",
-              *application.mixed.keep_698.keep698_judge_action(st1, application.mixed.keep.KP_CMD_ROW[application.mixed.keep.KP_CMD_KEEP], application.mixed.keep.KP_KP_STATES),
+              *application.services_debug.keep_698.keep698_judge_action(st1, application.services_debug.keep.KP_CMD_ROW[application.services_debug.keep.KP_CMD_KEEP], application.services_debug.keep.KP_KP_STATES),
               crit="①", obs=judge.DEBUG, falsify=FALSIFY["①"])
-    a_keep = application.mixed.keep.keep_read_sta3(ser, "保电态")           # 保电位应置 bit4(解除后由⑦一起比)
+    a_keep = application.services_debug.keep.keep_read_sta3(ser, "保电态")           # 保电位应置 bit4(解除后由⑦一起比)
     if st1["dar"] != 0:
         _stop_unproven(ctx, _pending("③", "①"),
                        "698 保电没受理(DAR=%s) ⇒ 保电态没造成, 其后三步按设计无从重复" % st1["dar"])
 
     # ---- 第④步: 保电态下 698 拉闸(0x800081)。表第 1 行在保电两列(idx 6/8)上都是 0 ⇒ 必被拦 ----
-    recs2, st2 = _cmd_step698(ser, fire, application.mixed.keep_698.KEEP698_OMD_DROP, application.mixed.keep_698.keep698_drop_param(),
+    recs2, st2 = _cmd_step698(ser, fire, application.services_debug.keep_698.KEEP698_OMD_DROP, application.services_debug.keep_698.keep698_drop_param(),
                               "拉闸 0x800081(保电态下, 应被拦)", "断[④]",
                               crit="④", falsify=FALSIFY["④命中"])
     if st2 is None:
@@ -176,15 +185,15 @@ def part_keep698(ctx):
     ctx.J.extend(recs2)
     ctx.J.add("④ 保电期间拉闸被拒: 线上 DAR_RefuseOp(3), 裁决定在 newSta==ST_Error0, "
               "且操作字解到拉闸那一行",
-              *application.mixed.keep_698.keep698_judge_action(st2, application.mixed.keep.KP_CMD_ROW[application.mixed.keep.KP_CMD_OFF], application.mixed.keep.KP_ST_ERROR0,
+              *application.services_debug.keep_698.keep698_judge_action(st2, application.services_debug.keep.KP_CMD_ROW[application.services_debug.keep.KP_CMD_OFF], application.services_debug.keep.KP_ST_ERROR0,
                                        dar_want=3),
               crit="④", obs=judge.DEBUG, falsify=FALSIFY["④"])
     ctx.J.add("⑤ 被拒的具体原因是 ER_RlyOffKeep(g_CtrlStat[1] bit5), 不是密码判定 bit2",
-              *application.mixed.keep.keep_judge_ctrlstat(st2, ctrl_pre), crit="⑤", falsify=FALSIFY["⑤"])
+              *application.services_debug.keep.keep_judge_ctrlstat(st2, ctrl_pre), crit="⑤", falsify=FALSIFY["⑤"])
 
     # ---- 第②步: 698 解除(0x800180, 带时标)。表第 7 行在保电两列上是 6/8 ⇒ 受理, 落回普通合闸态 ----
-    exp3 = application.mixed.keep.kp_expect(application.mixed.keep.KP_CMD_KEEPOFF, st2["s_after"])
-    recs3, st3b = _cmd_step698(ser, fire, application.mixed.keep_698.KEEP698_OMD_OFF, application.mixed.keep_698.KEEP698_NULL,
+    exp3 = application.services_debug.keep.kp_expect(application.services_debug.keep.KP_CMD_KEEPOFF, st2["s_after"])
+    recs3, st3b = _cmd_step698(ser, fire, application.services_debug.keep_698.KEEP698_OMD_OFF, application.services_debug.keep_698.KEEP698_NULL,
                                "解除 0x800180(带时标)", "断[②]",
                                crit="②", falsify=FALSIFY["②命中"])
     if st3b is None:
@@ -192,25 +201,25 @@ def part_keep698(ctx):
     ctx.J.extend(recs3)
     ctx.J.add("② 698 解除入口走通: 0x800180 这一帧走到裁决层, cmd == CMD_OutKeep(6), "
               "newSta 落回普通合闸态",
-              *application.mixed.keep_698.keep698_judge_action(st3b, application.mixed.keep.KP_CMD_ROW[application.mixed.keep.KP_CMD_KEEPOFF], exp3),
+              *application.services_debug.keep_698.keep698_judge_action(st3b, application.services_debug.keep.KP_CMD_ROW[application.services_debug.keep.KP_CMD_KEEPOFF], exp3),
               crit="②", obs=judge.DEBUG, falsify=FALSIFY["②"])
-    a_free = application.mixed.keep.keep_read_sta3(ser, "解除后")           # 保电位 bit4 应已清
+    a_free = application.services_debug.keep.keep_read_sta3(ser, "解除后")           # 保电位 bit4 应已清
     ctx.J.add("⑦ 保电位在运行状态字3 上置位(保电态时)、解除后清零",
-              *application.mixed.keep.keep_judge_sta3(a_keep, a_free), crit="⑦", falsify=FALSIFY["⑦"])
+              *application.services_debug.keep.keep_judge_sta3(a_keep, a_free), crit="⑦", falsify=FALSIFY["⑦"])
 
     # ---- 第⑥步: 拉闸(0x800081)。此时已在普通态 ⇒ 表第 1 行该列非 0 ⇒ 应放行 ----
-    exp4 = application.mixed.keep.kp_expect(application.mixed.keep.KP_CMD_OFF, st3b["s_after"])
-    recs4, st4 = _cmd_step698(ser, fire, application.mixed.keep_698.KEEP698_OMD_DROP, application.mixed.keep_698.keep698_drop_param(),
+    exp4 = application.services_debug.keep.kp_expect(application.services_debug.keep.KP_CMD_OFF, st3b["s_after"])
+    recs4, st4 = _cmd_step698(ser, fire, application.services_debug.keep_698.KEEP698_OMD_DROP, application.services_debug.keep_698.keep698_drop_param(),
                               "拉闸 0x800081(解除后, 应放行)", "断[⑥]",
                               crit="⑥", falsify=FALSIFY["⑥命中"])
     if st4 is None:
         _stop_unproven(ctx, _pending("③", "①", "④", "⑤", "②", "⑦"), "表钟读不出, 造不出时标")
     ctx.J.extend(recs4)
     ctx.J.add("⑥ 解除后拉闸放行: 线上 DAR_Success(0) 且裁决定在表值上(落的是表值, 不是「方向大致对」)",
-              *application.mixed.keep_698.keep698_judge_action(st4, application.mixed.keep.KP_CMD_ROW[application.mixed.keep.KP_CMD_OFF], exp4, dar_want=0),
+              *application.services_debug.keep_698.keep698_judge_action(st4, application.services_debug.keep.KP_CMD_ROW[application.services_debug.keep.KP_CMD_OFF], exp4, dar_want=0),
               crit="⑥", obs=judge.DEBUG, falsify=FALSIFY["⑥"])
 
-    application.mixed.keep_698.keep698_end_notes(fire is not None, ctx.waived)  # 收尾: 本次够不到的那两块
+    application.services_debug.keep_698.keep698_end_notes(fire is not None, ctx.waived)  # 收尾: 本次够不到的那两块
 
 
 def _banner():
@@ -220,9 +229,9 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "12-1 保电/解除(两条入口走通/时标闸/保电期间拉闸被拦/解除后放行/保电位上报)",
-        application.mixed.keep_698.keep698_criteria,
+        application.services_debug.keep_698.keep698_criteria,
         name="12_1_keep_release",
         parts=[("12-1 保电/解除段", part_keep698)],
         gdb=breakpoint, banner=_banner(),

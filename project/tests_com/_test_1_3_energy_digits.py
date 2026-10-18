@@ -5,12 +5,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
-import machine
 from common import runlog
 from common.console import ensure_utf8_stdout
+from application import operations as app_ops, meter as app_clocks, energy as app_energy, freezes as app_freezes
+from application import services as app_flows
 from application.meter import Meter
-from application.configs import configure_freeze
-from application.freezes import wait_record, collect_freezes
+from application.freezes import configure_freeze
 
 ENERGY = {
     '0010': '正向有功', '0020': '反向有功',
@@ -27,25 +27,19 @@ MANAGEMENT_FREEZES = (
 
 
 def digit_values(meter):
-    from decimal import Decimal
-    rows = meter.read_energy_digits(ENERGY)
-    reference = meter.read_values([oi + '0801' for oi in ENERGY], chip='计量芯')
+    rows = app_ops.require(app_flows.observe(app_energy.read_energy_comparison(meter, ENERGY)))["data"]
     for row in rows:
         row['电类'] = ENERGY[row['oi']]
-        other = reference.get(row['oi'] + '0801') if row['slot'] == 1 else None
-        row['metering_energy_6'] = other
-        own = row['energy_6_composed']
-        row['difference'] = own - other if isinstance(own, Decimal) and isinstance(other, Decimal) else None
         print('当前精度数据：', row, flush=True)
     return rows
 
 
 def frozen_digits(meter):
     print('边界前电量：', digit_values(meter), flush=True)
-    now = datetime.strptime(meter.read_clock(), '%Y-%m-%d %H:%M:%S')
+    now = datetime.strptime(app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter))), '%Y-%m-%d %H:%M:%S')
     periods = []
     for chip in ('管理芯', '计量芯'):
-        config = meter.freeze_config(2, chip)
+        config = app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, 2, chip=chip)))
         print('分钟冻结配置：', chip, config, flush=True)
         periods.extend(period for period, oad, _ in config
                        if oad[:4] in ENERGY and period > 0)
@@ -53,50 +47,50 @@ def frozen_digits(meter):
     while any(boundary.minute % period for period in periods):
         boundary += timedelta(minutes=1)
     stamp = boundary.strftime('%Y-%m-%d %H:%M:%S')
-    print('拨钟跨界：', meter.cross_time(boundary, chip='计量芯'), flush=True)
-    if wait_record(meter, '分钟', 2, stamp, ENERGY):
+    print('拨钟跨界：', app_ops.require(app_flows.observe(app_flows.cross_time(meter, boundary, chip='计量芯')))["data"], flush=True)
+    waited = app_flows.observe(app_flows.wait_record(meter, '分钟', 2, stamp, ENERGY))
+    if not waited['stopped'] and waited['data']['record'] is not None:
         print('边界后电量：', digit_values(meter), flush=True)
-
-
-
-
-
-
 
 
 def main():
     with Meter() as meter:
         state = None
         try:
-            print('进入厂内：', meter.enter_factory(), flush=True)
-            state = meter.snapshot(chips=('计量芯',))
+            entered = app_ops.decoded(app_flows.observe(meter.enter_factory())) is True
+            print('进入厂内：', entered, flush=True)
+            if not entered:
+                raise RuntimeError('未确认进入厂内模式，停止后续修改')
+            state = app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=('计量芯',))))["data"]
             for name, sub in MANAGEMENT_FREEZES:
                 try:
-                    print('冻结原关联配置：', name, meter.freeze_config(sub), flush=True)
+                    print('冻结原关联配置：', name, app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, sub))), flush=True)
                     desired = [oi + attr + '00' for oi in ENERGY for attr in ('04', '06')]
                     try:
                         print('冻结配置回读：', name,
-                              configure_freeze(meter, sub, oads=desired), flush=True)
+                              app_ops.require(app_flows.observe(configure_freeze(meter, sub, oads=desired))), flush=True)
                     except (ValueError, TimeoutError, RuntimeError) as exc:
                         print('冻结关联配置拒绝：', name, str(exc), flush=True)
-                    print('冻结实际关联配置：', name, meter.freeze_config(sub), flush=True)
+                    print('冻结实际关联配置：', name, app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, sub))), flush=True)
                 except (ValueError, TimeoutError) as exc:
                     print('冻结配置读取异常：', name, str(exc), flush=True)
             digit_values(meter)
-            pulses = meter.read_values(('41090200', '410A0200'))
+            pulses = app_ops.value_map(app_flows.observe(app_ops.read_values(meter, ('41090200', '410A0200'))))
             print('脉冲常数：', pulses, flush=True)
             try:
                 frozen_digits(meter)
             except (ValueError, TimeoutError, RuntimeError) as exc:
                 print('分钟冻结采集异常：', str(exc), flush=True)
-            collect_freezes(meter, MANAGEMENT_FREEZES, ENERGY)
+            app_flows.observe(app_flows.collect_freezes(meter, MANAGEMENT_FREEZES, ENERGY))
         except (ValueError, TimeoutError, RuntimeError) as exc:
             print('采集异常：', type(exc).__name__, str(exc), flush=True)
         finally:
-            if state is not None:
-                for label, _, detail in meter.restore(state):
-                    print('恢复回读：', label, detail, flush=True)
-            print('退出厂内：', meter.exit_factory(), flush=True)
+            try:
+                if state is not None:
+                    for row in app_flows.observe(app_flows.restore_state(meter, state))["data"]:
+                        print('恢复回读：', row, flush=True)
+            finally:
+                print('退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True)
 
 
 if __name__ == '__main__':

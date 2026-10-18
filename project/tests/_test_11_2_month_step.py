@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from functools import partial
+from application import execution
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.frez_monthstep
 
 # ---- 断点: 模块级**字面量元组** ----
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 这对名字逐条对源码
@@ -46,25 +51,25 @@ def part_month_step(ctx):
     if ctx.g is not None:
         gdbinit.build(ctx.g)
     wb = _wb(ctx)
-    application.mixed.frez_monthstep.month_step_intro(wb is not None, ctx.waived)              # 开场: 本段在造什么
+    application.services_debug.frez_monthstep.month_step_intro(wb is not None, ctx.waived)              # 开场: 本段在造什么
     ctx.enter_factory()                                        # 白盒基线读与 698 读都在厂内态下才稳
-    pre = application.mixed.frez_monthstep.month_step_read_row(ser, "基线")                     # 黑盒基线(第五步与它比)
-    ctx.J.extend(application.mixed.frez_monthstep.month_step_gate(wb, bp_gate=("TaskFreeze.c", 875), gate_vars=("TAB_MeterSty.style",)))      # ① 风格判定
+    pre = application.services_debug.frez_monthstep.month_step_read_row(ser, "基线")                     # 黑盒基线(第五步与它比)
+    ctx.J.extend(application.services_debug.frez_monthstep.month_step_gate(wb, bp_gate=("TaskFreeze.c", 875), gate_vars=("TAB_MeterSty.style",)))      # ① 风格判定
     # ② 的白盒半边: 普通分钟步进里月支写点不该命中(那趟固件在 :917 就 return)
-    ctx.J.extend(application.mixed.frez_monthstep.month_step_neg(wb, bp_month=("prev", "Check_BillFrezY", "Write_FrezData", 1), write_vars=("frezNum", "buff")))
+    ctx.J.extend(application.services_debug.frez_monthstep.month_step_neg(wb, bp_month=("prev", "Check_BillFrezY", "Write_FrezData", 1), write_vars=("frezNum", "buff")))
     # ②③ 第一趟: 停 :887 注入月形态 ⇒ 月支写点应命中, 命中那刻读 frezNum 按月差比
-    recs, r2 = application.mixed.frez_monthstep.month_step_leg_month(wb, bp_inj=("TaskFreeze.c", 887), bp_month=("prev", "Check_BillFrezY", "Write_FrezData", 1),
+    recs, r2 = application.services_debug.frez_monthstep.month_step_leg_month(wb, bp_inj=("TaskFreeze.c", 887), bp_month=("prev", "Check_BillFrezY", "Write_FrezData", 1),
                                        at_vars=("g_CurTime", "g_HisTime", "buff"), write_vars=("frezNum", "buff"),
-                                       assigns=application.mixed.frez_monthstep.MST_INJ_ASSIGN)
+                                       assigns=application.services_debug.frez_monthstep.MST_INJ_ASSIGN)
     ctx.J.extend(recs)
-    ctx.J.extend(application.mixed.frez_monthstep.month_step_judge_freznum(r2))
+    ctx.J.extend(application.services_debug.frez_monthstep.month_step_judge_freznum(r2))
     # ④ 第二趟: 再注入一次月形态 ⇒ 年支写点仍不该被走到(与年阶梯不混)
-    recs4, _r4 = application.mixed.frez_monthstep.month_step_leg_year(wb, bp_inj=("TaskFreeze.c", 887), bp_year=("prev", "Check_BillFrezY", "Write_FrezData", 2),
+    recs4, _r4 = application.services_debug.frez_monthstep.month_step_leg_year(wb, bp_inj=("TaskFreeze.c", 887), bp_year=("prev", "Check_BillFrezY", "Write_FrezData", 2),
                                         at_vars=("g_CurTime", "g_HisTime", "buff"), write_vars=("frezNum", "buff"),
-                                        assigns=application.mixed.frez_monthstep.MST_INJ_ASSIGN)
+                                        assigns=application.services_debug.frez_monthstep.MST_INJ_ASSIGN)
     ctx.J.extend(recs4)
-    post = application.mixed.frez_monthstep.month_step_read_row(ser, "⑤ 两趟之后")              # ⑤ 黑盒读回
-    ctx.J.extend(application.mixed.frez_monthstep.month_step_advance(pre, post, r2 is not None and r2.get("ok") is True))
+    post = application.services_debug.frez_monthstep.month_step_read_row(ser, "⑤ 两趟之后")              # ⑤ 黑盒读回
+    ctx.J.extend(application.services_debug.frez_monthstep.month_step_advance(pre, post, r2 is not None and r2.get("ok") is True))
 
 
 def _banner():
@@ -77,13 +82,13 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "11-2 月阶梯(月形态走月支/frezNum 按月差/与年阶梯不混/698 读回)",
-        application.mixed.frez_monthstep.month_step_criteria,
+        application.services_debug.frez_monthstep.month_step_criteria,
         name="11_2_month_step",
         parts=[("11-2 月阶梯段", part_month_step)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         #   本项那份比 4-7/11-1 多一个 `g_HisTime[4]`(月字节), 别照抄 4-7 的。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.mixed.frez_monthstep.month_step_inject_allow())))
+                        inject_allow=application.services_debug.frez_monthstep.month_step_inject_allow())))

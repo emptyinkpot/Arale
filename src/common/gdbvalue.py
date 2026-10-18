@@ -10,6 +10,24 @@ def gdb_ints(text):
         out.append(int(tok, 16) if '0x' in tok.lower() else int(tok))
     return out
 
+
+def gb1(text):
+    """Parse one scalar value printed by GDB.
+
+    A missing or compound value returns ``None`` so callers can distinguish
+    an unreadable byte from a real zero.
+    """
+    values = gdb_ints(text)
+    return values[0] if len(values) == 1 else None
+
+
+def gdb_sym(text):
+    """Parse a GDB enum or symbol name, preserving unreadable values."""
+    if not text or 'optimized out' in text or 'No symbol' in text:
+        return None
+    match = re.search(r'[A-Za-z_]\w*', str(text).strip())
+    return match.group(0) if match else str(text).strip()
+
 _GDB_ESC = {'a': 7, 'b': 8, 'f': 12, 'n': 10, 'r': 13, 't': 9, 'v': 11, '\\': 92, "'": 39, '"': 34, '?': 63}
 
 _REP_QUOTED = re.compile('(\'(?:[^\'\\\\]|\\\\.)*\'|\\"(?:[^\\"\\\\]|\\\\.)*\\")\\s*<repeats\\s+(\\d+)\\s+times>')

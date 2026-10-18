@@ -5,19 +5,19 @@ common/machspec.py —— 当前**装机卡带**(这台机器的条件)的中立
 它和 `common/profile.py` 是**同一台机器的两个正交卡带槽**(机制都在 `common/cardslot.py`):
 
     profile     "本表环境包"  —— 这块表的事实(表号 / 双芯AF / RAM 地址图 / .out 路径)
-    machspec    "装机卡带"    —— 这台机器的事实(gdb / J-Link / 串口 / 工具链路径)
+    machspec    "装机卡带"    —— 这台机器的事实(gdb / J-Link / 工具链路径)
 
 换表换 profile, 换机器换 machspec, 两者互不相干 —— 这正是把轴拆开的理由:
 `launch.json`、`breakpoint.py`、`probe.py`、`restore.py`、`_install_gdb.py` 原先各抄一份
-"gdb 在哪 / SN 多少 / 哪个 COM", 一处改动要满仓找。现在它们只认识本模块。
+"gdb 在哪 / SN 多少", 一处改动要满仓找。现在它们只认识本模块。
 
 为什么它住 `common/` 而不是 `machine/`
 -------------------------------------
-住 `machine/` 的话, 引擎(swdbg/meterlib)就得 import 那盘卡带 —— 方向又反了(阶段一/二的同一个毛病)。
+住 `machine/` 的话, 调试引擎(swdbg)就得 import 那盘卡带 —— 方向又反了(阶段一/二的同一个毛病)。
 住这里, 引擎只认识 `common.machspec`, 卡带的名字作为**字符串默认值**藏在槽里(见下 `_SLOT`);
 `machine/__init__.py` 是组合根, 它把卡带装上来。依赖方向:
 
-    machine ──→ common.machspec ←── swdbg / meterlib / scripts
+    machine ──→ common.machspec ←── swdbg / scripts
 
 没装卡带时报什么
 ---------------
@@ -29,10 +29,10 @@ common/machspec.py —— 当前**装机卡带**(这台机器的条件)的中立
 ----
     from common import machspec as MS
 
-    MS.get("COM")                          # 可选属性: 没有给 None
+    MS.get("PROBE")                          # 可选属性: 没有给 None
     MS.require("GDB", "JLINK_SN")          # 必备: 缺了当场抛, 点名是哪几个
     M = MS.Proxy()                         # 引擎侧写法: M.GDB 每次现取(与 profile.Proxy 同)
-    M.COM
+    M.PROBE
 """
 from common import cardslot
 
@@ -74,16 +74,3 @@ def ready(**vals):
     if _bad:
         _SLOT.require(*_bad)
     return vals
-
-
-def __getattr__(name):
-    """PEP 562: 把槽的**内部状态**照旧透出去 —— `machspec._DEFAULT_SOURCE` 等。
-
-    与 `common/profile.py` 同款, 理由一样: 必须**动态透传**, 复制成模块级常量就成了假的事实源
-    (它不会跟着 `configure()`/`set_default_source()` 变)。
-    """
-    _dyn = {"_DEFAULT_SOURCE": "default_source", "_PROFILE": "obj", "_TRIED": "tried"}
-    attr = _dyn.get(name)
-    if attr is None:
-        raise AttributeError("module 'common.machspec' has no attribute %r" % name)
-    return getattr(_SLOT, attr)

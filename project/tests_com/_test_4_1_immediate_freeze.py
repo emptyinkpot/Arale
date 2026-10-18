@@ -1,55 +1,123 @@
-"""4-1 瞬时冻结：纯串口触发及数据采集，不作功能判定。"""
+"""4-1 瞬时冻结：采集配置、当前值及四次触发记录，不作功能判定。"""
+import datetime
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
+sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
-from application.configs import configure_freeze
-from common import runlog
-from common.console import ensure_utf8_stdout
+from application import operations as app_ops, meter as app_clocks, freezes as app_freezes
+from application import services as app_flows
 from application.meter import Meter
 from application.freezes import trigger_instant
+from application.objects import FREEZE_SUBCLASS_IMMEDIATE
+from common import runlog
+from common.console import ensure_utf8_stdout
+
+TRIGGERS = 4  # 采集四次触发，观察最近三条的轮换
+TRIGGER_INTERVAL = 60.0  # 上次动作应答后至少等待60秒再触发
+WRITE_SETTLE = 3.0  # 动作应答后等待写入，再读取记录
+BATCH_SIZE = 3  # 每批独立保存序号、时标和数据
 
 
-def read_position(meter, columns, pos):
+def capture(label, func, *args, **kwargs):
+    result = {"label": label, "requested_at": datetime.datetime.now().isoformat(timespec="milliseconds")}
     try:
-        rows = meter.read_record_values(0, columns, pos=pos)
-        print(f'位置{pos}：', rows, flush=True)
-        return rows
-    except (ValueError, TimeoutError) as exc:
-        print(f'位置{pos}读取异常：{type(exc).__name__}: {exc}', flush=True)
-        return None
+        result["value"] = func(*args, **kwargs)
+    except Exception as exc:
+        result.update(exception=type(exc).__name__, detail=str(exc))
+    result["answered_at"] = datetime.datetime.now().isoformat(timespec="milliseconds")
+    print(result, flush=True)
+    return result
+
+
+def print_slots(stage, result, *, records=False):
+    """展开实表返回的数组；不补齐槽位，不将null或错误改成零。"""
+    if "value" not in result:
+        return
+    groups = result["value"] if records else [{"values": result["value"]}]
+    for group in groups:
+        for oad, value in group["values"].items():
+            energy = int(oad[:4], 16) < 0x1000
+            items = list(enumerate(value, 1)) if energy and isinstance(value, list) else [(int(oad[-2:], 16) if energy else None, value)]
+            for index, actual in items:
+                slot = ("总槽" if index == 1 else f"费率{index - 1}") if index else "整体返回"
+                print({"label": stage, "oad": oad, "slot": slot if energy else "测量量",
+                       "seq": group.get("seq"), "stamp": group.get("stamp"),
+                       "requested_at": result["requested_at"], "answered_at": result["answered_at"],
+                       "value": actual}, flush=True)
+
+
+def read_current(meter, columns, stage):
+    for start in range(0, len(columns), BATCH_SIZE):
+        result = capture(f"{stage} 当前值 列{start + 1}起", lambda: app_ops.value_map(app_flows.observe(app_ops.read_values(meter, columns[start:start + BATCH_SIZE], chip="管理芯"))))
+        print_slots(stage + " 当前值槽位", result)
+
+
+def read_positions(meter, columns, stage):
+    for pos in range(1, 5):
+        for start in range(0, max(1, len(columns)), BATCH_SIZE):
+            result = capture(f"{stage} 冻结位置{pos} 列{start + 1}起", lambda: app_ops.record_value_rows(app_flows.observe(app_freezes.read_record_values(meter, FREEZE_SUBCLASS_IMMEDIATE, columns[start:start + BATCH_SIZE], pos=pos, chip="管理芯"))))
+            print_slots(f"{stage} 冻结位置{pos}槽位", result, records=True)
+            if result.get("value") == []:
+                break
+
+
+def collect(meter, columns):
+    capture("触发前管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
+    read_positions(meter, columns, "触发前")
+    next_trigger = None
+    for number in range(1, TRIGGERS + 1):
+        if next_trigger is not None:
+            remaining = next_trigger - time.monotonic()
+            if remaining > 0:
+                print({"label": "等待下次触发", "seconds": remaining}, flush=True)
+                while remaining > 0:
+                    time.sleep(min(remaining, 1.0))
+                    remaining = next_trigger - time.monotonic()
+        stage = f"第{number}次触发"
+        # 时钟读取失败时停止发动作，保留已采集的数据。
+        clock = capture(stage + "前管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
+        if "exception" in clock or clock.get('value') is None:
+            return
+        action = capture(stage + "瞬时冻结动作", lambda: app_flows.observe(trigger_instant(
+            meter, timetag=(clock['value'], (1, 1)))))
+        next_trigger = time.monotonic() + TRIGGER_INTERVAL
+        if "exception" in action or app_ops.failed(action['value']) or action['value']['dar'] != 0:
+            return
+        # 与新表格一致，每次触发后采集一次当前值；时间随实际请求记录。
+        read_current(meter, columns, stage + "后")
+        time.sleep(WRITE_SETTLE)
+        capture(stage + "后管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
+        read_positions(meter, columns, stage + "后")
 
 
 def main():
     ensure_utf8_stdout()
-    logdir = Path(__file__).resolve().parent / 'log'
-    with runlog.run('4_1_immediate_freeze_com', logdir=str(logdir)) as log:
-        print('详细日志：', log, flush=True)
+    with runlog.run("4_1_immediate_freeze_com", logdir=str(Path(__file__).resolve().parent / "log")) as log:
+        print("详细日志：", log, flush=True)
+        print("保留原瞬时冻结配置；自然等待，四次触发间隔至少60秒；不修改表钟。", flush=True)
         with Meter() as meter:
+            entered = False
             try:
-                print('进入厂内：', meter.enter_factory(), flush=True)
-                print('原瞬时冻结配置：', meter.freeze_config(0), flush=True)
-                config = configure_freeze(meter, '瞬时冻结', period=0, depth=3)[0]
-                print('瞬时冻结配置（周期、OAD、深度）：', config, flush=True)
-                columns = tuple(dict.fromkeys(oad for _, oad, _ in config))
-                print('触发前表钟：', meter.read_clock('管理芯'), flush=True)
-                for pos in range(1, 4):
-                    read_position(meter, columns, pos)
-                for number in range(1, 5):
-                    print(f'第{number}次触发表钟：', meter.read_clock('管理芯'), flush=True)
-                    dar = trigger_instant(meter)
-                    print('瞬时冻结动作DAR：', dar, flush=True)
-                    time.sleep(3)
-                    read_position(meter, columns, 1)
-                print('四次触发后记录：', flush=True)
-                for pos in range(1, 5):
-                    read_position(meter, columns, pos)
+                entered = capture("进入厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.enter_factory()))).get("value") is True
+                if not entered:
+                    return
+                config = capture("原瞬时冻结配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, FREEZE_SUBCLASS_IMMEDIATE))))
+                if "exception" in config:
+                    return
+                columns = tuple(dict.fromkeys(oad for _, oad, _ in config["value"]))
+                if not columns:
+                    print("未读到关联对象配置，停止触发。", flush=True)
+                    return
+                print({"label": "本轮采集对象OAD", "value": columns}, flush=True)
+                collect(meter, columns)
             finally:
-                print('退出厂内：', meter.exit_factory(), flush=True)
+                if entered:
+                    capture("结束时瞬时冻结配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, FREEZE_SUBCLASS_IMMEDIATE))))
+                    capture("退出厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.exit_factory())))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

@@ -25,7 +25,7 @@ discover/doc.py —— 从《对表操作总纲》里抽出机读的部分: DI �
 2. **并入段让 `##` 编号重复**(两个"一、"、两个"## 8.")。定位一律靠**表头文字/整行标题**,
    绝不靠编号 —— 靠编号必然错位。
 3. **DI 码在总纲里极少(仅 7 处)**。帧实体不在总纲, 在 `project/<表>.frames.json`(旧名
-   user_frames.json)与 `application/mixed/commands.py`。**要一份完整的 DI 清单得去 frames.json,
+   user_frames.json)与 `application/services_debug/commands.py`。**要一份完整的 DI 清单得去 frames.json,
    本模块抽不出** —— 这是设计边界, 不是缺陷; 报告 §5 会注明。
 
 厂内前置怎么判
@@ -261,7 +261,6 @@ def extract(doc_path):
 
 # 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 迁自 meterlib)。
 # 本包只依赖 common(不是 meterlib), 故可直接引 —— 原先各内联一份的理由(它住在协议层)已消失。
-# 别名保原调用点 `_ensure_utf8_stdout()` 一字不改。
 from common.console import ensure_utf8_stdout
 
 

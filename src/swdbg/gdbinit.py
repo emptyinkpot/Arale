@@ -413,7 +413,7 @@ def insns_of(g, func):
 
 def calls_of(g, func):
     """`func` 里每一个紧跟 `call <被调>` 之后的指令 —— 与旧的 `callees` **同形**, 可直接喂
-    `break_at_anchor`。`decision_anchor` 要的前后指令读 `insns_of`。"""
+    `Session.set_break`。`decision_anchor` 要的前后指令读 `insns_of`。"""
     f = get_map(g)["funcs"].get(func)
     if not f:
         raise GdbError("地图上没有函数 %s —— 名字拼错? 还是被内联掉了?" % func)

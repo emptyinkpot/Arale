@@ -8,23 +8,32 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
 from common.console import ensure_utf8_stdout
+from application import events, objects, operations
+from application.services import observe
 from application.meter import Meter
-from application.events import (
-    read_current, read_overcurrent_config, read_overcurrent_records,
-)
 
 
 def main():
     ensure_utf8_stdout()
     with Meter() as meter:
-        print('进入厂内：', meter.enter_factory(), flush=True)
-        print('过流配置：', read_overcurrent_config(meter), flush=True)
-        print('当前电流：', read_current(meter), flush=True)
-        rows = read_overcurrent_records(meter, positions=10)
-        print('过流记录条数：', len(rows), flush=True)
-        for row in rows:
-            print('过流记录：', row, flush=True)
-        print('退出厂内：', meter.exit_factory(), flush=True)
+        try:
+            operations.require(observe(meter.enter_factory()))
+            print('过流配置：', observe(events.read_event_config(
+                meter, objects.EVENT_CODE_OVER_CURRENT, ('current_lower', 'delay'))), flush=True)
+            print('当前电流：', observe(operations.read_values(
+                meter, (objects.OAD_CURRENT,))), flush=True)
+            print('过流次数：', observe(events.read_event_count(
+                meter, objects.EVENT_CODE_OVER_CURRENT)), flush=True)
+            # 与原5-1保持相同列选：序号、发生/结束时刻和对应电量。
+            columns = ('20220200', '201E0200', '20200200',
+                       '00102201', '00202201', '00302201', '00402201',
+                       '00108201', '00208201', '00308201', '00408201')
+            result = observe(events.read_event_records(
+                meter, objects.EVENT_CODE_OVER_CURRENT, positions=10, columns=columns))
+            for row in result['data']:
+                print('过流记录：', row, flush=True)
+        finally:
+            print('退出厂内：', observe(meter.exit_factory()), flush=True)
 
 
 if __name__ == '__main__':

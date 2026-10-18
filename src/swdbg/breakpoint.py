@@ -173,10 +173,6 @@ GDB_SERVER = machspec.get("GDB_SERVER")
 #   载 ARM 的 .out 后架构停在 `i386`、`set architecture arm` 报 Undefined —— 两者同名同目录, 极易拿错)。
 #   这两条能力(gdb_substr)由 `machine/env_check.py` 第 4 节**实测**守着, 不靠这句注释。
 GDB = machspec.get("GDB")
-# ⚠ `SN` 是卡带**声明**的那一支(None = 自动), **不是**最终要连的那一支 —— 枚举解析在
-#    `swdbg/jlink.py:resolve_sn`(换支 J-Link 时"连不上"与"表挂了"长得一样, 所以不许静默猜)。
-#    保留这个名字只为对外兼容(`__all__` 里有它); 真连表时走下面的解析。
-SN = machspec.get("JLINK_SN")  # J-Link 声明的序列号(None = 自动, 恰好一支才认)
 DEVICE = machspec.get("DEVICE")   # 泛型即可(FM33A0610 = Cortex-M0 r0p0 / armv6s-m)
 IFACE = machspec.get("IFACE")
 SPEED = machspec.get("SPEED")  # kHz —— 必须显式(见 probe.py 铁律 1: 不给速度会往 RAM 下自测代码)
@@ -590,7 +586,7 @@ SETTLE_AFTER_RUN = 0.4    # 收到 `^running` 之后还要静默几秒才算"表
                           # 不等这一下, **放行后的第一帧串口必丢**(2026-09-10 实测, 3-2 时区支首帧 RX(0))
 
 __all__ = ["Session", "Hit", "GdbError", "session", "trigger", "open_or_none", "report",
-           "parse_mi", "mi_fields", "mi_unescape", "GDB_SERVER", "GDB", "SN", "DEVICE",
+           "parse_mi", "mi_fields", "mi_unescape", "GDB_SERVER", "GDB", "DEVICE",
            "IFACE", "SPEED", "PORT", "DAP_TARGET", "MAX_HW_BREAK", "addr_tok",
            "to_bpno", "break_at_or_none", "fire_hit", "wait_hit", "wait_at", "expect_no_hit",
            "ANCHOR_KINDS", "anchor_spec_txt",
@@ -791,9 +787,7 @@ _SRV_NOISE = {
 # 认的是**这一族**, 而不是逐条枚举消息 —— 枚举法漏掉新加的行, 而漏掉不报错。
 _SRV_NOISE_RE = {"cmsis-dap": re.compile(r"^\s*\d+\s+[DIWEC]\s+\S+:\s")}
 
-# 收尾时等 server 自己退多久(秒)。给长了只是多等几秒; 给短了就每场都退化回 `_kill_server` 强杀,
-# 而强杀正是要防的那件事 —— 所以宁可长。两端共用这一个数(为什么 J-Link 端需要它, 见
-# `_shutdown_server` 的 ⚠)。
+# 两端收尾等待 server 自行退出的秒数。超时后保留进程与 probe lease，供后续 close() 重试。
 _SRV_EXIT_WAIT_S = 15
 
 
@@ -863,7 +857,7 @@ class Session(object):
         # 在 server 启动前再制造一次 attach/detach 状态转换。
         report = []
         if serial_no is not None and serial_no is not jlink.FROM_CARD:
-            # 显式给序列号: 只可能是 J-Link 那一支(旧调用方就是这么用的)。仍走 resolve_sn 校验它
+            # 显式给序列号: 只可能是 J-Link 那一支。仍走 resolve_sn 校验它
             # **确实插着**(给了一个不在的 SN 要当场抛, 不能带着它往前走)。
             try:
                 backend, ident = probe_jlink.BACKEND, jlink.resolve_sn(serial_no)
@@ -941,7 +935,7 @@ class Session(object):
         # 做法不是到处补 print(那样迟早有人新写一个函数忘了补), 而是**钉在两个卡口**上:
         #   发: `_send()`                       —— 全库唯一的 MI 命令出口
         #   收: `_spawn_reader` 里的 `_q.put()` —— 唯一的 gdb stdout 入口
-        # 于是 `break_at`/`go`/`resume`/`ensure_running`/`read_vars`/`read_regs`/`step_one_pc`/
+        # 于是 `set_break`/`go`/`resume`/`ensure_running`/`read_vars`/`read_regs`/`step_one_pc`/
         # `inject*`/`wait_hit`/`clear_breaks`/`_feed_quiet` … 全部自动留痕, 无一例外。
         # 谁来守"没人绕过卡口": 自检里的 `_gate_chokepoints`(AST 判据, 谁直接戳 stdin/stdout 当场红)。
         # ⚠ 自检里的**假会话**(`Session.__new__(Session)` 造的)没跑过这里 ⇒ 所有读点一律
@@ -1202,8 +1196,8 @@ class Session(object):
                 #   J-Link GDB Server 默认是"服务完一个客户端还接着等下一个", 于是 gdb 断开之后
                 #   它**不自退**, 只能靠往 stdin 写命令请它退 —— 而实测那句命令**靠不住**:
                 #   `exit\n` / `q\n` 它一个字不认(裸起 server 时 `Exit\n` 1.1s 退, 但真会话里
-                #   gdb 断过之后写 `Exit\n` 等 15s 也不退)。退不掉就落到 `_kill_server` 强杀,
-                #   而强杀 JLinkGDBServerCL 正是把核心撂在 halt 的元凶 —— 修前每场会话都这样收尾。
+                #   gdb 断过之后写 `Exit\n` 等 15s 也不退)。退出超时须保留进程与 lease，
+                #   强杀 JLinkGDBServerCL 会把核心撂在 halt。
                 #   加上这一句, server 在 gdb 断开时按自己的设计退出, 不用求任何人。
                 "-singlerun"]
 
@@ -1218,9 +1212,7 @@ class Session(object):
         # 排空 server 输出, 免得管道写满把它卡死(内容只留在 self._err 排障用)
         self._spawn_reader(self._srv, self._err, tag="server")
         if not self._wait_ready(10.0):
-            if self._srv is not None:
-                self._kill_server(self._srv)
-                self._srv = None
+            # 保留 server 引用，由 open() 的异常收尾走 _shutdown_server()。
             msg = ("GDB Server 10s 内没起来(端口 %d, %s 端)。常见原因: ①探针被别的进程占着\n"
                    "  ②USB 没插好 ③端口被占。先跑 `python -m swdbg.restore`。\n"
                    "  实际命令: %s\n  它自己吐的行: %s"
@@ -1425,7 +1417,7 @@ class Session(object):
         return True
 
     def _shutdown_server(self):
-        """先请它自己退; 请不动再强杀 —— 强杀后必须靠 `_verify_released` 兜底。
+        """请求 server 自行退出；超时后保留进程与 probe lease。
 
         **"请它自己退"的做法两端不同**(2026-09-20):
           · J-Link 端: 给 stdin 发 `Exit`(**首字母必须大写**, 见下面那段 ⚠)。JLinkGDBServerCL
@@ -1441,12 +1433,7 @@ class Session(object):
               最后那种正是本仓每场会话收尾时的形状, 所以 `close()` 里对 DAP 端补了一步
               "**先叫停, 再 detach**"(见那段 ★): 把收尾那一刻变成上表第二行, 落到这条
               "等它自退"的正路上来。这一步是治因, 不是把超时调大 —— 调大只是让它多僵 8 秒。
-              真等不到仍落到 `_kill_server`(强杀的是我们自己起的那个子进程), 之后
-              `_verify_released` 照旧复核; 实测强杀后核心仍在跑(DHCSR=0x01000001)
-        ⚠ 落到强杀之前**必须先留一行痕**(铁律③): 强杀会让"这一次收尾不正常"这件事只发生在
-          这一次, 没人知道。`_kill_server` 杀的是**我们自己起的那个子进程**(`proc.kill()`),
-          不是按映像名去扫 —— 后者见 `restore.py` 的 `kill_stray`, 那一条对 DAP 端**永远不许用**
-          (DAP 端 server 的映像名就是 `python.exe`, 按名扫会连本仓自己的解释器一起杀)。
+              等待超时须留痕，并保留进程与 lease；收尾可在后续重试。
         """
         if self._srv is None:
             return
@@ -1454,7 +1441,7 @@ class Session(object):
         if self.backend != probe_cmsis.BACKEND:
             # ⚠ **大小写是要紧的: 只有首字母大写的 `Exit` 认**(2026-09-20 实测)。原先写的是小写
             #   `exit\n`, JLinkGDBServerCL **一个字都不认、也一声不吭** —— 于是每一场 J-Link 会话
-            #   都等满超时再落到 `_kill_server` 强杀。这不是偶发: 日志里 "server 等 8s 没自己退
+            #   都等满超时再落到旧实现的强杀。这不是偶发: 日志里 "server 等 8s 没自己退
             #   (jlink 端) → 落到强杀" 是每跑必现的一行, 而强杀 JLinkGDBServerCL 正是 CLAUDE.md
             #   点名的元凶(核心被撂在 halt, 表串口全哑)。它也是"反复连不上"那条线的一环。
             #   实测(往 server 的 stdin 写字, 计时到它自己退出为止):
@@ -1480,23 +1467,6 @@ class Session(object):
         self._srv = proc
         self._trace_emit("server 等 %ds 没自己退(%s 端) → 不强杀，资源状态未确认"
                          % (_SRV_EXIT_WAIT_S, self.backend), who="srv")
-
-    def _kill_server(self, proc):
-        """兼容旧调用点的安全桩：不强杀任何调试 server。
-
-        ⚠ 与 CLAUDE.md「绝不要 kill/SIGTERM 强杀 JLinkGDBServerCL」的关系: 那条禁的是
-        **为了结束一次正常会话而强杀**(那样核心会被撂在 halt); 这里杀的是"已经没人管、
-        僵在那儿占端口"的残留。杀完**必须**由 `_verify_released()` 把"核心是否真在跑"核一遍 ——
-        所以本函数只负责杀, 善后不归它。
-
-        ⚠ 2026-09-10 修的一颗雷: 原先签名是 `_kill_server(force=False)`, 里面 `if not force or
-        self._srv is None: return`。而调用点 `_shutdown_server` 已经先把 `self._srv` 清成 None 了
-        ⇒ **强杀这一路永远进不去**, 残留 server 一直占着 2331(实测现象: 探针跑完再跑, 直接报
-        "端口 2331 已被占用")。改成把 proc 当参数传, 不再看 `self._srv`。
-        """
-        # 保留这个名字是为了兼容外部自检/旧调用方；真正的收尾由
-        # ``_shutdown_server`` 等待自然退出并持有 probe lease。
-        return False
 
     def _verify_released(self):
         """复核核心真在运行。**这一步不是洁癖**: 被撂在 halt 的表表现得像"串口坏了",
@@ -1726,12 +1696,6 @@ class Session(object):
             print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "断点 %s → %s @0x%X" % (no, loc, actual)))
         return no
 
-    def break_at(self, srcfile, line):
-        return self.set_break(("line", srcfile, line))  # 兼容旧调用
-
-    def break_at_func(self, name):
-        return self.set_break(("func", name))  # 兼容旧调用
-
     def clear_breaks(self, timeout=5.0):
         """删掉所有断点。**⚠ 只在核心停住时能删。**
 
@@ -1807,7 +1771,7 @@ class Session(object):
           证据落在 `log/3_2_zone_slot_switch_20260910_145214.log`: 时区支首帧 RX(0) 而时段支全通。
           ⚠ 这个坑对**两种观测的脚本是致命的**: 串口观测靠串口驱动, 而断点观测每命中一次就 resume 一次 ——
           "放行后马上发帧"正是最常见的写法(4-6 的 `wait_only(断[A])` → `write_billday` 就是)。
-          而 4-6 恰好在中间又 `break_at` 了一次(那次 ensure_stopped 把核停住重来), 才没撞上。
+          而 4-6 恰好在中间又 `set_break` 了一次(那次 ensure_stopped 把核停住重来), 才没撞上。
           修在这一层而非各脚本里: "resume 之后表就应答"应当**由本函数保证**, 而不是让每个调用点
           各自记得 sleep —— 那就成了靠心照不宣的调用顺序。
         """
@@ -2051,7 +2015,7 @@ class Session(object):
         (`-break-insert` / `-break-delete` / 读局部量 / 注入)之前都得先过这一道。
 
         ⚠ 2026-09-10 实踩(4-6 全量跑): `wait_only(断[A])` 是**以 `resume()` 收尾**的(它必须放行,
-        否则后面串口全哑), 紧接着脚本 `g.break_at(断[C])` —— 对着一个正在跑的核心发
+        否则后面串口全哑), 紧接着脚本 `g.set_break(断[C])` —— 对着一个正在跑的核心发
         `-break-insert`, gdb 回 `^error,msg="Cannot execute this command while the target is
         running."`, 整轮死在第二次之前。**"上一步的收尾态"与"下一步的入口态"必须各自显式声明**,
         不能靠调用顺序心照不宣。
@@ -2284,7 +2248,7 @@ class Session(object):
         应答那时自然出来, 后台线程自己收尾。
 
         参数:
-            bpno   期望命中的断点号(`break_at` 的返回值); None = 只触发不等断点。
+            bpno   期望命中的断点号(`set_break` 的返回值); None = 只触发不等断点。
                    **也可以是 `(源文件, 行号)`** —— 本函数当场挂、用完必撤(hit 与 miss 两条路都撤),
                    于是"这一次的断点"不会活到下一次。**高频行(如 `TaskRate.c:85`, 主循环每轮都跑)必用这种**:
                    传一个跨次复用的 bpno, 中间那些没人管的串口帧会撞上它的自命中而全哑。
@@ -2317,7 +2281,7 @@ class Session(object):
         # 3-1 首跑就这么废的)。高频行(每轮主循环都跑的那种)尤其只能"一次一挂"。
         # 配对号的名字: 用**人认得出的那一件**(断点在哪 + 触发干的是什么)。机器只认那个号 ——
         # 名字里不含"第几次"(同一个脚本会把同一段跑好几遍), 那正是号要回答的。⚠ 必须在
-        # `bpno` 被 `break_at()` 的返回值**顶掉之前**算: 之后就只剩一个断点号, 位置信息没了。
+        # `bpno` 被 `set_break()` 的返回值**顶掉之前**算: 之后就只剩一个断点号, 位置信息没了。
         _who = _anchor_txt(bpno) if isinstance(bpno, (tuple, list, dict)) else (
             "断点#%s" % bpno if bpno is not None else "无断点")
         _pair_name = pair_name or "触发 %s ← %s" % (_who, getattr(fn, "__name__", "?"))
@@ -2449,7 +2413,7 @@ class Session(object):
             自己**, 没有窗口、没有抽签(2-1 实测 0.031s);
           · 停在它上面就能**就地读出判定**: 前一句 `cmp` 的寄存器值 + **单步一条**看 PC 落到哪个落点。
 
-        返回值(与 `inject_anchor` 同形, 可直喂 `break_at_anchor`/`with_inject(watch=…)`, 另加三样):
+        返回值(与 `inject_anchor` 同形, 可直喂 `set_break`/`with_inject(watch=…)`, 另加三样):
             `prev`          判定前一条指令的原文(说得出"比的是什么")
             `target`        条件成立时跳去的地址 = **跟随支之外**那一支
             `fallthru`      **不跳**时继续执行的地址(= `target` 的对偶), 与 `fallthru_insn`
@@ -2498,7 +2462,7 @@ class Session(object):
 
     def callees(self, func):
         """列出 `func` 里**每一个可注入的调用点** —— 返回值与 `inject_anchor` 同形, 故可直接喂
-        `break_at_anchor`。
+        `set_break`。
 
         为什么单提出来: `inject_anchor(func, callee)` 要调用方**先知道被调名**。对熟悉这份固件的人
         那不是事; 对一块**陌生的表**就变成了"我得先有人告诉我"。本函数把它变成"**列出来挑**" ——
@@ -2511,9 +2475,6 @@ class Session(object):
     def func_addr(self, func):
         """取函数入口地址(**由 .out 的符号表给, 不收手抄的地址**)。"""
         return gdbinit.func_entry(self, func)
-
-    def break_at_anchor(self, anchor):
-        return self.set_break(anchor)  # 兼容旧调用
 
     # 配对窗口的名字 = 注入点(三个注入原语的断点都在第 2 个位置参数上, 见 `_pair_window`)。
     # 断点在名字里是**承重的**: 同一个脚本会把同一段跑好几遍, "这次注的是哪个断点"只有它答得了。
@@ -2723,7 +2684,7 @@ class Session(object):
                     out["unavailable"], out["note"] = True, "汇合点断点下不上: %s" % exc
                     return out
                 # ⚠ **放行核心, 且必须排在起触发线程之前**(2026-09-14 实跑踩出来的, 见下)。
-                #   `_place` → `break_at` **会 `ensure_stopped()`**(下断点只能在停住态, 那是它的
+                #   `_place` → `set_break` **会 `ensure_stopped()`**(下断点只能在停住态, 那是它的
                 #   docstring 明写的纪律)⇒ 到这里核是**停着**的。而触发帧是阻塞式串口动作, 它的应答
                 #   要等**核心跑起来**才出得来 —— 停着发帧 = 那一帧永远没人理 (`RX(0)`), 于是汇合点
                 #   必然等不到, 本次静默地什么都没干。**这正是 `with_trigger` docstring 讲的死锁**,
@@ -3385,13 +3346,12 @@ def _hit_rec(label, res, crit, falsify):
     return r
 
 def break_at_or_none(sess, srcfile, line):
-    """下断点, **没会话就回 `None`** —— `sess.break_at` 的可缺省版。
+    """按源码行下断点，没会话时返回 `None`，有会话时调用 `sess.set_break`。
 
     供 `fire_hit` 那种"`bp` 可以先算好、也可以直接给 `(文件,行号)`"的用法: 脚本写
         bpC = GD.break_at_or_none(g, *BP_C)     # 没接 J-Link 时就是 None
     再把 `bpC` 原样传给 `fire_hit` —— 它见到 None 会照发帧、不取证(与没会话同一条律),
-    于是脚本里不必再写 `g.break_at(...) if g is not None else None` 那句守卫
-    (那守卫散在 3-2/4-6/5-4 里共四处, 且**判空逻辑本来就该跟 break_at 住一起**)。
+    统一处理可选会话的判空逻辑。
     """
     return None if sess is None else sess.set_break(("line", srcfile, line))
 
@@ -3406,7 +3366,7 @@ def to_bpno(sess, at):
 
     收这几种(`at` 是脚本里写的**字面量**, 不是解出来的地址):
 
-        ("文件", 行号)                 行锚点 —— 该行的**起始地址**(由地图的行表查, 见 `break_at`)
+        ("文件", 行号)                 行锚点 —— 该行的**起始地址**(由地图的行表查, 见 `set_break`)
         ("call", 函数, 被调, n)        ELF 锚点 —— 该函数里第 n 处 `call 被调` 之后那条指令
         ("prev", 函数, 被调, n)        ELF 锚点 —— 同一处调用**之前**那条指令(要读这次调用的实参)
         ("func", 函数名)               ELF 锚点 —— 函数入口
@@ -3443,7 +3403,7 @@ def fire_hit(sess, bp, fn, *args, label="断点", timeout=30.0, vars=(), drop=Fa
     `bp` 有两种写法:
       · `(源码文件, 行号)` —— 本函数自己下断点。**这种是"一次一挂", 命中/没命中都一定撤掉**
         (与 `drop=` 无关, 见下面那段 ⚠)。
-      · 一个**已有的 bpno**(`break_at` 的返回, 多为 `break_at_or_none` 给的)—— **复用不重下**,
+      · 一个**已有的 bpno**(`set_break` 的返回, 多为 `break_at_or_none` 给的)—— **复用不重下**,
         撤不撤由 `drop=` 声明(默认 False = 留着给下一次)。
         4-6 的链B 就是两次打同一个断点: 重下一次会在同一个地址上再插一个硬件槽(Cortex-M0 只有 4 个),
         第二次 `_drop=True` 也只撤掉后插的那个, 前一个漏在槽里。
@@ -3463,7 +3423,7 @@ def fire_hit(sess, bp, fn, *args, label="断点", timeout=30.0, vars=(), drop=Fa
                 _pair_name=label, **kw)
         return None
     try:
-        # ⚠ `break_at` / `break_at_anchor` **下不上就抛**, 从不返回 None(见它们的 ⚠)—— 所以只能 try
+        # set_break 下不上就抛 GdbError，交给此处处理白盒观测失败。
         bpno, own = to_bpno(sess, bp)    # `own` = 本次自己挂的, 用完必撤
     except GdbError as exc:
         # 下不上断点 = 白盒这一半做不成 —— 但**这一次照样发**(理由见上面"照发是承重的"那段):
@@ -3481,7 +3441,7 @@ def fire_hit(sess, bp, fn, *args, label="断点", timeout=30.0, vars=(), drop=Fa
     #   约 1 Hz)就是核被撂停、后面每条 645/698 帧全 RX(0), 表象与"表死机"一模一样。
     #   **2026-09-11 实踩**: 这里原先只管**没命中**那一支(`isinstance(bp, tuple)` 只出现在下面那个
     #   if 里), 而命中支靠 `with_trigger` 的 tuple 分支去撤 —— 可 `fire_hit` 在调 `trigger` **之前**
-    #   就把 tuple 解成了 bpno(见上面 `bpno = sess.break_at(*bp)`), 于是那边**永远走不到 tuple 分支**,
+    #   就把 tuple 解成了 bpno(见上面 `bpno, own = to_bpno(sess, bp)`), 于是那边**永远走不到 tuple 分支**,
     #   `_drop` 停在默认 False ⇒ **命中后断点不撤**。2-1 首跑就栽在这儿: ②b 命中留下 bp1 在 `:1087`,
     #   ③ 中途核撞上它停住, 串口全哑, ③a 直接没法测(记"未证")。
     #   ⇒ 自己挂的就得自己撤, 且两条路都要 —— 判据是 **own**, 不是"有没有命中"。
@@ -4087,5 +4047,5 @@ _ADDR = re.compile(r"^0x[0-9a-fA-F]+\s*(<[^>]*>)?$")          # ② gdb 的地�
 _SCALAR = re.compile(r"^-?\d+ '[^']*'$")                      # ③ gdb 打印的标量(`4 '\004'`; char 数组的文本形态)
 
 # ⚠ 本模块**没有 `main()` 也没有 `__main__` 入口**(2026-09-18): 它原本只有一个 CLI, 就是跑自检。
-#   自检层已按用户指令删除(本仓禁止非实物测试)。本模块的入口是**被 `application.mixed.trial` import**,
+#   自检层已按用户指令删除(本仓禁止非实物测试)。本模块的入口是**被 `application.execution` import**,
 #   经 `GD.*` 调用 —— 它不是给命令行跑的。

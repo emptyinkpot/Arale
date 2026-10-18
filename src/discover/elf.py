@@ -106,7 +106,6 @@ class Symbol(object):
 
 # 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 迁自 meterlib)。
 # 本包只依赖 common(不是 meterlib), 故可直接引 —— 原先各内联一份的理由(它住在协议层)已消失。
-# 别名保原调用点 `_ensure_utf8_stdout()` 一字不改。
 from common.console import ensure_utf8_stdout
 
 

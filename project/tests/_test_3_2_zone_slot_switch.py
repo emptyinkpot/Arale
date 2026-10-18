@@ -1,3 +1,6 @@
+from common.gdbvalue import gdb_ints
+from common.gdbvalue import gdb_sym
+from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
 """在证什么: 两套时区表/时段表的切换 —— 到点自动切套(②a) / 切后当前套内容 == 原备用套(②b) /
   时区、时段各出一帧对应的切换冻结(③) / 切后费率归属按新套(④) / 设定被清故不重复切(⑤a) /
@@ -10,7 +13,17 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=6; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+import datetime
+import time
+from common import judge
+from application import execution
+from meterlib import watch
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.energy
+import application.services_debug.rate
 
 # ---- 子项参数(纯数据) ----
 KINDS = ("zone", "slot")        # 时区表切换 → 时段表切换(判据③要求"各出一帧", 故两支都要跑)
@@ -90,13 +103,13 @@ def _one_kind(ctx, kind, bp_b):
     # 表钟基准: 固件用的是 pGet_Time(EM_Min)(管理芯跟随计量芯主钟), 读管理芯 RTC 足够(±分 余量足够大)。
     # 读一次不成再补一次 —— 切套刚落了 Save_FrezData、表在写外部 FLASH 时, 紧跟着的一两帧可能整帧无应答,
     # 单次失败就中止会把整种观测误判成"没做成", 而链路其实只是忙。
-    clock = (Meter.attach(ser).read_clock(chip='管理芯', quiet=True)
-             or Meter.attach(ser).read_clock(chip='管理芯', timeout=4.0, quiet=True))
+    clock = (app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
+             or app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=4.0, quiet=True)))
     if not clock:
         # 记 `ok=None`(没做成)而不是 False: **没跑成不是"固件不对"**, 于是它只让这一项变未定论。
         why = "%s段 表钟读不出, 无法定位过去/未来时刻 —— 中止(黑盒观测未跑完, 白盒观测未开始)" % name
-        J.extend(application.mixed.energy.unproven_records(ENTRIES_ALL, why, FALSIFY_ALL))
-        raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
+        J.extend(application.services_debug.energy.unproven_records(ENTRIES_ALL, why, FALSIFY_ALL))
+        raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
     now = datetime.datetime.strptime(clock[:19], "%Y-%m-%d %H:%M:%S")
     t_future, t_past = now + datetime.timedelta(minutes=LEAD_MIN), now - datetime.timedelta(minutes=2)
     print("   表钟=%s ⇒ 未来设定=%s / 过去设定=%s" % (now, t_future, t_past))
@@ -204,7 +217,7 @@ def _one_kind(ctx, kind, bp_b):
         if (r_p or {}).get("ok") is True:
             want_id = 0 if kind == "zone" else 1     # TAB_Switch[] 的下标: 0=时区支 / 1=时段支
             J.add("断[B] id == %d(%s支, 证停在的是这一支)" % (want_id, name),
-                  commands.gdb_ints(wv.get("id")) == [want_id], "id=%s" % wv.get("id"),
+                  gdb_ints(wv.get("id")) == [want_id], "id=%s" % wv.get("id"),
                   crit="③", obs=judge.DEBUG,
                   falsify="停在了另一支 ⇒ id != %d(时区/时段两条路径串了)" % want_id)
             # swTime = 固件 :311 从参数区读回来的那份(分 时 日 月 年)。**与线上发出的同一份时刻** ——
@@ -212,14 +225,14 @@ def _one_kind(ctx, kind, bp_b):
             # 它相等 = "表到点判定用的就是我们写的那个时刻", 这是串口读回证不到的
             # (读回只证"参数存进去了", 证不了"判定用的是它")。
             want_t = list(commands.swset_tuple(t_past))
-            got_t = [(commands.gdb_ints(wv.get("swTime[%d]" % i)) or [None])[0] for i in range(5)]
+            got_t = [(gdb_ints(wv.get("swTime[%d]" % i)) or [None])[0] for i in range(5)]
             J.add("断[B] swTime == 所写设定(表判定用的就是它)", got_t == want_t,
                   "读到 %s(二进制 分时日月年), 期望 %s" % (got_t, want_t),
                   crit="③", obs=judge.DEBUG,
                   falsify="表判定用的不是所写设定(读到旧值/没被 :311 刷进 swTime) ⇒ swTime != 期望")
             ename = "ID_%sSwFrez" % ("Zone" if kind == "zone" else "Slot")
             ekind = commands.swset_frez_id(kind)
-            got_en = commands.gdb_sym(wv.get("TAB_Switch[id].idFrez"))
+            got_en = gdb_sym(wv.get("TAB_Switch[id].idFrez"))
             J.add("断[B] TAB_Switch[id].idFrez == %s(%d)" % (ename, ekind),
                   got_en in (ename, str(ekind)),
                   "读到 %s —— 它就是 %s 要落进 Save_FrezData 的冻结类型号"
@@ -255,7 +268,7 @@ def _one_kind(ctx, kind, bp_b):
     rate = commands.rate_no_decode(
         watch.watch_vars(ser, ["g_RateNo"], tag="读当前费率号", wait=WAIT).get("g_RateNo"))
     if plant_ok and kind == "slot":
-        clock2 = Meter.attach(ser).read_clock(chip='管理芯', quiet=True) or clock
+        clock2 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True)) or clock
         hh, mm = int(clock2[11:13]), int(clock2[14:16])
         want = commands.rate_of([(h, mi, r % commands.RATE_NUM + 1) for h, mi, r in (plant_orig or [])], (hh, mm))
         old = commands.rate_of(plant_orig or [], (hh, mm))
@@ -304,7 +317,7 @@ def part_switch(ctx):
 
     ⚠ 观测一律 attach, **禁用 launch**(launch 会复位表, RAM 态清零); 见 CLAUDE.md 调试链纪律 1。
     """
-    Meter.attach(ctx.ser).enter_factory()                     # 0x14 受控写前提(写切换设定走的就是 0x14)
+    app_ops.decoded(Meter.attach(ctx.ser).enter_factory())                     # 0x14 受控写前提(写切换设定走的就是 0x14)
 
     # ---- 开后调试会话(断点观测)。台面没接 J-Link → None, 后面自动降级(并大声说明) ----
     ctx.session()
@@ -345,8 +358,8 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
-        "3-2 两套费率时段切换(zone/slot)", application.mixed.rate.zone_slot_switch_criteria,
+    raise SystemExit(execution.run_subitem(
+        "3-2 两套费率时段切换(zone/slot)", application.services_debug.rate.zone_slot_switch_criteria,
         name="3_2_zone_slot_switch", parts=[("3-2 切换段", part_switch)],
         gdb=breakpoint, banner=_banner(),
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV)))

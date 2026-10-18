@@ -38,7 +38,7 @@ Proxy 的属性每次访问现取。p698.default_address() 和 p645.table_addres
 
 没卡带时的分寸
 --------------
-`p698` 的 `ADDR_698` / `p645` 的 `TABLE_ADDR` 落成 `None`(服务器地址本就是每表事实, 没表就没有它),
+没有装配环境时，`p698.default_address()` / `p645.table_address()` 明确抛出环境异常，
 **纯协议部分(CRC / 组帧 / 解析)照旧可用**; 而白盒监视(`meterlib.watch` 的 watch_vars / WatchBank)
 无表即无意义, 就报清楚的 RuntimeError。**不静默降级**, 也不拿"没表"当借口把整层锁死。
 
@@ -110,18 +110,3 @@ get = _SLOT.get
 need = _SLOT.need
 Proxy = _SLOT.Proxy
 resolve = _SLOT.resolve      # 卡带声明的路径 → 绝对路径(相对卡带包目录; 见 cardslot.resolve_in)
-
-
-def __getattr__(name):
-    """PEP 562: 把槽的**内部状态**照旧透出去 —— `profile._DEFAULT_SOURCE` / `._PROFILE` / `._TRIED`。
-
-    ⚠ 必须**动态透传**, 不能在 import 期复制成模块级常量: 复制品不会跟着 `configure()` /
-    `set_default_source()` 变, 那就成了一份**假的事实源** —— 而 `meterlib/selftest.py` 正拿
-    `profile._DEFAULT_SOURCE == ("project","CURRENT")` 当断言在守"卡带名只是字符串默认值"这条。
-    读得到、且读的是**活的**那一个, 这才对。写入不走这里(走 `set_default_source` 等函数)。
-    """
-    _dyn = {"_DEFAULT_SOURCE": "default_source", "_PROFILE": "obj", "_TRIED": "tried"}
-    attr = _dyn.get(name)
-    if attr is None:
-        raise AttributeError("module 'common.profile' has no attribute %r" % name)
-    return getattr(_SLOT, attr)

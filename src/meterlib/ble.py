@@ -5,9 +5,14 @@ import sys
 import threading
 import time
 from copy import deepcopy
-from meterlib import p698
 from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
+from common import events
+
+BLE_PAIR_NUMERIC_COMPARISON = 0  # 标准蓝牙配对方式编号
+BLE_PAIR_JUST_WORKS = 1  # 标准蓝牙配对方式编号
+BLE_PAIR_PASSKEY_ENTRY = 2  # 标准蓝牙配对方式编号
+BLE_PAIR_OUT_OF_BAND = 3  # 标准蓝牙配对方式编号
 
 SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dc4179"  # 电表蓝牙通信服务
 WRITE_UUID = "6e400002-b5a3-f393-e0a9-e50e24dc4179"  # 主机无应答写特征
@@ -55,7 +60,7 @@ async def _pairing_state(requester):
 
 
 async def _windows_pair(device, pin, record, policy=PAIR_IF_NEEDED,
-                        pairing_mode=p698.BLE_PAIR_JUST_WORKS):
+                        pairing_mode=BLE_PAIR_JUST_WORKS):
     """公开WinRT配对接口；仪式与表28配对模式一致，保留系统状态。"""
     from winrt.windows.devices.enumeration import (
         DevicePairingKinds, DevicePairingProtectionLevel, DevicePairingResultStatus)
@@ -71,10 +76,10 @@ async def _windows_pair(device, pin, record, policy=PAIR_IF_NEEDED,
         if state['paired']:
             record('pair_already_paired', state=state)
             return state
-        if pairing_mode == p698.BLE_PAIR_JUST_WORKS:
+        if pairing_mode == BLE_PAIR_JUST_WORKS:
             ceremony = DevicePairingKinds.CONFIRM_ONLY
             protection = DevicePairingProtectionLevel.ENCRYPTION
-        elif pairing_mode == p698.BLE_PAIR_PASSKEY_ENTRY and pin is not None:
+        elif pairing_mode == BLE_PAIR_PASSKEY_ENTRY and pin is not None:
             ceremony = DevicePairingKinds.PROVIDE_PIN
             protection = DevicePairingProtectionLevel.ENCRYPTION_AND_AUTHENTICATION
         else:
@@ -187,7 +192,7 @@ def scan(timeout=8.0):
 
 def open_link(device, *, service_uuid=SERVICE_UUID, write_uuid=WRITE_UUID,
               notify_uuid=NOTIFY_UUID, pair_policy=PAIR_IF_NEEDED,
-              pairing_mode=p698.BLE_PAIR_JUST_WORKS, pin=None,
+              pairing_mode=BLE_PAIR_JUST_WORKS, pin=None,
               connect_timeout=10.0, pair_timeout=20.0, write_timeout=3.0,
               use_cached_services=False):
     return BleLink(device, service_uuid=service_uuid, write_uuid=write_uuid,
@@ -201,7 +206,7 @@ class BleLink:
 
     def __init__(self, device, *, service_uuid=SERVICE_UUID, write_uuid=WRITE_UUID,
                  notify_uuid=NOTIFY_UUID, pair_policy=PAIR_IF_NEEDED,
-                 pairing_mode=p698.BLE_PAIR_JUST_WORKS, pin=None,
+                 pairing_mode=BLE_PAIR_JUST_WORKS, pin=None,
                  connect_timeout=10.0, pair_timeout=20.0, write_timeout=3.0,
                  use_cached_services=False):
         if isinstance(device, str) or not getattr(device, 'address', None):
@@ -212,12 +217,12 @@ class BleLink:
             raise ValueError('未知配对策略')
         if type(pairing_mode) is not int or pairing_mode not in range(4):
             raise ValueError('配对模式使用表28枚举0～3')
-        if pin is not None and (pairing_mode != p698.BLE_PAIR_PASSKEY_ENTRY or not isinstance(pin,str)
+        if pin is not None and (pairing_mode != BLE_PAIR_PASSKEY_ENTRY or not isinstance(pin,str)
                                or len(pin)!=6 or not pin.isascii() or not pin.isdecimal()):
             raise ValueError('PIN仅用于显式口令输入模式，使用6位ASCII数字')
-        if pair_policy != PAIR_NONE and pairing_mode == p698.BLE_PAIR_PASSKEY_ENTRY and pin is None:
+        if pair_policy != PAIR_NONE and pairing_mode == BLE_PAIR_PASSKEY_ENTRY and pin is None:
             raise ValueError('口令输入模式缺少PIN')
-        if pair_policy != PAIR_NONE and pairing_mode in (p698.BLE_PAIR_NUMERIC_COMPARISON,p698.BLE_PAIR_OUT_OF_BAND):
+        if pair_policy != PAIR_NONE and pairing_mode in (BLE_PAIR_NUMERIC_COMPARISON,BLE_PAIR_OUT_OF_BAND):
             raise NotImplementedError('数值确认和带外配对需要交互授权或带外凭据，当前接口未实现')
         if pair_policy == PAIR_REQUIRE_EXISTING and sys.platform != 'win32':
             raise NotImplementedError('已有配对检查使用Windows公开WinRT接口')
@@ -261,10 +266,28 @@ class BleLink:
 
     def _record(self, event, **fields):
         with self._lock:
-            self._records.append(dict(event=event, time=datetime.now(timezone.utc).isoformat(),
+            record = dict(event=event, time=datetime.now(timezone.utc).isoformat(),
                 monotonic=time.monotonic(), generation=self._generation,
                 stage=fields.pop('stage', self._stage),
-                elapsed=fields.pop('elapsed', round(time.monotonic() - self._connect_started, 6)), **fields))
+                elapsed=fields.pop('elapsed', round(time.monotonic() - self._connect_started, 6)), **fields)
+            self._records.append(record)
+        if events.enabled():
+            # 内存记录保留原值；事件文件将字节编码为HEX，沿用实际观测时刻。
+            def encode(value):
+                if isinstance(value, (bytes, bytearray)):
+                    return {'hex': bytes(value).hex().upper()}
+                raise TypeError(f'Unsupported BLE evidence: {type(value).__name__}')
+            try:
+                fields = json.loads(json.dumps(record, default=encode))
+                fields['observed_monotonic'] = fields.pop('monotonic')
+            except (TypeError, ValueError):
+                fields = record  # emit统一计数序列化故障，保持收发流程继续。
+            session = getattr(self, '_meter_session', None)
+            trace = getattr(session, '_transaction_trace', None)
+            events.emit('ble.' + event, transport='ble', port=self.port,
+                        active_transaction_id=trace['transaction_id'] if trace else None,
+                        generation=record['generation'], stage=record['stage'],
+                        observation=fields)
 
     def _submit(self, coro, timeout=None):
         if self._loop.is_closed() or not self._thread.is_alive():

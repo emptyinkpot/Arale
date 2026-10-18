@@ -126,6 +126,19 @@ def result_line(head_text, res, ok=True, proto=""):
                                  head_text, res, VERDICT[ok])
 
 
+def observation_line(name, *, channel=None, phase=None, address=None, detail='', elapsed=None):
+    """采集播报的一行文字；实际Data、DAR和异常由业务调用方提供。"""
+    def single(value):
+        return str(value).replace('\r', r'\r').replace('\n', r'\n')
+    prefix = ' '.join('[' + single(v) + ']' for v in (channel, phase) if v is not None)
+    label = single(name) + (f' ({single(address)})' if address is not None else '')
+    text = single(detail)
+    if len(text) > 240:
+        text = text[:240] + '…（完整数据见文件）'
+    duration = '' if elapsed is None else f'；耗时{elapsed:.3f}s'
+    return f'{prefix} {label}：{text}{duration}'.strip()
+
+
 def opout(head_text, frame, res, ok=True, quiet=False):
     """一次语义操作的判定行 → 打印(**一行**)。`quiet=True` 只静默返回(轮询/快照用, 免刷屏)。
 

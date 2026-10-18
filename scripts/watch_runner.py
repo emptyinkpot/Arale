@@ -37,8 +37,9 @@ import time
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isdir(os.path.join(_ROOT, "src")) and os.path.dirname(_ROOT) != _ROOT:
     _ROOT = os.path.dirname(_ROOT)
+from application import operations as app_ops, meter as app_clocks
 from application.meter import Meter
-from application.mixed import commands                 # 语义动作 + 帧目录
+from application.services_debug import commands                 # 语义动作 + 帧目录
 from meterlib import watch                     # AA80 只读观察簇(WatchBank): 一条独立通路, 独立成文件
 from common import profile              # 卡带取用入口: 用例数据层的位置由卡带声明
 
@@ -110,7 +111,7 @@ def dispatch_semantic(data, ser, act, wait):
            wait=wait, billday=act.get("billday", 5))
         return "PASS", "语义 settle_across_master 已执行(自打印) —— 结算日冻结判读看其上输出"
     if name == "read_clock":
-        ts = Meter.attach(ser).read_clock(chip=act.get('chip'), timeout=wait)
+        ts = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip=act.get('chip', '计量芯'), timeout=wait))
         return ("PASS" if ts else "FAIL"), ("读钟=%s" % ts if ts else "读钟无应答")
     return "FAIL", "语义 %r 尚无专门适配(需补 dispatch_semantic 分支)" % name
 
@@ -183,7 +184,7 @@ def run(case_id, wait=3.0):
         from meterlib.transport import open_com
         ser = open_com()
         if case.get("factory"):
-            v = Meter.attach(ser).enter_factory()
+            v = app_ops.decoded(Meter.attach(ser).enter_factory())
             print("前置 645.factory -> %s" % v)
         # 1) 动作前快照 + 前置读回
         pre_shots = {}

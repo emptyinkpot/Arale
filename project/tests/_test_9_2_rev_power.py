@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from functools import partial
+from application import execution
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.events
 
 # ---- 断点: 模块级**字面量元组** ----
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 这两个名字逐条对源码
@@ -39,7 +44,7 @@ def part_revpower(ctx):
           #   2026-09-18 实测 9-2 / 9-3 都漏过这一行: 那两趟回退到 `inj`, 日志里打印了「本次没给
           #   hold ⇒ 回退到单次注入 … 那不是固件没落库的证据」, 于是 ① 判失败 —— 而它不是固件的账。
           "hold": partial(breakpoint.inject_hold, g)} if g is not None else None
-    ctx.hold(*application.mixed.events.revpower_roundtrip(
+    ctx.hold(*application.services_debug.events.revpower_roundtrip(
         ctx.ser, wb=wb, wb_waived=ctx.waived,
         bp_judge=("TaskMetering.c", 1898), bp_call=("prev", "Chk_OverLoad", "Recd_OverLoad", 1), bp_wrs=("prev", "Recd_OverLoad", "Write_RecdData", 1), bp_wre=("prev", "Recd_OverLoad", "Write_RecdData", 3), bp_guard=("TaskMetering.c", 3611),
         judge_vars=("g_SFlag", "g_PowP[3]", "g_PowQuad", "g_EventSet.RevPowerPlower",               "g_EventSet.RevPowerDelay", "g_EventSta[24]", "g_EventTmr[24]", "g_EventFlg[24]"), call_vars=("i", "delay"), wrs_vars=("idx", "id", "buff"), wre_vars=("idx", "id", "buff"),
@@ -58,18 +63,18 @@ def _banner():
             "参数区一个字节都不动; 白盒停 %s(调用点/读 delay)/%s(「记录开始」写库位置)/%s"
             "(「记录结束」写库位置)"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
-               breakpoint.text(("TaskMetering.c", 1898)), len(application.mixed.events.RVP_INJ_ON_FAST),
+               breakpoint.text(("TaskMetering.c", 1898)), len(application.services_debug.events.RVP_INJ_ON_FAST),
                breakpoint.text(("prev", "Chk_OverLoad", "Recd_OverLoad", 1)), breakpoint.text(("prev", "Recd_OverLoad", "Write_RecdData", 1)), breakpoint.text(("prev", "Recd_OverLoad", "Write_RecdData", 3))))
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "9-2 测量及监测·功率反向(反向判据带标志位 `&&` 那一半/发生走「记录开始」支/"
         "恢复补进上一行/去抖秒数/时标)",
-        application.mixed.events.revpower_criteria,
+        application.services_debug.events.revpower_criteria,
         name="9_2_rev_power",
         parts=[("9-2 功率反向事件段", part_revpower)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.mixed.events.rvp_inject_allow())))
+                        inject_allow=application.services_debug.events.rvp_inject_allow())))

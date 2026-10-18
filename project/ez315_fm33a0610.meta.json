@@ -1,5 +1,5 @@
 {
-  "_comment": "运行环境、地址、固件及调试符号。698对象定义位于meterlib.p698；混测参数位于application.mixed。",
+  "_comment": "运行环境、地址、固件及调试符号。698对象定义位于meterlib.p698；混测参数位于application.services_debug。",
   "firmware": {
     "name": "EZ315-FM33A0610EV-APP",
     "toolchain": "IAR for ARM",

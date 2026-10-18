@@ -1,0 +1,67 @@
+"""5-11 负荷开关误动作独立黑盒采集。"""
+import argparse
+from datetime import datetime
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
+from application import events, objects, operations
+from application.meter import Meter
+from application.result import announce, capture, save
+from common import runlog
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port')
+    parser.add_argument('--baud', type=int, default=9600)
+    parser.add_argument('--timeout', type=float, default=3)
+    parser.add_argument('--positions', type=int, default=10)
+    parser.add_argument('--wait-seconds', type=float, default=30)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args(argv)
+    if (args.baud <= 0 or args.timeout <= 0 or
+            not 1 <= args.positions <= 10 or args.wait_seconds < 0):
+        parser.error('参数范围无效')
+    output = args.output or Path(__file__).parent / 'log' / (
+        f'5_11_relay_malfunction_{datetime.now():%Y%m%d_%H%M%S_%f}.json')
+    report = dict(project='5-11', title='负荷开关误动作', started=datetime.now().isoformat(),
+                  arguments={key: str(value) if isinstance(value, Path) else value
+                             for key, value in vars(args).items()}, operations=[])
+    meter = Meter(port=args.port, baud=args.baud, probe=False)
+    entered, error = False, None
+
+    def step(name, value):
+        row = dict(time=datetime.now().isoformat(), name=name, value=value)
+        report['operations'].append(row)
+        save(output, report)
+        announce(row)
+
+    with runlog.run('5_11_relay_malfunction', logdir=str(output.parent)) as logpath:
+        report['log'] = logpath
+        try:
+            meter.open()
+            entered = True
+            factory = meter.enter_factory(timeout=args.timeout)
+            step('进入厂内模式', factory)
+            operations.require(factory)
+            step('误动作前读取', events.read_event_snapshot(meter, objects.EVENT_CODE_RELAY_MALFUNCTION, positions=args.positions, timeout=args.timeout))
+            step('等待外部负荷开关误动作', dict(seconds=args.wait_seconds, triggered=False))
+            time.sleep(args.wait_seconds)
+            step('误动作后读取', events.read_event_snapshot(meter, objects.EVENT_CODE_RELAY_MALFUNCTION, positions=args.positions, timeout=args.timeout))
+        except (Exception, KeyboardInterrupt) as exc:
+            error = report['error'] = dict(type=type(exc).__name__, message=str(exc))
+        finally:
+            if entered:
+                step('退出厂内模式', capture(lambda: meter.exit_factory(timeout=args.timeout)))
+            report['close'] = capture(meter.close)
+            report['finished'] = datetime.now().isoformat()
+            save(output, report)
+            print(f'采集文件：{output}')
+    return 130 if error and error['type'] == 'KeyboardInterrupt' else (1 if error else 0)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,10 +1,26 @@
+from common.gdbvalue import gdb_bytes
+from common.snapdiff import snap_diff
+from application import operations as app_ops, meter as app_clocks
 
-import application.mixed.billfrez as _defs_billfrez
-import application.mixed.frez_common as _defs_frez_common
+import application.services_debug.billfrez as _defs_billfrez
+import application.services_debug.frez_common as _defs_frez_common
 from meterlib.p698 import dar_reason
 
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+import datetime
+import time
+from common import runlog
+from application import execution
+from meterlib import watch
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+from swdbg.probe import Probe
+import application.services_debug.billfrez
+import application.services_debug.frez_common
+import application.services_debug.frez_obj
+import application.services_debug.frez_year
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 SUB_SETTLE = 0x05        # 结算冻结(子类 0x05, OAD 50 05 02 00)
@@ -37,7 +53,7 @@ DAY_BAD = 29       # 第二步: 界外值 —— 必须被拒
 def _stop_unproven(ctx, why):
     """当前步骤采不下去: 出声 → 停住; 后面的采集步与实测数据汇总都不再跑。"""
     ctx.J.note("4-6 结算段: 半途中止(这一次没做成) —— %s" % why)
-    raise trial.Stop("%s ⇒ 本次采集就此为止" % why)
+    raise execution.Stop("%s ⇒ 本次采集就此为止" % why)
 
 
 _DATA_KEYS = ("settlement", "boundary", "demand", "catchup", "poweroff")
@@ -87,14 +103,14 @@ def step_settlement_data(ctx):
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
             print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
-    rows_ob = application.mixed.frez_obj.freobj_row(fb, so, OBJ_ROW)
-    ok_ob, why_ob = application.mixed.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag=application.mixed.frez_obj.FREZOBJ_ROW_TAG[OBJ_ROW])
+    rows_ob = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
+    ok_ob, why_ob = application.services_debug.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag=application.services_debug.frez_obj.FREZOBJ_ROW_TAG[OBJ_ROW])
     S["obj"] = (ok_ob, ("用户指定只做黑盒 ⇒ 这一条不做" if ctx.waived else why_ob))
 
     # ---- 存储深度: 装得下几条 ----
-    store = application.mixed.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [_defs_billfrez.BILLFREZ_INDEX],
+    store = application.services_debug.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [_defs_billfrez.BILLFREZ_INDEX],
                                      clamp=_defs_frez_common.FREZ_STORE_CLAMP, tag="结算存储信息")
-    ok_dp, why_dp = application.mixed.frez_common.frez_store_depth_evidence(
+    ok_dp, why_dp = application.services_debug.frez_common.frez_store_depth_evidence(
         store, _defs_billfrez.BILLFREZ_INDEX, want_depth=_defs_billfrez.BILLFREZ_DEPTH, tag="4-6 结算冻结")
     S["depth"] = (ok_dp, "%s; 本项补冻上限 = TAB_FrezAdd[EM_BillFrezM] = %d(UserCfg.c:196)"
                   % (why_dp, _defs_billfrez.BILLFREZ_ADD))
@@ -112,14 +128,14 @@ def step_settlement_data(ctx):
         gdbinit.build(ctx.g)
 
     # ---- 自然跨结算点 ----
-    ct = Meter.attach(ser).read_clock(chip='管理芯')                          # 发送 → 管理芯: 读表钟(定目标)
+    ct = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))                          # 发送 → 管理芯: 读表钟(定目标)
     tgt, cross_day = commands.next_billday_eve(ct, d0) if ct else (None, None)
     S["clock_before"], S["clock_target"], S["cross_day"] = ct, tgt, cross_day
     if not tgt:
         _stop_unproven(ctx, "表钟读不出 ⇒ 自然跨结算点这一趟做不成")
 
     bpB = ctx.bp(("prev", "Check_BillFrezM", "Write_ParaData", 1))                                       # 地图锚点 → TaskFreeze.c:823
-    runlog.keep_breakpoint(breakpoint.fire_hit(ctx.g, bpB, application.mixed.billfrez.settle_across_master, ser, tgt,
+    runlog.keep_breakpoint(breakpoint.fire_hit(ctx.g, bpB, application.services_debug.billfrez.settle_across_master, ser, tgt,
                           timeout=TIMEOUT_CROSS, billday=d0, vars=("usekWh",), join=20.0,
                           drop=True, crit=None,
                           label="结算日前夜自然跨结算点(应经 Check_BillFrezM)",
@@ -129,7 +145,7 @@ def step_settlement_data(ctx):
     #  读 usekWh(即将写进 ID_MonthUsed 的月用电量转存值) —— 结算时刻取值, 串口拿不到
     rA = commands.read_freeze_row(ser, SUB_SETTLE, 1)   # 发送 → 管理芯: 读跨点后最新1条
     S["cross_rows"] = rA
-    _ev = application.mixed.billfrez.bill_freeze_evidence(rA, base_seq=S["base_seq"], want_ts_day=cross_day,
+    _ev = application.services_debug.billfrez.bill_freeze_evidence(rA, base_seq=S["base_seq"], want_ts_day=cross_day,
                                                     tag="跨 %s 0 点后" % cross_day)
     S["cross_ev"] = (_ev.get("ok"), _ev.get("detail"))
     S["snapshot_natural"] = commands.check_freeze_snapshot(ser, tag="自然跨点后", subclass=SUB_SETTLE)
@@ -138,7 +154,7 @@ def step_settlement_data(ctx):
     watch.watch_vars(ser, CLOCK_NAMES, "时钟派生量终点")
     post_stable = watch.aa80_ram_snapshots(ser, stable, "稳定态终点")
     # **佐证, 不是检查**: 逐块打印谁变了, 交给人/日志判。全块"无变化"是佐证, 不能反过来当判过。
-    watch.aa80_snap_diff(pre_stable, post_stable, stable)
+    snap_diff(pre_stable, post_stable, stable)
 
 
 # ============================================================================
@@ -197,7 +213,7 @@ def step_settlement_boundary(ctx):
     time.sleep(WRITE_SLEEP)                  # 等 EEPROM 回落
     r1 = commands.read_freeze_row(ser, SUB_SETTLE, 1)   # 发送 → 管理芯: 读结算冻结最新1条
     commands.read_freeze_row(ser, SUB_SETTLE, 2)   # 发送 → 管理芯: 读倒数第2条(应=旧顶, 供人工核)
-    _ev1 = application.mixed.billfrez.bill_freeze_evidence(r1, base_seq=B["base_seq_after_range"],
+    _ev1 = application.services_debug.billfrez.bill_freeze_evidence(r1, base_seq=B["base_seq_after_range"],
                                                      tag="改到 %d 号后" % alt)
     B["alt_after"] = {"tag": "改到 %d 号后" % alt, "row": r1,
                       "ev": (_ev1.get("ok"), _ev1.get("detail")),
@@ -213,7 +229,7 @@ def step_settlement_boundary(ctx):
     time.sleep(WRITE_SLEEP)                  # 等 EEPROM 回落
     r2 = commands.read_freeze_row(ser, SUB_SETTLE, 1)   # 发送 → 管理芯: 读结算冻结最新1条(序号应再+1)
     commands.read_freeze_row(ser, SUB_SETTLE, 2)   # 发送 → 管理芯: 读倒数第2条(应=旧顶, 供人工核)
-    _ev2 = application.mixed.billfrez.bill_freeze_evidence(r2, base_seq=base_seq, tag="写回 %d 号后" % d0)
+    _ev2 = application.services_debug.billfrez.bill_freeze_evidence(r2, base_seq=base_seq, tag="写回 %d 号后" % d0)
     B["back_after"] = {"tag": "写回 %d 号后" % d0, "row": r2,
                        "ev": (_ev2.get("ok"), _ev2.get("detail")),
                        "snapshot": commands.check_freeze_snapshot(
@@ -277,7 +293,7 @@ def step_poweroff_catchup(ctx):
     C = _D(ctx)["catchup"]
     d0 = ctx.state["d0"]
 
-    ct7 = Meter.attach(ser).read_clock(chip='管理芯')                                  # 发送 → 管理芯: 读表钟(算目标)
+    ct7 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))                                  # 发送 → 管理芯: 读表钟(算目标)
     C["clock_before"] = ct7
     tgt7 = commands.clock_add_months(ct7, CATCHUP_MONTHS, d0)
     C["clock_target"] = tgt7
@@ -290,11 +306,11 @@ def step_poweroff_catchup(ctx):
     hits = []
     if ctx.g is None:
         # 台面没接探针: 白盒那半不做, 但**这一帧照发** —— 黑盒那两条(条数/时标)全靠它
-        Meter.attach(ser).set_clock(tgt7, chip='计量芯', timeout=3.0)
+        app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt7, chip='计量芯', timeout=3.0))
     else:
         bpD = ctx.bp(("prev", "Check_BillFrezM", "Write_FrezData", 1))              # 地图锚点 → TaskFreeze.c:748 那条 Write_FrezData 之前
         ctx.g.ensure_running()          # ⚠ 下断点把核叫停了 —— 不放行这条拨钟帧表根本不处理
-        r0 = breakpoint.fire_hit(ctx.g, bpD, Meter.attach(ser).set_clock, tgt7,
+        r0 = breakpoint.fire_hit(ctx.g, bpD, lambda target, **kw: app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), target, **kw)), tgt7,
                                  chip="计量芯", timeout=CATCHUP_HIT, vars=("frezNum", "i", "buff", "over"), drop=False,
                                  label="补冻写点第 1/%d 次" % _defs_billfrez.BILLFREZ_ADD,
                                  falsify="拨钟那趟没走结算支 ⇒ 至多 %.0fs 内停不到 %s"
@@ -316,10 +332,10 @@ def step_poweroff_catchup(ctx):
     # 写点观察(只留痕): 停几次 / 每次都读到 frezNum == 上限、i 依次 0..11
     # ⚠ 断电重启后 SWD 不保证在 ⇒ 这份数据可能压根取不到。
     vs7 = [((h or {}).get("vars") or {}) for h in hits]
-    fn7 = [application.mixed.frez_common.st_int(v.get("frezNum")) for v in vs7]
-    ix7 = [application.mixed.frez_common.st_int(v.get("i")) for v in vs7]
-    b7 = commands.gdb_bytes(vs7[0].get("buff")) if vs7 else []
-    ts7 = application.mixed.frez_common.frez_expect_ts(b7) or "读不到"
+    fn7 = [application.services_debug.frez_common.st_int(v.get("frezNum")) for v in vs7]
+    ix7 = [application.services_debug.frez_common.st_int(v.get("i")) for v in vs7]
+    b7 = gdb_bytes(vs7[0].get("buff")) if vs7 else []
+    ts7 = application.services_debug.frez_common.frez_expect_ts(b7) or "读不到"
     print("   [观察] 补冻写点: 停 %d 次(要 %d 次); frezNum=%s(期望 %d); i=%s(期望 0..%d); "
           "第一次那刻 buff[:6]=%s(时标 %s)"
           % (len(hits), _defs_billfrez.BILLFREZ_ADD, fn7, _defs_billfrez.BILLFREZ_ADD, ix7,
@@ -377,7 +393,7 @@ def step_poweroff_real(ctx):
         return
 
     # ---- 算"结算日前"目标时间 ----
-    ct = Meter.attach(ser).read_clock(chip='管理芯')
+    ct = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))
     P["clock_before"] = ct
     if not ct:
         _abort(P, None, "停电测试前表钟读不到 ⇒ 无法计算跨结算点目标时间")
@@ -403,14 +419,14 @@ def step_poweroff_real(ctx):
     print("        3) 保持断电, 跨过每月 %d 日 00:00; 4) 重新上电; 5) 回车继续。" % d0)
     print("=" * 72)
 
-    _dar = Meter.attach(ser).set_clock(power_target, chip='计量芯', timeout=3.0)
+    _dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), power_target, chip='计量芯', timeout=3.0))
     v, note = ('PASS' if _dar == 0 else 'FAIL'), f'DAR={_dar} ({dar_reason(_dar)})'
     P["set_result"] = (v, note)
     if v != "PASS":
         _abort(P, False, "停电前拨钟失败: Set=%s(%s)" % (v, note))
         return
     time.sleep(0.5)
-    check_clock = Meter.attach(ser).read_clock(chip='计量芯')
+    check_clock = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))
     P["clock_check"] = check_clock
     if not check_clock or check_clock[:16] != power_target[:16]:
         _abort(P, False, "停电前表钟没有到目标: 实读=%s, 目标=%s" % (check_clock, power_target))
@@ -422,7 +438,7 @@ def step_poweroff_real(ctx):
     print("\n>>> 现在切断被测表真实电源 <<<")
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
-        if Meter.attach(ser).read_clock(chip='管理芯', timeout=1.0, quiet=True) is None:
+        if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is None:
             break
         time.sleep(1.5)
     else:
@@ -440,7 +456,7 @@ def step_poweroff_real(ctx):
     print(">>> 现在可以重新上电了 <<<")
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
-        if Meter.attach(ser).read_clock(chip='管理芯', timeout=1.0, quiet=True) is not None:
+        if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is not None:
             break
         time.sleep(1.5)
     else:
@@ -458,7 +474,7 @@ def step_poweroff_real(ctx):
     #   钟 ≥ power_target → 钟保住了(有 RTC) ⇒ "错过结算时刻"成立, 补冻该发生
     #   钟 <  power_target → 钟倒退了       ⇒ 断电期间钟没走 ⇒ 这个硬件上根本没有"错过",
     #                                            补冻无从触发(不是固件不补, 是没东西可补)
-    ct_after = Meter.attach(ser).read_clock(chip='计量芯')      # 不 quiet: 这个值必须进日志
+    ct_after = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))      # 不 quiet: 这个值必须进日志
     P["clock_after"] = ct_after
     print("   断电后表钟 = %s   (断电前 = %s; 断电 ≥ %d 秒, 只该更晚)"
           % (ct_after, power_target, POWER_MIN_OFF))
@@ -550,11 +566,11 @@ def cleanup_clock(ctx):
     try:
         print("\n== 表钟兜底: 拨回真实时间 %s(本机墙钟 +%d 秒) ==" % (target, CLOCK_SKEW))
         ctx.enter_factory()                        # 兜底自带前置(理由同 cleanup_billday)
-        _dar = Meter.attach(ser).set_clock(target, chip='计量芯', timeout=3.0)
+        _dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), target, chip='计量芯', timeout=3.0))
         v, note = ('PASS' if _dar == 0 else 'FAIL'), f'DAR={_dar} ({dar_reason(_dar)})'
         time.sleep(0.5)
-        got_m = Meter.attach(ser).read_clock(chip='计量芯')     # 发送 → 计量芯: 主钟回读
-        got_n = Meter.attach(ser).read_clock(chip='管理芯')     # 发送 → 管理芯: 跟随那颗回读
+        got_m = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))     # 发送 → 计量芯: 主钟回读
+        got_n = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))     # 发送 → 管理芯: 跟随那颗回读
         hit = bool(got_m and got_m[:16] == target[:16] and got_n and got_n[:16] == target[:16])
         if v != "PASS" or not hit:
             print("   !! 表钟兜底回读未命中：Set=%s(%s)" % (v, note))
@@ -588,7 +604,7 @@ def _dump_data(ctx):
         print("   [基础·%-10s] %s" % (_t, "没采到" if not _ev else _ev[1]))
 
     print("   [一·跨结算点]     写前序号=%s; 跨点后=%s"
-          % (S.get("base_seq"), application.mixed.frez_year.rec_row_txt(S.get("cross_rows"))))
+          % (S.get("base_seq"), application.services_debug.frez_year.rec_row_txt(S.get("cross_rows"))))
     print("                     实测明细=%s" % (S.get("cross_ev") or (None, "没采到"))[1])
     print("                     快照整列=%s" % (S.get("snapshot_natural") or (None, "没采到"))[1])
 
@@ -598,7 +614,7 @@ def _dump_data(ctx):
     for _k in ("alt_after", "back_after"):
         _a = B.get(_k) or {}
         if _a:
-            print("   [二·%s] %s; %s" % (_k, application.mixed.frez_year.rec_row_txt(_a.get("row")),
+            print("   [二·%s] %s; %s" % (_k, application.services_debug.frez_year.rec_row_txt(_a.get("row")),
                                         (_a.get("ev") or (None, "没采到"))[1]))
 
     print("   [三·需量]         现场无载体: %s" % (D.get("reason") or "本步没跑到"))
@@ -611,9 +627,9 @@ def _dump_data(ctx):
         print("   [四·历史补冻]     表钟=%s → 目标 %s; 补冻写点停 %d 次"
               % (C.get("clock_before"), C.get("clock_target"), len(C.get("hits") or [])))
         for _p, _r in enumerate(C.get("rows") or [], 1):
-            print("                     pos %2d  %s" % (_p, application.mixed.frez_year.rec_row_txt(_r)))
+            print("                     pos %2d  %s" % (_p, application.services_debug.frez_year.rec_row_txt(_r)))
         print("                     pos %2d  %s  ← 超深度那一格, 按设计本就该是空的"
-              % (_defs_billfrez.BILLFREZ_ADD + 1, application.mixed.frez_year.rec_row_txt(C.get("over_row"))))
+              % (_defs_billfrez.BILLFREZ_ADD + 1, application.services_debug.frez_year.rec_row_txt(C.get("over_row"))))
 
     if P.get("abort"):
         print("   [四·真实停电]     没做成: %s" % P["abort"][1])
@@ -622,7 +638,7 @@ def _dump_data(ctx):
               % (P.get("set_result"), P.get("clock_check"), P.get("before_seq"),
                  P.get("clock_after"), P.get("seq_after")))
         for _r in (P.get("rows") or []):
-            print("                     %s" % application.mixed.frez_year.rec_row_txt(_r))
+            print("                     %s" % application.services_debug.frez_year.rec_row_txt(_r))
 
     # 读取 runlog 保存的断点留痕，只报命中与否。
     bp_bag = runlog.kept_breakpoints()
@@ -640,7 +656,7 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "4-6 结算日冻结", lambda: {},
         name="4_6_aa80",
         parts=[("结算数据采集", step_settlement_data),

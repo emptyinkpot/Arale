@@ -6,22 +6,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
+from application import operations as app_ops, freezes as app_freezes
+from application import services as app_flows
 from application.meter import Meter
-from application.events import read_supported_event_snapshots, clear_all_events, clear_event
+from application.events import read_event_snapshots, clear_all_events, clear_event
 from application.events import event_difference
 from application.result import capture, save as save_result
 from common import runlog
 from common.console import ensure_utf8_stdout
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port')
     parser.add_argument('--mode', choices=('read', 'single', 'total', 'suite'), default='read')
     parser.add_argument('--event', type=lambda s: int(s, 16), default=0x05,
                         help='分项事件编码，十六进制，默认05过流')
     parser.add_argument('--positions', type=int, choices=range(1, 11), default=10)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not 0 <= args.event <= 255 or args.event in (0x13, 0x15):
         parser.error('--event应选择普通事件；保护对象由suite模式单独采集')
     ensure_utf8_stdout()
@@ -36,16 +38,17 @@ def main():
     def controls(meter):
         from application.objects import BASIC_ENERGY_OADS, FREEZE_SUBCLASSES
         return {
-            'energy': capture(lambda: meter.read_values(BASIC_ENERGY_OADS)),
+            'energy': capture(lambda: app_ops.read_values(meter, BASIC_ENERGY_OADS)),
             'freezes': {sub: capture(lambda sub=sub:
-                meter.read_record(sub, (), pos=1))
+                app_freezes.read_record(meter, sub, (), pos=1))
                 for sub in FREEZE_SUBCLASSES},
             'note': '保留前后原值；电量可能自然增长，冻结可能自然新增，需结合时标核对',
         }
     def snapshot(meter):
-        return read_supported_event_snapshots(meter, args.positions)
+        return read_event_snapshots(meter, positions=args.positions)
     def factory(meter):
         result = meter.enter_factory()
+        app_ops.require(app_flows.observe(result))
         # enter_factory的实现负责应答验证；异常直接停止。
         return result
     latest = None
@@ -63,7 +66,7 @@ def main():
                     if args.mode == 'read':
                         print('只读采集完成，未发送清零命令。', flush=True)
                         return 0
-                    def stage(name, target, outside=False, timetag=True):
+                    def stage(name, target, outside=False, tagged=True):
                         nonlocal latest, latest_controls
                         factory(meter)
                         item = {'name': name, 'before': latest, 'controls_before': latest_controls}
@@ -71,10 +74,21 @@ def main():
                         save()
                         item['target'] = target
                         item['factory_state'] = 'outside' if outside else 'inside'
+                        timetag = None
+                        if tagged:
+                            item['time_source'] = app_flows.read_timetag(meter)
+                            save()
+                            if item['time_source']['stopped']:
+                                item.update(executed=False, reason=item['time_source']['reason'])
+                                save()
+                                return item
+                            timetag = item['time_source']['data']
                         item['timetag'] = timetag
                         if outside:
                             item['exit_factory'] = capture(meter.exit_factory)
-                            if not item['exit_factory']['ok'] or item['exit_factory']['data'] is not True:
+                            if (not item['exit_factory']['ok'] or
+                                    app_ops.failed(item['exit_factory']['data']) or
+                                    item['exit_factory']['data']['decoded'] is not True):
                                 item.update(executed=False, reason='退出厂内未确认，未发送厂外命令')
                                 save()
                                 return item

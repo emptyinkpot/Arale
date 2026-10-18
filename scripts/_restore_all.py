@@ -58,20 +58,17 @@ import sys
 import time
 
 
+from application.services_debug import catalog
 from meterlib.p698 import dar_reason
+from application import operations as app_ops, meter as app_clocks
 from application.meter import Meter
-from application.mixed import commands            # 协议/动词层
+from application.services_debug import commands            # 协议/动词层
 from common.cli import guard_argv              # 入口参数守卫(机制, 不认表)
 from meterlib.transport import open_com         # 串口
 from swdbg import restore                # SWD 恢复(放行核心 + 清 FPB)
 from swdbg import resolve as varresolve        # 变量名→地址(.out 符号表)
 from project import CURRENT               # 画像(库不认表)
-from common import machspec              # 装机卡带: 串口口名等"这台机器"的事实(与表画像正交)
 
-# ---- 子项参数(纯数据) ----
-# 端口是**机器**的事实(USB-485 桥插在哪), 真源在 machine/装机卡带 —— 别在这儿写第二份字面量。
-# 取到 None 也不当场炸: 本脚本的 `--dry` 要能离线跑通; 真开串口时 `open_com()` 会点名缺 COM。
-PORT = machspec.get("COM")
 RELAY_RESTORE_OP = "合"                        # 正常态 = 合闸(负载通电)
 
 
@@ -158,7 +155,7 @@ def main():
 
     print("== 总复位: 把试验台收拾回正常态 ==")
     print("   [1] 退出调试模式  %s" % ("开" if do_debug else "跳过(--no-debug)"))
-    print("   [2] 进厂内        %s" % "开")
+    print("   [2] 进厂内        开(串口自动识别，默认线路参数由transport提供)")
     print("   [3] 拨钟回真实时间 %s  目标=%s"
           % ("开" if do_clock else "跳过(--no-clock)", target))
     print("   [4] 继电器合闸    %s" % ("开" if do_relay else "跳过(--no-relay)"))
@@ -204,17 +201,17 @@ def main():
         rec("退调试模式", "SKIP", "未验证核心是否在运行")
 
     # ---------- [2..5] 串口侧 ----------
-    print("\n[2] 打开串口 %s 并进厂内(645.factory) ..." % PORT)
+    print("\n[2] 自动识别串口并进厂内(645.factory) ...")
     try:
-        ser = open_com(PORT)
+        ser = open_com()
     except Exception as exc:
-        print("   !! 打不开 %s: %s" % (PORT, exc))
+        print("   !! 打不开串口: %s" % exc)
         rec("开串口", "ABORT", str(exc))
         print("\n== 中止 ==")
         return 2
 
     try:
-        if Meter.attach(ser).enter_factory() is not True:
+        if app_ops.decoded(Meter.attach(ser).enter_factory()) is not True:
             print("   !! 进厂内未 PASS, 中止(后续动作帧缺前置安全判定, 发了也会被拒)")
             rec("进厂内", "ABORT", "645.factory 未 PASS")
             print("\n== 中止 ==")
@@ -226,7 +223,7 @@ def main():
         clock_ok = True
         if do_clock:
             print("\n[3] 拨表钟回真实时间: 698 Set 40000200 -> 计量芯 写 %s ..." % target)
-            dar = Meter.attach(ser).set_clock(target, chip='计量芯', timeout=3.0)
+            dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), target, chip='计量芯', timeout=3.0))
             v, note = ('PASS' if dar == 0 else 'FAIL'), f'DAR={dar} ({dar_reason(dar)})'
             if v != "PASS":
                 print("   !! 计量芯 Set 拒写(%s, DAR=%s), 中止" % (note, dar))
@@ -235,8 +232,8 @@ def main():
                 return 2
             time.sleep(0.5)
             print("   回读双芯确认 ...")
-            got_m = Meter.attach(ser).read_clock(chip='计量芯')
-            got_n = Meter.attach(ser).read_clock(chip='管理芯')
+            got_m = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))
+            got_n = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))
             ok_m = bool(got_m and got_m[:16] == target[:16])
             ok_n = bool(got_n and got_n[:16] == target[:16])
             print("   主钟(计量芯)=%s  %s" % (got_m, "命中" if ok_m else "未命中!"))
@@ -265,8 +262,8 @@ def main():
 
         # ---------- [5] 收尾复核 ----------
         print("\n[5] 收尾复核: 双芯读钟 ...")
-        fin_m = Meter.attach(ser).read_clock(chip='计量芯')
-        fin_n = Meter.attach(ser).read_clock(chip='管理芯')
+        fin_m = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))
+        fin_n = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))
         print("   主钟(计量芯)=%s" % fin_m)
         print("   管理芯      =%s" % fin_n)
         rec("双芯读钟", "PASS" if (fin_m and fin_n) else "FAIL")
@@ -290,7 +287,7 @@ def main():
     #   CreateFileW(COM3) 会 err=5(拒绝访问) → 假 UNHEALTHY。2026-09-10 首跑踩到。
     if do_smoke:
         print("\n[5b] 串口冒烟(证明链路真的活了) ...")
-        rc = commands.smoke()
+        rc = catalog.smoke()
         rec("串口冒烟", "PASS" if rc == 0 else "FAIL",
             "SMOKE %s" % ("HEALTHY" if rc == 0 else "UNHEALTHY(rc=%s)" % rc))
     else:
@@ -310,9 +307,9 @@ def main():
             prg_before, "真(在厂内)" if prg_before else "假(本就不在厂内)"))
     v, prg_after = "SKIP", None
     try:
-        ser2 = open_com(PORT)
+        ser2 = open_com(ser.port)
         try:
-            v = 'PASS' if Meter.attach(ser2).exit_factory() else 'FAIL'
+            v = 'PASS' if app_ops.decoded(Meter.attach(ser2).exit_factory()) else 'FAIL'
         finally:
             ser2.close()
         prg_after = _prgtimer() if do_debug else None

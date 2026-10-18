@@ -4,7 +4,7 @@
 
 对外两个面
 ----------
-* **库面** `release_debug(serial_no, clean_stray, check_only, probe) -> (ok, detail)`
+* **库面** `release_debug(clean_stray, check_only, probe) -> (ok, detail)`
   —— 给脚本 import 调用的入口(例: `帧收发基础/scripts/_restore_all.py` 的第一步)。
 * **CLI 面** `python -m swdbg.restore [--check] [--keep-servers]`
   —— 人直接跑的薄壳, 打印 `[1/4]…[4/4]` 与退出码 0/1。
@@ -33,9 +33,8 @@
     CMSIS-DAP 端 pyOCD 直接开会话(`connect_mode=attach`)读/写, 再 `target.resume()`
 
 ⚠ 两端都**不用 reset** —— 复位会打乱表钟与表内状态, 见文件头「不改 RAM、不复位」。
-⚠ DAP 端**不新增任何要杀的进程名**: 它那个 gdbserver 的进程映像就是 `python.exe`,
-  而 `kill_stray()` 是按**映像名**扫的(`taskkill /F /IM <名>`)—— 加进去会连本仓自己的
-  解释器一起杀。DAP 端收尾只走「关会话」这一条路。见 `STRAY_PROCS` 上面那段。
+进程盘点使用 `list_debug_processes()`，只列出已知调试器进程，不终止进程。
+DAP 端通过关闭所属会话释放资源。见 `STRAY_PROCS` 上方说明。
 
 ⚠️ **为什么"核心在跑"不再等于"没事"(2026-09-17 实踩, 5-2 整场串口全 RX(0))**
    那天 FPB 四个槽全 0、`DHCSR=0x01000001`(核心在跑), 本模块照旧早退报"无需恢复" ——
@@ -51,7 +50,7 @@
    多数情况下它报 `Error: CPU is not halted`(核心已自行恢复)，属正常，不是故障。
    反过来也意味着：**本模块没有真正「只看不改」模式**，`check_only=True` 同样会放行核心。
    真正会**把核心撂在 halt 不愿放手**的，是被强杀(SIGTERM/SIGKILL)的 GDB Server——
-   这正是第 1 步要清掉残留进程的原因。
+   发现残留进程时会记录名称，所属会话负责正常关闭。
 
    也正因如此: swdbg/probe.py 那层**绝不 kill 任何进程**，只用干净 close 收尾，
    就是为了不制造需要本模块出场的局面。本模块是"万一"的兜底。
@@ -92,7 +91,6 @@ JLINK = machspec.get("JLINK")     # J-Link Commander(本模块用它发包)
 DEVICE = machspec.get("DEVICE")   # 泛型即可, 依据 IAR 的 *_Debug.jlink 也写 Cortex-M0(见 probe_cmsis.py)
 IFACE = machspec.get("IFACE")
 SPEED = machspec.get("SPEED")     # kHz
-SN = machspec.get("JLINK_SN")     # J-Link **声明**的序列号(None = 自动)。本模块不解析它(见 release_debug)
 # CMSIS-DAP 端的目标名(取卡带)。⚠ 不是 `DEVICE` —— 那个 "Cortex-M0" 是 **J-Link 的泛型器件名**,
 # 管理芯实为 SecurCore SC000(CPUID 0x410CC300), pyOCD 要的是 `cortex_m`。见 probe_cmsis.py 文件头。
 DAP_TARGET = machspec.get("DAP_TARGET")
@@ -113,16 +111,11 @@ UNIT_REPORT = (FP_CTRL,) + UNIT_SLOTS
 
 # 清理掉可能残留的调试进程(强杀 GDB Server 正是 halt 的元凶)。
 #
-# ⚠⚠ **这份名单是按"映像名"去扫的**(`kill_stray` 走 `taskkill /F /IM <名>`), 所以往这里加一个
-#    名字 = 授权全机器范围内杀掉所有叫这个名字的进程。**CMSIS-DAP 端的 gdbserver 一律不许加** ——
-#    它是 `python -m pyocd gdbserver`, 进程映像就是 **`python.exe`**, 加进去会把**本仓自己的
-#    解释器**(以及这台机器上任何别的 python 程序)一起杀掉, 而 `kill_stray` 通常在
-#    `release_debug` 的**第一步**跑 —— 那等于脚本一进门先自杀。
-#    DAP 端收尾靠「关会话 / 让 gdb 断开使其自退」, 不靠杀; 详见 `_clear_and_go` 与 probe_cmsis.py。
+# 只用于盘点调试进程；不按进程名终止任何会话。
 STRAY_PROCS = ["JLinkGDBServerCL.exe", "JLinkGDBServer.exe", "arm-none-eabi-gdb.exe",
                "gdb-multiarch.exe"]
 
-__all__ = ["release_debug", "kill_stray", "main", "SN", "DEVICE", "IFACE", "SPEED", "DHCSR",
+__all__ = ["release_debug", "list_debug_processes", "main", "DEVICE", "IFACE", "SPEED", "DHCSR",
            "FP_CTRL", "FP_COMP", "DWT_COMP", "DWT_FUNC", "UNIT_SLOTS", "STRAY_PROCS",
            "DAP_TARGET"]
 
@@ -136,13 +129,8 @@ def utf8_stdout():
         pass
 
 
-def kill_stray():
-    """只盘点残留调试进程，绝不按映像名强杀。
-
-    旧实现的 ``taskkill /F /IM`` 会误杀别的会话，且杀掉 J-Link Server
-    会把核心留在 halt、甚至把 USB/DLL 状态打坏。返回值保留旧 API 形状，
-    但现在表示“发现了什么”，不是“杀掉了什么”。
-    """
+def list_debug_processes():
+    """列出当前存在的调试进程名，返回列表；不终止进程。"""
     found = []
     for name in STRAY_PROCS:
         try:
@@ -159,10 +147,10 @@ def kill_stray():
     return found
 
 
-def run_jlink(script_lines, timeout=60):
+def run_jlink(script_lines):
     """跑一段 J-Link Commander 脚本，返回 (ok, 输出文本)。
 
-    ``timeout`` 仅为兼容旧调用方保留；这里不能用 ``subprocess.run(timeout=...)``，
+    这里不能用 ``subprocess.run(timeout=...)``，
     因为超时会隐式 kill JLink.exe。Commander 脚本必须自行 ``Exit``，若它不退，
     本函数宁可继续等待并保留资源所有权，也不把“未知状态”伪装成已释放。
     """
@@ -375,12 +363,10 @@ def _resolve_probe(probe):
     return probesel.pick(speed=SPEED, verify_target=False)
 
 
-def _release_debug_locked(serial_no=SN, clean_stray=True, check_only=False, probe=None):
+def _release_debug_locked(clean_stray=True, check_only=False, probe=None):
     """把被撂在 halt 的管理芯放开, 并清空 FPB 断点槽。**库面入口**。
 
     参数:
-        serial_no    **已废弃/未使用** —— 本函数走 J-Link Commander(不指定 SN, 认唯一那支探针),
-                     这个形参是历史遗留, 传什么都不影响。留着只为不改动现有调用点。
         clean_stray  先清掉残留的 JLinkGDBServerCL / gdb 进程(强杀它们正是 halt 的元凶)。
                      默认 True; 调用方若有别的 J-Link 会话在用, 传 False。
         check_only   只读状态、不做恢复。注意: 探针会话干净退出**本身就会放行核心**,
@@ -445,7 +431,7 @@ def _release_debug_locked(serial_no=SN, clean_stray=True, check_only=False, prob
         return False, d
 
     if clean_stray:
-        d["stray"] = kill_stray()
+        d["stray"] = list_debug_processes()
 
     # ---- 读状态(只读一遍现场: DHCSR 核心在不在跑 + 调试单元各项有没有残留) ----
     try:
@@ -537,12 +523,11 @@ def _release_debug_locked(serial_no=SN, clean_stray=True, check_only=False, prob
     return (d["released"] and bool(d["units_clear"])), d
 
 
-def release_debug(serial_no=SN, clean_stray=True, check_only=False, probe=None):
+def release_debug(clean_stray=True, check_only=False, probe=None):
     """串行化整个恢复过程；不允许诊断/恢复与真实会话并发碰探针。"""
     try:
         with acquire("restore-debug"):
-            return _release_debug_locked(serial_no=serial_no,
-                                         clean_stray=clean_stray,
+            return _release_debug_locked(clean_stray=clean_stray,
                                          check_only=check_only,
                                          probe=probe)
     except ProbeBusyError as exc:
@@ -652,7 +637,7 @@ def main(argv=None):
         return 1
     print()
     print("已恢复正常。建议接着跑一次串口冒烟确认:")
-    print("    cd 帧收发基础 && python -m application.mixed.commands smoke")
+    print("    cd 帧收发基础 && python -m application.services_debug.catalog smoke")
     return 0
 
 

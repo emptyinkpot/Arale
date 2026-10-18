@@ -1,3 +1,5 @@
+from common.gdbvalue import gdb_bytes
+from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
 """在证什么: 阶梯结算冻结(子类 0x11)由 `Check_BillFrezY` 在**跨结算边界**上生成 ——
   断[风格判定] 看判定体真被走到、那刻风格是本地(放行); 没有跨边界时, 注入一张固件认它有效、
@@ -12,18 +14,28 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=9; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
 
-import application.mixed.billfrez as _defs_billfrez
-import application.mixed.frez_common as _defs_frez_common
+import application.services_debug.billfrez as _defs_billfrez
+import application.services_debug.frez_common as _defs_frez_common
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+import datetime
+from common import judge
+from application import execution
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+from swdbg.probe import Probe
+import application.services_debug.frez_common
+import application.services_debug.frez_obj
+import application.services_debug.frez_year
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 WAIT = 3.0                     # 记录读回 / 拨钟确认的单次等待
-GATE_WAIT = application.mixed.frez_year.BFY_WAIT          # 等一个自然分钟步进停在注入点(分钟步进 ≤60s 一次)
-INJ_WAIT = application.mixed.frez_year.BFY_INJ_WAIT       # 注入放行后等写点命中(同样只等下一趟分钟步进)
-SAME_WIN = application.mixed.frez_year.BFY_SAME_WIN       # 否定期望窗口(注入那一停放行后的同一趟)
-CROSS_TRIES = application.mixed.frez_year.BFY_CROSS_TRIES # 拨钟后认"跨年那一趟"至多等几个自然分钟步进
-SUBCLASS = application.mixed.frez_year.LADDER_SETTLEMENT_FREEZE_SUBCLASS       # 阶梯结算冻结记录子类 0x11
+GATE_WAIT = application.services_debug.frez_year.BFY_WAIT          # 等一个自然分钟步进停在注入点(分钟步进 ≤60s 一次)
+INJ_WAIT = application.services_debug.frez_year.BFY_INJ_WAIT       # 注入放行后等写点命中(同样只等下一趟分钟步进)
+SAME_WIN = application.services_debug.frez_year.BFY_SAME_WIN       # 否定期望窗口(注入那一停放行后的同一趟)
+CROSS_TRIES = application.services_debug.frez_year.BFY_CROSS_TRIES # 拨钟后认"跨年那一趟"至多等几个自然分钟步进
+SUBCLASS = application.services_debug.frez_year.FREEZE_SUBCLASS_LADDER_SETTLEMENT       # 阶梯结算冻结记录子类 0x11
 OBJ_ROW = 10                   # 阶梯结算冻结用的对象表行号(TAB_FrezObj 第 10 行)
 POS_MAX = _defs_billfrez.BILLFREZY_DEPTH      # 记录区格数 = 存储深度(6)
 RING_PER_ROUND = _defs_billfrez.BILLFREZY_ADD # 一轮月结算边界落几条 = **固件一次补冻上限**: 4 =
@@ -69,7 +81,7 @@ L6 = "⑥ 698 读回: 月支那一趟之后最新一条序号**推进两格**, �
 
 def _add(J, label, ok, why, crit, obs=judge.SERIAL):
     """记一条判据(`falsify` 按 `crit` 从库里的单点取)+ 打一行三态。"""
-    J.add(label, ok, why, crit=crit, falsify=application.mixed.frez_year.BFY_FALSIFY[crit], obs=obs)
+    J.add(label, ok, why, crit=crit, falsify=application.services_debug.frez_year.BFY_FALSIFY[crit], obs=obs)
     print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
 
 
@@ -126,9 +138,9 @@ def _neg_trip(ctx, kind, label):
     hit, vals = _stop_at(g, ("call", "Check_BillFrezY", "Copy_Data", 1), GATE_WAIT, ("g_CurTime", "g_HisTime", "buff"), label + "的注入点")
     if hit is None:
         return None, "没停到注入点(等满 %.0fs) ⇒ 这一趟的边界没造出来" % GATE_WAIT
-    gcur = commands.gdb_bytes(vals.get("g_CurTime"))
-    ghis = commands.gdb_bytes(vals.get("g_HisTime"))
-    trip = application.mixed.frez_year.bfy_neg_trip(kind, gcur, ghis)
+    gcur = gdb_bytes(vals.get("g_CurTime"))
+    ghis = gdb_bytes(vals.get("g_HisTime"))
+    trip = application.services_debug.frez_year.bfy_neg_trip(kind, gcur, ghis)
     if trip is None:
         return None, ("那一刻 `g_CurTime`/`g_HisTime` 读不全(%s / %s) ⇒ 注入表算不出"
                       % (_hexb(gcur), _hexb(ghis)))
@@ -169,17 +181,17 @@ def _month_round(ctx, tag):
       整帧无应答 —— 现象与"串口坏了"一模一样。
     """
     g, ser = ctx.g, ctx.ser
-    Meter.attach(ser).set_clock(datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), chip='计量芯', timeout=WAIT)
+    app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), chip='计量芯', timeout=WAIT))
     hit, vals = _stop_at(g, ("call", "Check_BillFrezY", "Copy_Data", 1), GATE_WAIT, ("g_CurTime", "g_HisTime", "buff"), "4-7 %s 的自然分钟步进" % tag)
     if hit is None:
         return None, "没停到注入点(等满 %.0fs)" % GATE_WAIT
-    gcur = commands.gdb_bytes(vals.get("g_CurTime"))
-    if application.mixed.frez_year.bfy_ymd(gcur) is None:
+    gcur = gdb_bytes(vals.get("g_CurTime"))
+    if application.services_debug.frez_year.bfy_ymd(gcur) is None:
         g.go()
         return None, "那一刻 g_CurTime 读不出来(%s) ⇒ 注入表算不出" % _hexb(gcur)
-    my = application.mixed.frez_year.bfy_months_back(gcur, RING_PER_ROUND)
-    chk = None if my is None else application.mixed.frez_year.bfy_boundary_check(
-        application.mixed.frez_year.BFY_MONTH_BYTES, gcur, bytes(gcur[:4]) + bytes((my[0], my[1])))
+    my = application.services_debug.frez_year.bfy_months_back(gcur, RING_PER_ROUND)
+    chk = None if my is None else application.services_debug.frez_year.bfy_boundary_check(
+        application.services_debug.frez_year.BFY_MONTH_BYTES, gcur, bytes(gcur[:4]) + bytes((my[0], my[1])))
     if chk is None:
         g.go()
         return None, "那一刻的月结算表算不出(g_CurTime 取不全) ⇒ 这一轮不做"
@@ -188,7 +200,7 @@ def _month_round(ctx, tag):
         return None, ("离线核这一轮该落 %s 条, 而注入表要的是 %d 条(dateNum=%s flag=%s) ⇒ "
                       "这一轮**不许硬跑**, 记未证" % (chk[2], RING_PER_ROUND, chk[0], chk[1]))
     bp_m = ctx.bp(("prev", "Check_BillFrezY", "Write_FrezData", 1))             # ⚠ 趁停着下(`resume` 之后 gdb 拒插断点)
-    _write(g, application.mixed.frez_year.bfy_month_assign(gcur, back=RING_PER_ROUND))
+    _write(g, application.services_debug.frez_year.bfy_month_assign(gcur, back=RING_PER_ROUND))
     g.go(settle=False)                  # 放行: 写点只差这一趟剩下的那几条指令
     hits, wheres = [], []
     for k in range(RING_PER_ROUND):
@@ -232,8 +244,8 @@ def part_billfrez_y(ctx):
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
             print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
-    rows_ob = application.mixed.frez_obj.freobj_row(fb, so, OBJ_ROW)
-    ok_ob, why_ob = application.mixed.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag=application.mixed.frez_obj.FREZOBJ_ROW_TAG[OBJ_ROW])
+    rows_ob = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
+    ok_ob, why_ob = application.services_debug.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag=application.services_debug.frez_obj.FREZOBJ_ROW_TAG[OBJ_ROW])
     _add(J, "⑦ TAB_FrezObj 第 10 行翻出的 OAD == 规范要的那 1 项(805→20320200), 第 1 槽起为空",
          ok_ob, ("用户指定只做黑盒 ⇒ 这一条不做" if ctx.waived else why_ob),
          crit="⑦", obs=judge.DEBUG)
@@ -258,12 +270,12 @@ def part_billfrez_y(ctx):
     ctx.enter_factory()
 
     # ---- ⑧ 的前半: AA80 读阶梯结算冻结的存储信息(深度那一格) ----
-    store_y = application.mixed.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [_defs_billfrez.BILLFREZY_INDEX],
+    store_y = application.services_debug.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [_defs_billfrez.BILLFREZY_INDEX],
                                        clamp=_defs_frez_common.FREZ_STORE_CLAMP, tag="阶梯存储信息")
 
     # ---- 黑盒基线: 阶梯结算冻结记录最新一条 ----
     pre = commands.read_freeze_row(ser, SUBCLASS, 1, wait=WAIT, empty_ok=True)
-    print("   基线: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (SUBCLASS, application.mixed.frez_year.rec_row_txt(pre)))
+    print("   基线: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (SUBCLASS, application.services_debug.frez_year.rec_row_txt(pre)))
 
     # ---- ① 风格判定方向: 等自然分钟步进把判定体走到, 读那刻的 style ----
     if have_wb:
@@ -274,7 +286,7 @@ def part_billfrez_y(ctx):
         g._disarm(bpno)
         hit_detail = (r or {}).get("detail") or "没停到"
         style_raw = (r or {}).get("TAB_MeterSty.style")
-        st = application.mixed.frez_year.bfy_style_txt(style_raw)
+        st = application.services_debug.frez_year.bfy_style_txt(style_raw)
         _L1 = "① 风格判定放行(走到它后面那句 Read_ParaData) + style==TP_Local"
         if r is None or r.get("ok") is not True:
             _add(J, _L1, None,
@@ -310,10 +322,10 @@ def part_billfrez_y(ctx):
 
     # ---- ② 黑盒半边: 这两趟都没有跨边界 ⇒ 记录不推进 ----
     mid = commands.read_freeze_row(ser, SUBCLASS, 1, wait=WAIT, empty_ok=True)
-    adv0 = application.mixed.frez_year.rec_advanced(pre, mid)
-    _add(J, "② 没有跨结算边界 ⇒ 阶梯结算冻结记录不推进", application.mixed.frez_year.bfy_neg_ok(adv0),
+    adv0 = application.services_debug.frez_year.rec_advanced(pre, mid)
+    _add(J, "② 没有跨结算边界 ⇒ 阶梯结算冻结记录不推进", application.services_debug.frez_year.bfy_neg_ok(adv0),
          "基线 %s → 走完普通分钟步进 %s (没推进 ⇒ 本条达成)%s"
-         % (application.mixed.frez_year.rec_row_txt(pre), application.mixed.frez_year.rec_row_txt(mid),
+         % (application.services_debug.frez_year.rec_row_txt(pre), application.services_debug.frez_year.rec_row_txt(mid),
             " —— !! 这一趟**推进了**, 而没有跨结算边界, 固件不该产生" if adv0 is True else ""),
          crit="②")
 
@@ -327,7 +339,7 @@ def part_billfrez_y(ctx):
     vals3 = {}           # 年支写点那一停读到的量
     exp3_ts = None       # 跨过的那个结算点(由拨钟目标算, 不从记录里反读)
     if have_wb:
-        now0 = Meter.attach(ser).read_clock(chip='计量芯', timeout=WAIT, quiet=True)
+        now0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
         try:
             now0_dt = datetime.datetime.strptime(now0 or "", "%Y-%m-%d %H:%M:%S")
         except ValueError:
@@ -339,14 +351,14 @@ def part_billfrez_y(ctx):
             tgt3 = "%04d-12-31 23:59:30" % now0_dt.year
             exp3_ts = "%04d-01-01 00:00:00" % (now0_dt.year + 1)
             print("\n[拨钟] 造跨年边界: 表钟=%s → 目标=%s(等它自然跨到 %s)" % (now0, tgt3, exp3_ts))
-            Meter.attach(ser).set_clock(tgt3, chip='计量芯', timeout=WAIT)
+            app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt3, chip='计量芯', timeout=WAIT))
             for k in range(CROSS_TRIES):
                 hit, vals = _stop_at(g, ("call", "Check_BillFrezY", "Copy_Data", 1), GATE_WAIT, ("g_CurTime", "g_HisTime", "buff"),
                                      "4-7 第 %d 次等的自然分钟步进" % (k + 1))
                 if hit is None:
                     break
-                gcur = commands.gdb_bytes(vals.get("g_CurTime"))
-                if application.mixed.frez_year.bfy_at_newyear(gcur) is not True:
+                gcur = gdb_bytes(vals.get("g_CurTime"))
+                if application.services_debug.frez_year.bfy_at_newyear(gcur) is not True:
                     print("   第 %d 次停在 %s, g_CurTime=%s ⇒ 还没跨年, 放行等下一趟"
                           % (k + 1, hit.where(), _hexb(gcur)))
                     g.go()
@@ -354,7 +366,7 @@ def part_billfrez_y(ctx):
                 print("   第 %d 次停在 %s, g_CurTime=%s ⇒ 这一趟就是跨年那一趟, 就地注入"
                       % (k + 1, hit.where(), _hexb(gcur)))
                 bp_y = ctx.bp(("prev", "Check_BillFrezY", "Write_FrezData", 2))          # ⚠ 趁停着下(`resume` 之后 gdb 拒插断点)
-                writes = _write(g, application.mixed.frez_year.BFY_YEAR_ASSIGN)
+                writes = _write(g, application.services_debug.frez_year.BFY_YEAR_ASSIGN)
                 print("   注入 %d 处: %s" % (len(writes), "; ".join("%s=%s" % (e, v) for e, v, _o in writes)))
                 g.go(settle=False)              # 放行; 年支写点只差下一条指令
                 hit_y, vals_y = _stop_at(g, bp_y, INJ_WAIT, ("frezNum", "buff"), "4-7 年支写点")
@@ -362,7 +374,7 @@ def part_billfrez_y(ctx):
                 inj3 = breakpoint.record(
                     "4-7 年支写点(跨年那一趟, 已注入年结算日期表)",
                     {"hit": hit_y, "vars": vals_y}, crit="③",
-                    falsify=application.mixed.frez_year.BFY_FALSIFY["③"], trig=judge.TRIG_INJECT,
+                    falsify=application.services_debug.frez_year.BFY_FALSIFY["③"], trig=judge.TRIG_INJECT,
                     detail=("停在 %s" % hit_y.where()) if hit_y is not None
                            else "跨年那一趟没走到年支写点(等满 %.0fs)" % INJ_WAIT)
                 inj3["injects"] = writes
@@ -373,7 +385,7 @@ def part_billfrez_y(ctx):
 
     # ⚠ 值从 `vals3` 取, **不从 `inj3` 取** —— `breakpoint.record()` 返回的是账本记录
     #   (`judge.rec` 形状), 它只有名字/三态/理由, **不带 `vars`**; 照它取会一律取到 None。
-    fn3 = application.mixed.frez_common.st_int(vals3.get("frezNum"))
+    fn3 = application.services_debug.frez_common.st_int(vals3.get("frezNum"))
     if inj3 is None:
         _add(J, L3, None, "跨年那一趟没停到(见上面那几行) ⇒ 边界没造出来, 这一条没做成",
              crit="③", obs=judge.DEBUG)
@@ -390,23 +402,23 @@ def part_billfrez_y(ctx):
     else:
         _add(J, L3, fn3 == 1,
              "停在年支写点(%s), 那刻 frezNum=%s, buff=%s ⇒ 年支写点%s"
-             % (inj3.get("detail") or "?", fn3, _hexb(commands.gdb_bytes(vals3.get("buff"))),
+             % (inj3.get("detail") or "?", fn3, _hexb(gdb_bytes(vals3.get("buff"))),
                 "被走到, 且只写 1 条" if fn3 == 1 else "被走到了, 但条数不是 1"),
              crit="③", obs=judge.DEBUG)
 
     # ---- ④ 黑盒: 跨年那一趟之后记录**恰加 1**, 且时标是跨过的那个结算点 ----
     post3 = commands.read_freeze_row(ser, SUBCLASS, 1, wait=WAIT, empty_ok=True)
     # ⚠ 一个布尔("推进了吗")分不出"恰加 1"与"一次结转了好几条" —— 必须比序号差。
-    d3 = application.mixed.frez_year.rec_seq_delta(mid, post3)
+    d3 = application.services_debug.frez_year.rec_seq_delta(mid, post3)
     ok4 = None if d3 is None else (d3 == 1)
     premise3 = (hit3 is not None)      # 前提 = 跨年那一趟真写了一条, 不是"③ 判过了"
     _add(J, L4,
-         application.mixed.frez_year.bfy_ts_match(application.mixed.frez_year.bfy_pos_ok(ok4, premise3), (post3 or {}).get("ts"), exp3_ts),
+         application.services_debug.frez_year.bfy_ts_match(application.services_debug.frez_year.bfy_pos_ok(ok4, premise3), (post3 or {}).get("ts"), exp3_ts),
          ("%s → %s; 序号差 %s(期望恰加 1), 期望时标 %s"
-          % (application.mixed.frez_year.rec_row_txt(mid), application.mixed.frez_year.rec_row_txt(post3), d3, exp3_ts)
+          % (application.services_debug.frez_year.rec_row_txt(mid), application.services_debug.frez_year.rec_row_txt(post3), d3, exp3_ts)
           if premise3 else
           "③ 那一次没走到年支写点 ⇒ 这一趟固件**本就不该生成**, 读数 %s → %s 既不能支持也不能否定"
-          "本条 ⇒ 记未证, 不记失败" % (application.mixed.frez_year.rec_row_txt(mid), application.mixed.frez_year.rec_row_txt(post3))),
+          "本条 ⇒ 记未证, 不记失败" % (application.services_debug.frez_year.rec_row_txt(mid), application.services_debug.frez_year.rec_row_txt(post3))),
          crit="④")
 
     # ---- ⑤ 月支: 拨回真实时间, 在同一个停点把 buff 写成月结算日期表 + g_HisTime 月份回退两格 ----
@@ -418,17 +430,17 @@ def part_billfrez_y(ctx):
     hit5w = None         # 月支写点第一次命中(⑥ 的前提 = "这一趟真写了两条记录")
     exp5_ts = None
     if have_wb:
-        now1 = Meter.attach(ser).read_clock(chip='计量芯', timeout=WAIT, quiet=True)
+        now1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
         real = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print("\n[拨钟] 拨回真实时间: 表钟=%s → 目标=%s" % (now1, real))
-        Meter.attach(ser).set_clock(real, chip='计量芯', timeout=WAIT)
+        app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), real, chip='计量芯', timeout=WAIT))
         hit5, vals5 = _stop_at(g, ("call", "Check_BillFrezY", "Copy_Data", 1), GATE_WAIT, ("g_CurTime", "g_HisTime", "buff"), "4-7 月支那一趟的自然分钟步进")
         if hit5 is None:
             _add(J, L5, None, "月支那一趟没停到注入点(等满 %.0fs) ⇒ 边界没造出来, 这一条没做成"
                  % GATE_WAIT, crit="⑤", obs=judge.DEBUG)
         else:
-            gcur5 = commands.gdb_bytes(vals5.get("g_CurTime"))
-            ymd = application.mixed.frez_year.bfy_ymd(gcur5)
+            gcur5 = gdb_bytes(vals5.get("g_CurTime"))
+            ymd = application.services_debug.frez_year.bfy_ymd(gcur5)
             if ymd is None:
                 _add(J, L5, None, "那一刻 g_CurTime 读不出来(%s) ⇒ 期望的月结算点算不出"
                      % _hexb(gcur5), crit="⑤", obs=judge.DEBUG)
@@ -436,15 +448,15 @@ def part_billfrez_y(ctx):
                 # 两条记录的期望时标(照 `:1020-1048` 那六行算, 不从记录里反读):
                 # `diffMon = frezNum - dateStr` = 2 − 1 = 1 ⇒ 第一次写的月 = 表钟当月 − 1(跨年借位),
                 # 循环里 `++buff[4]` 之后第二次写的才是**当月**。所以期望的时标 = 当月 1 日 0 点。
-                prev = application.mixed.frez_year.bfy_months_back(gcur5, 1)
+                prev = application.services_debug.frez_year.bfy_months_back(gcur5, 1)
                 exp_buff1 = (0, 0, 0, 1, prev[0], prev[1])
                 exp_buff2 = (0, 0, 0, 1, gcur5[4], gcur5[5])
-                exp5_ts = application.mixed.frez_common.frez_expect_ts(exp_buff2)
+                exp5_ts = application.services_debug.frez_common.frez_expect_ts(exp_buff2)
                 print("   停在 %s, g_CurTime=%s ⇒ 期望两条 = %s(上一个月) 与 %s(当月, 表钟在 "
                       "%d 年 %d 月)" % (hit5.where(), _hexb(gcur5), exp5_ts,
-                                      application.mixed.frez_common.frez_expect_ts(exp_buff1), ymd[5], ymd[4]))
+                                      application.services_debug.frez_common.frez_expect_ts(exp_buff1), ymd[5], ymd[4]))
                 bp_m = ctx.bp(("prev", "Check_BillFrezY", "Write_FrezData", 1))         # ⚠ 趁停着下
-                writes5 = _write(g, application.mixed.frez_year.bfy_month_assign(gcur5))
+                writes5 = _write(g, application.services_debug.frez_year.bfy_month_assign(gcur5))
                 print("   注入 %d 处: %s" % (len(writes5), "; ".join("%s=%s" % (e, v) for e, v, _o in writes5)))
                 g.go(settle=False)              # 放行: 写点只差这一趟剩下的那几条指令
                 # ⚠ 这一趟写**两条**, 所以同一个断点要连停两次 —— 不能用 `_stop_at`(它 `drop=True`,
@@ -466,14 +478,14 @@ def part_billfrez_y(ctx):
                 inj5 = breakpoint.record(
                     "4-7 月支写点(拨回真实时间那一趟, 已注入月结算日期表 + g_HisTime 月份回退两格)",
                     {"hit": hit_m1, "vars": vals_m1}, crit="⑤",
-                    falsify=application.mixed.frez_year.BFY_FALSIFY["⑤"], trig=judge.TRIG_INJECT,
+                    falsify=application.services_debug.frez_year.BFY_FALSIFY["⑤"], trig=judge.TRIG_INJECT,
                     detail=("第一次停在 %s" % hit_m1.where()) if hit_m1 is not None
                            else "那一趟没走到月支写点(等满 %.0fs)" % INJ_WAIT)
                 inj5["injects"] = writes5
-                e1 = tuple(commands.gdb_bytes((vals_m1 or {}).get("buff"))[:6])
-                e2 = tuple(commands.gdb_bytes((vals_m2 or {}).get("buff"))[:6])
-                f1 = application.mixed.frez_common.st_int((vals_m1 or {}).get("frezNum"))
-                f2 = application.mixed.frez_common.st_int((vals_m2 or {}).get("frezNum"))
+                e1 = tuple(gdb_bytes((vals_m1 or {}).get("buff"))[:6])
+                e2 = tuple(gdb_bytes((vals_m2 or {}).get("buff"))[:6])
+                f1 = application.services_debug.frez_common.st_int((vals_m1 or {}).get("frezNum"))
+                f2 = application.services_debug.frez_common.st_int((vals_m2 or {}).get("frezNum"))
                 if hit_m1 is None:
                     ok5 = False
                     why5 = ("那一趟没走到月支写点(等满 %.0fs) ⇒ 跨月边界造出来了却没落到月支"
@@ -497,22 +509,22 @@ def part_billfrez_y(ctx):
     # ---- ⑥ 黑盒: 月支那一趟之后记录**推进两格**, 最新一条的时标就是当月的结算点 ----
     # ⚠ 这一趟写两条 ⇒ 一个布尔("推进了吗")分不出"写了一条"与"写了两条", 必须比序号差。
     post5 = commands.read_freeze_row(ser, SUBCLASS, 1, wait=WAIT, empty_ok=True)
-    delta5 = application.mixed.frez_year.rec_seq_delta(post3, post5)
+    delta5 = application.services_debug.frez_year.rec_seq_delta(post3, post5)
     premise5 = (hit5w is not None)     # 前提 = 月支写点真停到了, 不是"⑤ 判过了"
     if not premise5:
         _add(J, L6, None,
              "⑤ 那一次没走到月支写点 ⇒ 这一趟固件**本就不该生成**, 读数 %s → %s 既不能支持也不能"
-             "否定本条 ⇒ 记未证, 不记失败" % (application.mixed.frez_year.rec_row_txt(post3), application.mixed.frez_year.rec_row_txt(post5)),
+             "否定本条 ⇒ 记未证, 不记失败" % (application.services_debug.frez_year.rec_row_txt(post3), application.services_debug.frez_year.rec_row_txt(post5)),
              crit="⑥")
     elif delta5 is None:
         _add(J, L6, None,
              "两次读数比不出序号差(%s → %s) ⇒ 推进了几格判不了"
-             % (application.mixed.frez_year.rec_row_txt(post3), application.mixed.frez_year.rec_row_txt(post5)), crit="⑥")
+             % (application.services_debug.frez_year.rec_row_txt(post3), application.services_debug.frez_year.rec_row_txt(post5)), crit="⑥")
     else:
         _add(J, L6,
-             application.mixed.frez_year.bfy_ts_match(delta5 == 2, (post5 or {}).get("ts"), exp5_ts),
+             application.services_debug.frez_year.bfy_ts_match(delta5 == 2, (post5 or {}).get("ts"), exp5_ts),
              "%s → %s; 序号差 %s(期望 2), 期望时标 %s"
-             % (application.mixed.frez_year.rec_row_txt(post3), application.mixed.frez_year.rec_row_txt(post5), delta5, exp5_ts),
+             % (application.services_debug.frez_year.rec_row_txt(post3), application.services_debug.frez_year.rec_row_txt(post5), delta5, exp5_ts),
              crit="⑥")
 
     # ---- ⑨ 容量环回: 再跨 RING_EXTRA 次月结算边界(每轮落 RING_PER_ROUND 条) ⇒ 6 格装不下, 最早
@@ -538,7 +550,7 @@ def part_billfrez_y(ctx):
                 # 就地回读: 最早那 n_evict 格该换人(序号前进), 而不是原地不动 —— 环回的正面证据。
                 ring_mid = [commands.read_freeze_row(ser, SUBCLASS, p, wait=WAIT, empty_ok=True)
                             for p in range(1, POS_MAX + 1)]
-                d_evict = [application.mixed.frez_year.rec_seq_delta(ring_before[i], ring_mid[i])
+                d_evict = [application.services_debug.frez_year.rec_seq_delta(ring_before[i], ring_mid[i])
                            for i in range(n_evict)]
                 evict_ok = None if any(d is None for d in d_evict) else all(d > 0 for d in d_evict)
     ring_after = [commands.read_freeze_row(ser, SUBCLASS, p, wait=WAIT, empty_ok=True)
@@ -546,7 +558,7 @@ def part_billfrez_y(ctx):
     pos_over = commands.read_freeze_row(ser, SUBCLASS, POS_MAX + 1, wait=WAIT, empty_ok=True)
 
     # ---- ⑧ 容量: 深度 == 6(AA80) + 698 读回 pos 1..6 各有记录、pos 7 读不到 ----
-    ok_dp, why_dp = application.mixed.frez_common.frez_store_depth_evidence(
+    ok_dp, why_dp = application.services_debug.frez_common.frez_store_depth_evidence(
         store_y, _defs_billfrez.BILLFREZY_INDEX, want_depth=_defs_billfrez.BILLFREZY_DEPTH, tag="4-7 阶梯结算")
     # ⚠ "该格没有记录"的判据取**序号读不读得到** —— 空数组与"被拒"这两种回法都算"没有",
     #   而"一个字都没回"(`answered=False`)不算(那是没读到, 与本条无关)。
@@ -557,12 +569,12 @@ def part_billfrez_y(ctx):
     _add(J, "⑧ 阶梯结算冻结的存储深度 == %d, 且 698 读回 pos 1..%d 各有记录、pos %d 读不到"
          % (_defs_billfrez.BILLFREZY_DEPTH, POS_MAX, POS_MAX + 1), ok8,
          "%s; 读回 pos 1..%d = %s; pos %d = %s(该格按设计不存在)"
-         % (why_dp, POS_MAX, " | ".join(application.mixed.frez_year.rec_row_txt(r) for r in ring_after),
-            POS_MAX + 1, application.mixed.frez_year.rec_row_txt(pos_over)),
+         % (why_dp, POS_MAX, " | ".join(application.services_debug.frez_year.rec_row_txt(r) for r in ring_after),
+            POS_MAX + 1, application.services_debug.frez_year.rec_row_txt(pos_over)),
          crit="⑧", obs=judge.DEBUG)
 
     # ---- ⑨ 环回: 序号仍按每轮 RING_PER_ROUND 推进 + 最早那几条被顶掉 + 第 7 格仍读不到 ----
-    d_new = application.mixed.frez_year.rec_seq_delta(ring_before[0], ring_after[0])   # 最新那格该推进 RING_PER_ROUND×轮数
+    d_new = application.services_debug.frez_year.rec_seq_delta(ring_before[0], ring_after[0])   # 最新那格该推进 RING_PER_ROUND×轮数
     seqs = [r.get("seq") for r in ring_after]
     desc = (all(s is not None for s in seqs)
             and all(seqs[i] > seqs[i + 1] for i in range(len(seqs) - 1)))
@@ -575,7 +587,7 @@ def part_billfrez_y(ctx):
          ("每轮 %s; 最新那格 %s → %s(序号差 %s, 期望 %d); 第 1 轮后最早 %d 条顶掉=%s; "
           "pos1..%d 的序号 %s(%s); pos %d %s")
          % ("/".join("写%d条" % h if h else "没做成" for h in rounds),
-            application.mixed.frez_year.rec_row_txt(ring_before[0]), application.mixed.frez_year.rec_row_txt(ring_after[0]),
+            application.services_debug.frez_year.rec_row_txt(ring_before[0]), application.services_debug.frez_year.rec_row_txt(ring_after[0]),
             d_new, RING_PER_ROUND * RING_EXTRA,
             n_evict, {True: "是", False: "**否(原地不动)**", None: "没做成"}[evict_ok],
             POS_MAX, seqs, "降序不回退" if desc else "**不是降序/有读不到**",
@@ -592,18 +604,18 @@ def _banner():
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
                breakpoint.text(("prev", "Check_BillFrezY", "Read_ParaData", 1)), breakpoint.text(("call", "Check_BillFrezY", "Copy_Data", 1)),
                breakpoint.text(("prev", "Check_BillFrezY", "Write_FrezData", 1)), breakpoint.text(("prev", "Check_BillFrezY", "Write_FrezData", 2)),
-               len(application.mixed.frez_year.BFY_YEAR_ASSIGN), breakpoint.text(("call", "Check_BillFrezY", "Copy_Data", 1)),
-               len(application.mixed.frez_year.BFY_MONTH_BUFF_ASSIGN) + len(application.mixed.frez_year.BFY_HIS_FIELDS),
+               len(application.services_debug.frez_year.BFY_YEAR_ASSIGN), breakpoint.text(("call", "Check_BillFrezY", "Copy_Data", 1)),
+               len(application.services_debug.frez_year.BFY_MONTH_BUFF_ASSIGN) + len(application.services_debug.frez_year.BFY_HIS_FIELDS),
                RING_PER_ROUND))
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "4-7 阶梯结算冻结(风格判定放行/无边界不产生/拨钟自然跨年生成并结转/注入造月支边界生成/698 读回)",
-        application.mixed.frez_year.billfrez_y_criteria,
+        application.services_debug.frez_year.billfrez_y_criteria,
         name="4_7_billfrez_y",
         parts=[("4-7 阶梯结算冻结段", part_billfrez_y)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.mixed.frez_year.bfy_step_inject_allow())))
+                        inject_allow=application.services_debug.frez_year.bfy_step_inject_allow())))

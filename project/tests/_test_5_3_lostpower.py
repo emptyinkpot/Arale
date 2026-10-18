@@ -1,8 +1,11 @@
+from common.gdbvalue import gdb_bytes
+from application import operations as app_ops, meter as app_clocks
+from application import objects as _objects698
 # -*- coding: utf-8 -*-
 """采集什么: 5-3 掉电事件的**现场实测数据** —— 按五条基准逐条执行现场操作, 收原始证据。
 
 本脚本**只执行步骤 + 采集数据 + 打印原始实测材料**, 不做 PASS/FAIL/TBD 判定, 不设判据条
-(criteria), 不设计 falsify, 不调 `application.mixed.lostpower.lostpower_criteria()`, 不出结论。
+(criteria), 不设计 falsify, 不调 `application.services_debug.lostpower.lostpower_criteria()`, 不出结论。
 最终由人拿 `_dump_data` 打出的「实测数据汇总」对照《管理芯功能设计规范》5-3 那五条自己判断。
 
 三个容器: `ctx.data`(各步现场数据) / `runlog.store()["bp"]`(断点留痕, **不进账本**) / 串口日志本身。
@@ -25,7 +28,7 @@
 已知缺口(必须在报告里如实写, 不许用别的数据顶替):
   · **实际断电在 ⑥, 且必须排在最后**。这一步就是"等外部条件"的那一步: 打提示 → 阻塞到表**真的**
     不应答 → 强制保持 → 阻塞到表**重新**应答 → 接着跑, 全程一条直路(与 4-6 的真实停电同一套,
-    不靠键盘也不等回车)。它排最后不是偏好: 真实断电后管理芯重上电, 而 `trial` 的调试会话**只开
+    不靠键盘也不等回车)。它排最后不是偏好: 真实断电后管理芯重上电, 而 `runtime` 的调试会话**只开
     一次**(`_Run.open_session` 复用 `session_obj`, 没有重开路径) ⇒ 断电后三条断点全部失效(现象与
     「串口坏了」一模一样)。把它塞进②, ③④⑤ 就全变成「没会话」, 那才是真正的分支。4-6 的真实停电
     也正是排在最后一步。⑥ 因此是**纯黑盒**: 698 记录区 + 免会话的 AA80 直读。
@@ -50,13 +53,20 @@
 全程一条直路, 中间只在 ⑥ 停一次: 打印提示后**阻塞等外部条件**(表真的没电、再真的来电), 你只管
 操作电源, 不用按回车；它自己认出断电与上电再往下跑。①②③④⑤ 都跑完之后才会走到那一步。
 """
-from application import objects as _objects698
 
-import meterlib.p698 as _defs_p698
 from meterlib.p698 import encode_request
 
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+import time
+from common import runlog
+from application import execution
+from meterlib import watch
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.event_rows
+import application.services_debug.lostpower
 
 WAIT = 3.0                     # 一次 698/645 读的等待秒数(进厂内 / 读钟 / 读记录 / AA80)
 SAMPLE_GAP = 5.0               # ① 稳态对照的采样间隔(秒)
@@ -90,7 +100,7 @@ POWER_ON_SETTLE = 20.0         # ⑥ 上电后先静置多久再开始读(给启
 #   (TAB_LostPower, DLT698App.c:2445-2454; 时刻形态 = 固件内部 6B: 秒分时日月年, 见 `_fw_time6`)。
 #   `secs` 只在「记录结束」那一段(`:4005` 才算出来)⇒ **只有第 2 处读得到**(第 1 处读回来是「读不到」)。
 
-_ASSIGNS = application.mixed.lostpower.LP_INJECT_ASSIGNS   # [(表达式, 新值), …] 原样传: `with_inject` 按**对**解包
+_ASSIGNS = application.services_debug.lostpower.LP_INJECT_ASSIGNS   # [(表达式, 新值), …] 原样传: `with_inject` 按**对**解包
 
 
 # ---- 采集层: 每步一个 key, 一次采集追加一条(压成一个 dict 会把后一次覆盖掉前一次) ----
@@ -113,7 +123,7 @@ def _D(ctx, key, value):
 def _abort(ctx, why):
     """前置条件不成立 ⇒ 这一轮到此为止(退 2)。现场已经采到的那些照样在 `ctx.data` 里。"""
     print("   没做成(这一轮到此为止): %s" % why)
-    raise trial.Stop(why)
+    raise execution.Stop(why)
 
 
 def _stop_unproven(ctx, why):
@@ -137,7 +147,7 @@ def _keep(rec):
 def _bs(v):
     """gdb 读回的字节数组 → bytes(读不到 → b"")。**必须用 `gdb_bytes` 不是 `gdb_ints`** —— 后者把
     八进制转义当十进制、把可打印字符整个丢掉, 而 `buff` 里的时标字节全是可打印字符(commands:2234)。"""
-    return bytes(commands.gdb_bytes(v))
+    return bytes(gdb_bytes(v))
 
 
 def _hexs(b):
@@ -175,7 +185,7 @@ def _row_brief(row):
 
 def _rows3(ser, quiet=True):
     """读掉电记录区第 1/2/3 条 → `{pos: row|None}`(列选 = 序号 + 发生 + 结束)。"""
-    return application.mixed.lostpower.read_lostpower_rows(ser, (1, 2, 3), wait=WAIT, quiet=quiet)
+    return application.services_debug.lostpower.read_lostpower_rows(ser, (1, 2, 3), wait=WAIT, quiet=quiet)
 
 
 def _oad_payload(ud):
@@ -257,7 +267,7 @@ def _rec_line(rec):
 
 def _base_row(rows, seq0):
     """按序号取那一行(位置会随新记录漂移, 所以按序号找); 找不到给空 dict。"""
-    return application.mixed.event_rows.lp_rows_by_seq(rows or {}).get(seq0) or {}
+    return application.services_debug.event_rows.lp_rows_by_seq(rows or {}).get(seq0) or {}
 
 
 def step_1_undervolt(ctx):
@@ -266,7 +276,7 @@ def step_1_undervolt(ctx):
     现场操作: 本次**不操作**。本台此刻的供电电压是否已满足判据, 由 `g_Volt[0]` 的**实测值**与
     门槛 `C_60Un` 并列摆出来 —— 脚本不会去动电压(交流源在台面外, 降不了也升不了)。
     """
-    # ⚠ 会话**必须先开**: `ctx.g` 只是个缓存字段(`trial.py:85-87` 直接返回 `session_obj`), 它自己
+    # ⚠ 会话**必须先开**: `ctx.g` 只是个缓存字段(`execution.py:85-87` 直接返回 `session_obj`), 它自己
     #   不去连 —— 不调 `ctx.session()` 就恒为 None, 白盒那几条会全部静默变成「无调试会话」, 而现象
     #   与「这台没接 J-Link」一模一样。4-6 也是靠这一句开的(`_test_4_6_aa80.py:135`)。
     ctx.session()
@@ -284,7 +294,7 @@ def step_1_undervolt(ctx):
 
     # `Is_PowerOff()` 是宏 `(SET != SVD_ISR_SVDO_Chk())`, 读的是寄存器、不是符号 ⇒ 走串口只读通路
     # (AA80 区2)。它是**台面事实**(这台表此刻算有电还是没电), 只作证据行, 不是判据。
-    svd = application.mixed.lostpower.read_svd_isr(ser, wait=WAIT)
+    svd = application.services_debug.lostpower.read_svd_isr(ser, wait=WAIT)
 
     rec_j = None
     if g is not None:
@@ -311,18 +321,18 @@ def step_1_undervolt(ctx):
 
     # ---- 基线: 表钟 + 掉电记录区头三条 + 记录区条数 ----
     # ⚠ **空记录区是合规的起点, 不是故障** —— `resolve_event_baseline` 对空区给 seq0=0。
-    t0 = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     if not t0:
         _abort(ctx, "表钟读不出 ⇒ 本次没有时间基线, 后面所有时标与窗口都对不上")
     rows0 = _rows3(ser, quiet=False)
-    seq0, why0 = application.mixed.event_rows.resolve_event_baseline(
-        ser, rows0, _objects698.EVENT_POWER_LOSS_CODE, "掉电", chip=None, wait=WAIT)
+    seq0, why0 = application.services_debug.event_rows.resolve_event_baseline(
+        ser, rows0, _objects698.EVENT_CODE_POWER_LOSS, "掉电", chip=None, wait=WAIT)
     if why0 is not None:
         _abort(ctx, why0)
     ctx.state["t0"] = t0
     ctx.state["seq0"] = seq0
     ctx.state["rows0"] = rows0
-    n_area = application.mixed.event_rows.event_area_count(ser, _objects698.EVENT_POWER_LOSS_CODE, wait=WAIT)
+    n_area = application.services_debug.event_rows.event_area_count(ser, _objects698.EVENT_CODE_POWER_LOSS, wait=WAIT)
     b0 = rows0.get(1)
     _D(ctx, "undervolt", {
         "what": "记录区基线(本次一切「新增」都只认基线之后的行)",
@@ -339,7 +349,7 @@ def step_1_undervolt(ctx):
         "what": "稳态对照 %.0fs: 记录区有没有新增(只记前后序号/条数)" % SAMPLE_GAP,
         "seq_before": seq0, "seq_after": (rows1.get(1) or {}).get("seq"),
         "row1_after": rows1.get(1),
-        "area_count_after": application.mixed.event_rows.event_area_count(ser, _objects698.EVENT_POWER_LOSS_CODE, wait=WAIT),
+        "area_count_after": application.services_debug.event_rows.event_area_count(ser, _objects698.EVENT_CODE_POWER_LOSS, wait=WAIT),
     })
     print("   稳态 %.0fs: 序号 %s → %s(记录区条数 %s → %s)"
           % (SAMPLE_GAP, d3["seq_before"], d3["seq_after"], n_area, d3["area_count_after"]))
@@ -354,7 +364,7 @@ def step_2_recover(ctx):
     ser, g = ctx.ser, ctx.g
     print("\n----- ② 注入恢复 -----")
     rows_b = _rows3(ser, quiet=True)
-    t_b = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    t_b = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     rec = None
     if g is not None:
         rec = breakpoint.inject_hit(
@@ -362,7 +372,7 @@ def step_2_recover(ctx):
             timeout=INJ_WAIT, label="② 注入抬压 ⇒ 停在「记录结束」写库位置 %s"
                                     % breakpoint.text(("prev", "Recd_LostPower", "Write_RecdData", 2)))
     _keep(rec)
-    t_a = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    t_a = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     rows_a = _rows3(ser, quiet=False)
     rv = (rec or {}).get("vars") or {}
     buf = (rec or {}).get("buff") or b""
@@ -411,11 +421,11 @@ def step_3_occur(ctx):
                                         % breakpoint.text(("prev", "Recd_LostPower", "Write_RecdData", 1)))
     _keep(rec)
     flag_a = _watch_bool(ser, "g_CheckAutoRptSta")
-    t_a = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    t_a = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     rows_a = _rows3(ser, quiet=False)
     rv = (rec or {}).get("vars") or {}
     buf = (rec or {}).get("buff") or b""
-    by_seq = application.mixed.event_rows.lp_rows_by_seq(rows_a)
+    by_seq = application.services_debug.event_rows.lp_rows_by_seq(rows_a)
     new_seqs = sorted(s for s in by_seq if seq0 is not None and s > seq0)
     d = _D(ctx, "occur", {
         "what": "注入撤掉后固件自然到点落「记录开始」那一笔(不注入)",
@@ -468,7 +478,7 @@ def step_4_guard(ctx):
         rve = (rec_e or {}).get("vars") or {}
         rvs = (rec_s or {}).get("vars") or {}
         be, bsn = _bs(rve.get("buff")), (rec_s or {}).get("buff") or b""
-        by_seq = application.mixed.event_rows.lp_rows_by_seq(rows_a)
+        by_seq = application.services_debug.event_rows.lp_rows_by_seq(rows_a)
         d = _D(ctx, "guard", {
             "what": "第 %d 回: 退出(记录结束) + 进入(记录开始); 守卫两个出口未采集(无断点)" % k,
             "round": k, "round_total": N_ROUND,
@@ -497,14 +507,14 @@ def step_5_oad698(ctx):
     ser = ctx.ser
     print("\n----- ⑤ 698 对账与容量 -----")
     seq0 = ctx.state.get("seq0")
-    t = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    t = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     rows = _rows3(ser, quiet=False)
     (u4, n4), (u5, n5), (u7, n7) = _read_attr3(ser)
-    ud7 = application.mixed.event_rows.read_event_ud(ser, _objects698.EVENT_POWER_LOSS_CODE, pos=1,
+    ud7 = application.services_debug.event_rows.read_event_ud(ser, _objects698.EVENT_CODE_POWER_LOSS, pos=1,
                                               rcsd=commands.rcsd(*_objects698.POWER_LOSS_RECORD_COLUMNS_EXTENDED), wait=WAIT)
-    cols = application.mixed.event_rows.event_cols(ud7) if ud7 else None
-    n_area = application.mixed.event_rows.event_area_count(ser, _objects698.EVENT_POWER_LOSS_CODE, wait=WAIT)
-    by_seq = application.mixed.event_rows.lp_rows_by_seq(rows)
+    cols = application.services_debug.event_rows.event_cols(ud7) if ud7 else None
+    n_area = application.services_debug.event_rows.event_area_count(ser, _objects698.EVENT_CODE_POWER_LOSS, wait=WAIT)
+    by_seq = application.services_debug.event_rows.lp_rows_by_seq(rows)
     new_seqs = sorted(s for s in by_seq if seq0 is not None and s > seq0)
     flag = _watch_bool(ser, "g_CheckAutoRptSta")
     if n7[0] is None:
@@ -548,9 +558,9 @@ def step_6_powercut(ctx):
     print("\n----- ⑥ 实际断电与上电复核 -----")
     # ---- 断电前基线: 只认基线之后新增的行(§十一) ----
     ctx.enter_factory()
-    t_off_b = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    t_off_b = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     rows_b = _rows3(ser, quiet=False)
-    n_b = application.mixed.event_rows.event_area_count(ser, _objects698.EVENT_POWER_LOSS_CODE, wait=WAIT)
+    n_b = application.services_debug.event_rows.event_area_count(ser, _objects698.EVENT_CODE_POWER_LOSS, wait=WAIT)
     seq_off = (rows_b.get(1) or {}).get("seq")
     if t_off_b is None or seq_off is None:
         _abort(ctx, "断电前的表钟或最新序号读不出 ⇒ 断电后分不开「本次新增」与原有记录")
@@ -567,7 +577,7 @@ def step_6_powercut(ctx):
     print("\n>>> 现在切断被测表真实电源 <<<")
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
-        if Meter.attach(ser).read_clock(chip='管理芯', timeout=1.0, quiet=True) is None:
+        if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is None:
             break
         time.sleep(1.5)
     else:
@@ -583,7 +593,7 @@ def step_6_powercut(ctx):
     print(">>> 现在可以重新上电了 <<<")
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
-        if Meter.attach(ser).read_clock(chip='管理芯', timeout=1.0, quiet=True) is not None:
+        if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is not None:
             break
         time.sleep(1.5)
     else:
@@ -595,7 +605,7 @@ def step_6_powercut(ctx):
     ctx.enter_factory()          # 断电会丢厂内态, 读记录前必须重进
     time.sleep(0.5)
     time.sleep(POWER_ON_SETTLE)
-    t_on_read = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    t_on_read = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
 
     # ---- 免会话的 AA80: 上电后的事件状态 / 去抖计时 / SVD ----
     # 断电后没有调试会话, 但"按名直读 RAM"不靠会话 —— 这三条是 ⑥ 里唯一的变量级观察。
@@ -603,7 +613,7 @@ def step_6_powercut(ctx):
     #   (TaskMetering.c:277 / :472-488) ⇒ 读到什么记什么, 不解释成"固件该/不该写"。
     sta_on = _watch_bool(ser, "g_EventSta[%d]" % EV_LOSTPOWER)
     tmr_on = _watch_hex(ser, "g_EventTmr[%d]" % EV_LOSTPOWER)
-    svd_on = application.mixed.lostpower.read_svd_isr(ser, wait=WAIT)
+    svd_on = application.services_debug.lostpower.read_svd_isr(ser, wait=WAIT)
 
     # ---- 轮询序号: 等启动过程把该写的写完 ----
     # ⚠ 等不到**不是错**: 「上电后没补一笔」本身也是本项的实采结果(见模块头那段 __no_init 的推导),
@@ -617,8 +627,8 @@ def step_6_powercut(ctx):
         time.sleep(2.0)
         rows_a = _rows3(ser, quiet=True)
     rows_a = _rows3(ser, quiet=False)
-    n_a = application.mixed.event_rows.event_area_count(ser, _objects698.EVENT_POWER_LOSS_CODE, wait=WAIT)
-    by_seq = application.mixed.event_rows.lp_rows_by_seq(rows_a)
+    n_a = application.services_debug.event_rows.event_area_count(ser, _objects698.EVENT_CODE_POWER_LOSS, wait=WAIT)
+    by_seq = application.services_debug.event_rows.lp_rows_by_seq(rows_a)
     new_seqs = sorted(s for s in by_seq if s > seq_off)
     _D(ctx, "powercut", {
         "what": "真实断电与上电复核(纯黑盒: 断电后没有调试会话, 不再下断点)",
@@ -700,7 +710,7 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "5-3 掉电事件",
         lambda: {},                       # 空条目表 ⇒ 纯采集子项: 不出总账, 退出码只说采到没采到
         name="5_3_lostpower",
@@ -714,4 +724,4 @@ if __name__ == "__main__":
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.mixed.lostpower.lp_inject_allow())))
+                        inject_allow=application.services_debug.lostpower.lp_inject_allow())))

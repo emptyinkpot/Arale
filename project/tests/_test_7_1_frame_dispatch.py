@@ -16,7 +16,16 @@ import os
 """
 from meterlib.p698 import encode_frame, encode_request
 
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from common import judge
+from application import execution
+from meterlib import ble
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.energy
+import application.services_debug.frame_dispatch
+import application.services_debug.lamp
+import application.services_debug.spi_link
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 HIT_WAIT = 3.0        # 每一帧发出去之后, 等断点命中的最长秒数
@@ -53,7 +62,7 @@ _ITEMS_BLE_BACK = (("⑤", "断[B] ⑤ 回程推得不多不少"),
 
 def _add(J, label, ok, why, crit, obs=judge.DEBUG):
     """记一条判据(`falsify` 按 `crit` 从库里的单点取)+ 打一行三态。"""
-    J.add(label, ok, why, crit=crit, falsify=application.mixed.frame_dispatch.DISP_FALSIFY[crit], obs=obs)
+    J.add(label, ok, why, crit=crit, falsify=application.services_debug.frame_dispatch.DISP_FALSIFY[crit], obs=obs)
     print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
 
 
@@ -93,8 +102,8 @@ def part_dispatch(ctx):
         _blame(J, _ITEMS_485, "本次没有断点会话(没接探针) ⇒ 判①②③④ 没做成")
         return
 
-    oad = application.mixed.frame_dispatch.DISP_OAD
-    port_exp = application.mixed.frame_dispatch.DISP_PORT_485
+    oad = application.services_debug.frame_dispatch.DISP_OAD
+    port_exp = application.services_debug.frame_dispatch.DISP_PORT_485
     frame = encode_frame(encode_request('read', 3, oad))
     pkeys = _read_keys(frame)
     keys1 = ("port", "len", "g_ComAdr[port]", "g_ProtSt[port]") + pkeys
@@ -102,7 +111,7 @@ def part_dispatch(ctx):
           % (_port_name(port_exp), len(frame), bytes(frame).hex(" ").upper()))
 
     # ---- 第 1 帧: ① 帧到即停 + ② 端口归属 + ③ 取数正确 ----
-    r1 = g.with_trigger(("DLT698Link.c", 283), application.mixed.frame_dispatch.send_clock_698, ser, frame, oad, timeout=application.mixed.lamp.HIT_WAIT,
+    r1 = g.with_trigger(("DLT698Link.c", 283), application.services_debug.frame_dispatch.send_clock_698, ser, frame, oad, timeout=application.services_debug.lamp.HIT_WAIT,
                         _join=JOIN_485, _vars=keys1,
                         _pair_name="7-1 第 1 帧 698 读表钟")
     h1, v1 = r1.get("hit"), r1.get("vars") or {}
@@ -111,22 +120,22 @@ def part_dispatch(ctx):
     if h1 is None:
         _blame(J, _ITEMS_485,
                "第 1 帧发出后 %.1fs 内没等到 %s 命中 ⇒ 本次没做成"
-               % (application.mixed.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))))
+               % (application.services_debug.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))))
         return
     print("   [白盒] 断[B] 第 1 帧 停在 %s | port=%s | len=%s | g_ComAdr[port]=%s | "
           "g_ProtSt[port] 基线=%s"
           % (h1.where(), v1.get("port"), v1.get("len"),
              v1.get("g_ComAdr[port]"), v1.get("g_ProtSt[port]")))
-    got = application.mixed.spi_link.vars_bytes(v1, pkeys)
+    got = application.services_debug.spi_link.vars_bytes(v1, pkeys)
     print("   [白盒] 解析口拿到的 %d 字节 = %s"
           % (len(frame), got.hex(" ").upper() if got else "(读不全)"))
-    got_port = application.mixed.energy.kwh_num(v1.get("port"))
-    base = application.mixed.energy.kwh_num(v1.get("g_ProtSt[port]"))
+    got_port = application.services_debug.energy.kwh_num(v1.get("port"))
+    base = application.services_debug.energy.kwh_num(v1.get("g_ProtSt[port]"))
 
     # ---- ① 帧到即停 ----
     _add(J, "断[B] ① 帧到即停", True,
          "%s 在 %.1fs 内命中(停在 %s); 注入帧 %d 字节 %s"
-         % (breakpoint.text(("DLT698Link.c", 283)), application.mixed.lamp.HIT_WAIT, h1.where(), len(frame),
+         % (breakpoint.text(("DLT698Link.c", 283)), application.services_debug.lamp.HIT_WAIT, h1.where(), len(frame),
             bytes(frame).hex(" ").upper()),
          crit="①")
 
@@ -160,28 +169,28 @@ def part_dispatch(ctx):
     # ⚠ 停住这一刻本帧还没判完, 读到的 `g_ProtSt[port]` 是**上一帧**跑完时固件写下的 ⇒ 它答的
     #   正是"第 1 帧被当成什么派发的"。第 1 帧停住时那一次读的是**基线** —— 否则"它本来就是 1"
     #   会被当成判过。
-    r2 = g.with_trigger(("DLT698Link.c", 283), application.mixed.frame_dispatch.send_clock_698, ser, frame, oad, timeout=application.mixed.lamp.HIT_WAIT,
+    r2 = g.with_trigger(("DLT698Link.c", 283), application.services_debug.frame_dispatch.send_clock_698, ser, frame, oad, timeout=application.services_debug.lamp.HIT_WAIT,
                         _join=JOIN_485, _vars=("g_ProtSt[port]", "port"),
                         _pair_name="7-1 第 2 帧 698 读表钟")
     h2, v2 = r2.get("hit"), r2.get("vars") or {}
     if h2 is None:
         _add(J, "断[B] ④ 派发认对协议", None,
              "第 2 帧发出后 %.1fs 内没等到 %s 命中 ⇒ 本次没做成(第 1 帧的派发结果无从读起)"
-             % (application.mixed.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))), crit="④")
+             % (application.services_debug.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))), crit="④")
     else:
-        proto = application.mixed.energy.kwh_num(v2.get("g_ProtSt[port]"))
-        _add(J, "断[B] ④ 派发认对协议", proto == application.mixed.frame_dispatch.DISP_PROTO_698,
+        proto = application.services_debug.energy.kwh_num(v2.get("g_ProtSt[port]"))
+        _add(J, "断[B] ④ 派发认对协议", proto == application.services_debug.frame_dispatch.DISP_PROTO_698,
              "第 2 次停住时 g_ProtSt[%s]=%s(装的是第 1 帧跑完时固件写下的派发结果; "
              "第 1 次停住时基线=%s); 1=698帧 0=645帧 ⇒ %s"
              % (v2.get("port"), v2.get("g_ProtSt[port]"), base,
-                "固件把它当 698 派发了" if proto == application.mixed.frame_dispatch.DISP_PROTO_698
+                "固件把它当 698 派发了" if proto == application.services_debug.frame_dispatch.DISP_PROTO_698
                 else "**读回 %s** —— 没被认作 698" % (proto,)),
              crit="④")
 
 
 def _port_name(port):
     """口号 → 人认得出的名字。**认不出就照原样报号**, 不猜(PORT_ENUM 里还有别的口)。"""
-    names = {application.mixed.frame_dispatch.DISP_PORT_485: "PT_485_M", application.mixed.frame_dispatch.DISP_PORT_BLE: "PT_BLE_M"}
+    names = {application.services_debug.frame_dispatch.DISP_PORT_485: "PT_485_M", application.services_debug.frame_dispatch.DISP_PORT_BLE: "PT_BLE_M"}
     return "%s=%s" % (names[port], port) if port in names else str(port)
 
 
@@ -191,25 +200,25 @@ def _peer_addr(g, link, frame, oad, tries):
     ⑧ 的对照物在模组那一侧 —— 回程那一帧里的地址对不对, 只有跟"模组用的是哪个"比才答得出。
     多来几次是为了把链路连起来(`BleLink` 空闲会掉线), 也是为了让停在别的口上的那几次重来。
     """
-    bkeys = tuple("g_BLEMBuff[%d]" % i for i in range(application.mixed.frame_dispatch.DISP_BUF_DUMP))
+    bkeys = tuple("g_BLEMBuff[%d]" % i for i in range(application.services_debug.frame_dispatch.DISP_BUF_DUMP))
     for k in range(tries):
-        r = g.with_trigger(("DLT698Link.c", 283), application.mixed.frame_dispatch.send_clock_698, link, frame, oad, timeout=application.mixed.lamp.HIT_WAIT,
+        r = g.with_trigger(("DLT698Link.c", 283), application.services_debug.frame_dispatch.send_clock_698, link, frame, oad, timeout=application.services_debug.lamp.HIT_WAIT,
                            _join=JOIN_BLE, _vars=("port",) + bkeys,
                            _pair_name="7-1 蓝牙去程 读模组发来的地址域")
         v, h = r.get("vars") or {}, r.get("hit")
         if h is None:
             print("   取地址第 %d 次: %.1fs 内没等到 %s 命中"
-                  % (k + 1, application.mixed.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))))
+                  % (k + 1, application.services_debug.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))))
             continue
-        if application.mixed.energy.kwh_num(v.get("port")) != application.mixed.frame_dispatch.DISP_PORT_BLE:
+        if application.services_debug.energy.kwh_num(v.get("port")) != application.services_debug.frame_dispatch.DISP_PORT_BLE:
             print("   取地址第 %d 次: 停在 %s, 不是 %s"
-                  % (k + 1, h.where(), _port_name(application.mixed.frame_dispatch.DISP_PORT_BLE)))
+                  % (k + 1, h.where(), _port_name(application.services_debug.frame_dispatch.DISP_PORT_BLE)))
             continue
-        b0 = application.mixed.spi_link.vars_bytes(v, bkeys)
-        if b0 is None or len(b0) < application.mixed.frame_dispatch.DISP_ADDR_OFF + application.mixed.frame_dispatch.DISP_ADDR_BYTES:
+        b0 = application.services_debug.spi_link.vars_bytes(v, bkeys)
+        if b0 is None or len(b0) < application.services_debug.frame_dispatch.DISP_ADDR_OFF + application.services_debug.frame_dispatch.DISP_ADDR_BYTES:
             print("   取地址第 %d 次: g_BLEMBuff 没读出来" % (k + 1))
             continue
-        addr = bytes(b0[application.mixed.frame_dispatch.DISP_ADDR_OFF:application.mixed.frame_dispatch.DISP_ADDR_OFF + application.mixed.frame_dispatch.DISP_ADDR_BYTES])
+        addr = bytes(b0[application.services_debug.frame_dispatch.DISP_ADDR_OFF:application.services_debug.frame_dispatch.DISP_ADDR_OFF + application.services_debug.frame_dispatch.DISP_ADDR_BYTES])
         print("   [白盒] 模组发给管理芯那一帧的地址域 = %s(停在 %s)"
               % (addr.hex(" ").upper(), h.where()))
         return addr
@@ -257,8 +266,8 @@ def _ble_forward(J, link, g):
 
     ⚠ 这一段**不做 ④**(见 `part_ble` 的 docstring), 所以它只发一帧。
     """
-    oad = application.mixed.frame_dispatch.DISP_OAD
-    port_exp = application.mixed.frame_dispatch.DISP_PORT_BLE
+    oad = application.services_debug.frame_dispatch.DISP_OAD
+    port_exp = application.services_debug.frame_dispatch.DISP_PORT_BLE
     frame = encode_frame(encode_request('read', 3, oad))
     pkeys = _read_keys(frame)
     keys1 = ("port", "len", "g_ComAdr[port]", "g_ProtSt[port]") + pkeys
@@ -266,7 +275,7 @@ def _ble_forward(J, link, g):
     print("   发帧走 %s 口, 注入帧 %d 字节: %s"
           % (_port_name(port_exp), len(frame), bytes(frame).hex(" ").upper()))
 
-    r1 = g.with_trigger(("DLT698Link.c", 283), application.mixed.frame_dispatch.send_clock_698, link, frame, oad, timeout=application.mixed.lamp.HIT_WAIT,
+    r1 = g.with_trigger(("DLT698Link.c", 283), application.services_debug.frame_dispatch.send_clock_698, link, frame, oad, timeout=application.services_debug.lamp.HIT_WAIT,
                         _join=JOIN_485, _vars=keys1,
                         _pair_name="7-1 蓝牙去程 第 1 帧 698 读表钟")
     h1, v1 = r1.get("hit"), r1.get("vars") or {}
@@ -275,18 +284,18 @@ def _ble_forward(J, link, g):
     if h1 is None:
         _blame(J, _ITEMS_BLE_FWD,
                "蓝牙支第 1 帧发出后 %.1fs 内没等到 %s 命中 ⇒ 本次没做成"
-               % (application.mixed.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))))
+               % (application.services_debug.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))))
         return
     print("   [白盒] 断[B] 蓝牙第 1 帧 停在 %s | port=%s | len=%s"
           % (h1.where(), v1.get("port"), v1.get("len")))
-    got = application.mixed.spi_link.vars_bytes(v1, pkeys)
+    got = application.services_debug.spi_link.vars_bytes(v1, pkeys)
     print("   [白盒] 解析口拿到的 %d 字节 = %s"
           % (len(frame), got.hex(" ").upper() if got else "(读不全)"))
-    got_port = application.mixed.energy.kwh_num(v1.get("port"))
+    got_port = application.services_debug.energy.kwh_num(v1.get("port"))
 
     _add(J, "断[B] ① 帧到即停(蓝牙支)", True,
          "%s 在 %.1fs 内命中(停在 %s); 注入帧 %d 字节 %s"
-         % (breakpoint.text(("DLT698Link.c", 283)), application.mixed.lamp.HIT_WAIT, h1.where(), len(frame),
+         % (breakpoint.text(("DLT698Link.c", 283)), application.services_debug.lamp.HIT_WAIT, h1.where(), len(frame),
             bytes(frame).hex(" ").upper()), crit="①")
 
     if got_port is None:
@@ -326,9 +335,9 @@ def _ble_reply(J, link, g):
     · ⑧ —— 停 断[B] 取模组用的地址域, 与回程那一帧同一个域逐字节比。
     · ⑨ —— 断[C] 那一停放行之后, 主机侧收到 ≥1 字节(串口观测: 看的是对外行为)。
     """
-    oad = application.mixed.frame_dispatch.DISP_OAD
+    oad = application.services_debug.frame_dispatch.DISP_OAD
     frame = encode_frame(encode_request('read', 3, oad))
-    bkeys = tuple("g_BLEMBuff[%d]" % i for i in range(application.mixed.frame_dispatch.DISP_BUF_DUMP))
+    bkeys = tuple("g_BLEMBuff[%d]" % i for i in range(application.services_debug.frame_dispatch.DISP_BUF_DUMP))
     keys = ("port", "u16Len", "g_ComLen[port]", "g_ComAdr[port]") + bkeys
     print("\n-- 蓝牙回程 (停 %s 看推给模组的长度 + 主机侧轮询) --" % breakpoint.text(("Communicate.c", 442)))
 
@@ -341,7 +350,7 @@ def _ble_reply(J, link, g):
     hit_v, rx, tries_done = None, b"", 0
     for k in range(BLE_TRIES):
         tries_done = k + 1
-        r = g.with_trigger(("Communicate.c", 442), application.mixed.frame_dispatch.send_clock_698, link, frame, oad, timeout=application.mixed.lamp.HIT_WAIT,
+        r = g.with_trigger(("Communicate.c", 442), application.services_debug.frame_dispatch.send_clock_698, link, frame, oad, timeout=application.services_debug.lamp.HIT_WAIT,
                            _join=JOIN_BLE, _vars=keys, wait=BLE_WAIT,
                            _pair_name="7-1 蓝牙回程 应答推给模组")
         if r.get("error") is not None:
@@ -350,29 +359,29 @@ def _ble_reply(J, link, g):
         h, v = r.get("hit"), r.get("vars") or {}
         if h is None:
             print("   第 %d 次: %.1fs 内没等到 %s 命中"
-                  % (k + 1, application.mixed.lamp.HIT_WAIT, breakpoint.text(("Communicate.c", 442))))
+                  % (k + 1, application.services_debug.lamp.HIT_WAIT, breakpoint.text(("Communicate.c", 442))))
             continue
-        p = application.mixed.energy.kwh_num(v.get("port"))
+        p = application.services_debug.energy.kwh_num(v.get("port"))
         print("   第 %d 次: 停在 %s | port=%s | u16Len=%s | g_ComLen[port]=%s | g_ComAdr[port]=%s"
               % (k + 1, h.where(), v.get("port"), v.get("u16Len"),
                  v.get("g_ComLen[port]"), v.get("g_ComAdr[port]")))
-        if p == application.mixed.frame_dispatch.DISP_PORT_BLE:
+        if p == application.services_debug.frame_dispatch.DISP_PORT_BLE:
             # ⚠ 停在蓝牙口还不算数 —— `:442` 是**所有口共用**的那一句, 蓝牙口上还会推别的帧
             #   (实测撞上过一次 `u16Len=22` 的连接类帧, 缓冲区里根本没有那条 698 应答)。
             #   判据读的是"刚组好的那条应答", 所以优先取缓冲区里确实躺着它的那一停;
             #   一次都没撞上时**仍用最后一次** —— 否则"固件把这一包组坏了"会被记成"没做成",
             #   ⑦ 就永远判不出 FAIL(把 FAIL 降级成"没做成"是最坏的一种改法)。
-            _got, _ul = application.mixed.spi_link.vars_bytes(v, bkeys), application.mixed.energy.kwh_num(v.get("u16Len"))
+            _got, _ul = application.services_debug.spi_link.vars_bytes(v, bkeys), application.services_debug.energy.kwh_num(v.get("u16Len"))
             if hit_v is None:
                 hit_v = v
-            if _got is not None and application.mixed.frame_dispatch.disp_reply_frame_ok(_got, _ul, oad)[0]:
+            if _got is not None and application.services_debug.frame_dispatch.disp_reply_frame_ok(_got, _ul, oad)[0]:
                 hit_v = v
                 break
             print("   第 %d 次: 停在蓝牙口, 但缓冲区里不是刚组好的那条 698 应答 ⇒ 再发一帧重等"
                   % (k + 1))
             continue
         print("   第 %d 次: 停的不是 %s, 再发一帧重等"
-              % (k + 1, _port_name(application.mixed.frame_dispatch.DISP_PORT_BLE)))
+              % (k + 1, _port_name(application.services_debug.frame_dispatch.DISP_PORT_BLE)))
 
     # ---- ⑤ 回程推得不多不少(断点那一半) ----
     if hit_v is None:
@@ -385,14 +394,14 @@ def _ble_reply(J, link, g):
         _add(J, "断[C] ⑧ 回程目的地地址对", None,
              "⑤ 那一次没停在蓝牙口 ⇒ 没有可读的那一停, 本次没做成", crit="⑧")
     else:
-        ul, ln, ad = (application.mixed.energy.kwh_num(hit_v.get("u16Len")),
-                      application.mixed.energy.kwh_num(hit_v.get("g_ComLen[port]")),
-                      application.mixed.energy.kwh_num(hit_v.get("g_ComAdr[port]")))
+        ul, ln, ad = (application.services_debug.energy.kwh_num(hit_v.get("u16Len")),
+                      application.services_debug.energy.kwh_num(hit_v.get("g_ComLen[port]")),
+                      application.services_debug.energy.kwh_num(hit_v.get("g_ComAdr[port]")))
         # 缓冲区这一段是**佐证**: 读到了就照实记, 读不到不影响判据本身。
-        got_buf = application.mixed.spi_link.vars_bytes(hit_v, bkeys)
+        got_buf = application.services_debug.spi_link.vars_bytes(hit_v, bkeys)
         tail = ("; g_BLEMBuff 起 %d 字节 = %s" % (len(got_buf), got_buf.hex(" ").upper())
                 if got_buf else "; g_BLEMBuff 这一次没读出来")
-        want = (ul + application.mixed.frame_dispatch.DISP_TX_PRE) if ul is not None else None
+        want = (ul + application.services_debug.frame_dispatch.DISP_TX_PRE) if ul is not None else None
         ok5 = (ad == 0 and want is not None and ln == want)
         _add(J, "断[B] ⑤ 回程推得不多不少", ok5,
              "停 %s 蓝牙口那一停: u16Len=%s(固件组好的那一整包多长) / g_ComLen[port]=%s"
@@ -400,35 +409,35 @@ def _ble_reply(J, link, g):
              % (breakpoint.text(("Communicate.c", 442)), hit_v.get("u16Len"), hit_v.get("g_ComLen[port]"),
                 hit_v.get("g_ComAdr[port]"), tail,
                 "从缓冲区偏移 0 起送、字节数 = 整包 + %d 个中断前导"
-                "(线上 = 4 个前导 0xFE + 那一整包, 共 %s 字节)" % (application.mixed.frame_dispatch.DISP_TX_PRE, want) if ok5
+                "(线上 = 4 个前导 0xFE + 那一整包, 共 %s 字节)" % (application.services_debug.frame_dispatch.DISP_TX_PRE, want) if ok5
                 else "**字节数与设计不符**: 实际 %s, 应为 整包 + %d = %s"
-                     % (ln, application.mixed.frame_dispatch.DISP_TX_PRE, want)),
+                     % (ln, application.services_debug.frame_dispatch.DISP_TX_PRE, want)),
              crit="⑤")
 
         # ---- ⑦ 这一包的内容对不对(⑤ 只管长度与起点) ----
         if not got_buf:
             ok7, why7 = None, "g_BLEMBuff 这一次没读出来 ⇒ 没有可校验的那一包, 本次没做成"
         else:
-            ok7, why7 = application.mixed.frame_dispatch.disp_reply_frame_ok(got_buf, ul, oad)
+            ok7, why7 = application.services_debug.frame_dispatch.disp_reply_frame_ok(got_buf, ul, oad)
         _add(J, "断[C] ⑦ 回程那一包是合法 698 应答", ok7, why7, crit="⑦")
 
         # ---- ⑧ 回程那一帧的目的地地址(外壳偏移 8..13)对不对 ----
-        rep_addr = (bytes(got_buf[application.mixed.frame_dispatch.DISP_ADDR_OFF:
-                                 application.mixed.frame_dispatch.DISP_ADDR_OFF + application.mixed.frame_dispatch.DISP_ADDR_BYTES])
+        rep_addr = (bytes(got_buf[application.services_debug.frame_dispatch.DISP_ADDR_OFF:
+                                 application.services_debug.frame_dispatch.DISP_ADDR_OFF + application.services_debug.frame_dispatch.DISP_ADDR_BYTES])
                     if got_buf is not None
-                    and len(got_buf) >= application.mixed.frame_dispatch.DISP_ADDR_OFF + application.mixed.frame_dispatch.DISP_ADDR_BYTES else None)
+                    and len(got_buf) >= application.services_debug.frame_dispatch.DISP_ADDR_OFF + application.services_debug.frame_dispatch.DISP_ADDR_BYTES else None)
         if peer_addr is None:
             _add(J, "断[C] ⑧ 回程目的地地址对", None,
                  "没取到模组用的那个地址(去程那一停没成) ⇒ 没有对照物, 本次没做成", crit="⑧")
         elif rep_addr is None:
             _add(J, "断[C] ⑧ 回程目的地地址对", None,
                  "回程那一帧的外壳地址域(g_BLEMBuff 偏移 %d 起)这一次没读出来 ⇒ 本次没做成"
-                 % application.mixed.frame_dispatch.DISP_ADDR_OFF, crit="⑧")
+                 % application.services_debug.frame_dispatch.DISP_ADDR_OFF, crit="⑧")
         else:
             same8 = (rep_addr == peer_addr)
             _add(J, "断[C] ⑧ 回程目的地地址对", same8,
                  "模组发给管理芯那一帧的地址域 = %s; 回程那一帧(g_BLEMBuff 偏移 %d 起)= %s ⇒ %s"
-                 % (peer_addr.hex(" ").upper(), application.mixed.frame_dispatch.DISP_ADDR_OFF,
+                 % (peer_addr.hex(" ").upper(), application.services_debug.frame_dispatch.DISP_ADDR_OFF,
                     rep_addr.hex(" ").upper(),
                     "一致, 模组认得出这条应答是给它的" if same8 else
                     "**不一致** —— 该把模组用的那个地址抄回去, 实际写的是别的"
@@ -450,8 +459,8 @@ def _ble_reply(J, link, g):
     #   停的是"这一包早就推完"之后的稳态 —— `BLE_WAIT` 秒远大于 63 字节在 115200 上的发送时间。
     #   `g_ComAdr[port]` 一并记进明细当佐证, **但它不作判据**: 收帧也推着它走。
     ok6, why6 = None, ""
-    cl_expr = "g_ComLen[%d]" % application.mixed.frame_dispatch.DISP_PORT_BLE
-    ad_expr = "g_ComAdr[%d]" % application.mixed.frame_dispatch.DISP_PORT_BLE
+    cl_expr = "g_ComLen[%d]" % application.services_debug.frame_dispatch.DISP_PORT_BLE
+    ad_expr = "g_ComAdr[%d]" % application.services_debug.frame_dispatch.DISP_PORT_BLE
     if hit_v is None:
         why6 = "⑤ 那一次没停在蓝牙口 ⇒ 没有可绑定的那一次发送, 本次没做成"
     else:
@@ -461,7 +470,7 @@ def _ble_reply(J, link, g):
                 post = g.read_vars((cl_expr, ad_expr))
             finally:
                 g.ensure_running()
-            cl, ad = application.mixed.energy.kwh_num(post.get(cl_expr)), application.mixed.energy.kwh_num(post.get(ad_expr))
+            cl, ad = application.services_debug.energy.kwh_num(post.get(cl_expr)), application.services_debug.energy.kwh_num(post.get(ad_expr))
             ok6 = (cl == 0)
             why6 = ("发送放行、主机侧等满 %s 秒之后回读: %s=%s(推完了应是 0) / %s=%s(佐证, 不作判据)"
                     % (BLE_WAIT, cl_expr, cl, ad_expr, ad))
@@ -483,9 +492,9 @@ def _ble_addr_control(J, link, g):
     ③ 停 断[C] 把地址写成①取到的那个, 再用保留域第 1 个字节(`g_BLEMBuff[14]`)把校验和补平 ——
     校验和是整头加数据的 8 位和(`Blue_645_checksum`), 地址一动它就变, 模组据此丢帧。
     """
-    oad = application.mixed.frame_dispatch.DISP_OAD
+    oad = application.services_debug.frame_dispatch.DISP_OAD
     frame = encode_frame(encode_request('read', 3, oad))
-    bkeys = tuple("g_BLEMBuff[%d]" % i for i in range(application.mixed.frame_dispatch.DISP_BUF_DUMP))
+    bkeys = tuple("g_BLEMBuff[%d]" % i for i in range(application.services_debug.frame_dispatch.DISP_BUF_DUMP))
     keys = ("port", "u16Len", "g_ComLen[port]") + bkeys
     label = "串口 回程地址对照试验(台面, 不认领判据)"
     print("\n-- 蓝牙回程地址对照试验 (停 %s 改回程地址再放行 + 主机侧轮询) --"
@@ -494,13 +503,13 @@ def _ble_addr_control(J, link, g):
     def _stop_once(assigns):
         """停 bp_send 一次: 可选注入, 放行后把主机侧收到的字节交回来。"""
         res = g.with_inject(("Communicate.c", 442), assigns, at_vars=keys,
-                            trigger=application.mixed.frame_dispatch.send_clock_698,
+                            trigger=application.services_debug.frame_dispatch.send_clock_698,
                             trigger_args=(link, frame, oad, CTRL_WAIT),
-                            timeout=application.mixed.lamp.HIT_WAIT, join=JOIN_BLE)
+                            timeout=application.services_debug.lamp.HIT_WAIT, join=JOIN_BLE)
         if res.get("trigger_error") is not None:
             print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % res.get("trigger_error"))
         av = res.get("at_vals") or {}
-        return av, application.mixed.spi_link.vars_bytes(av, bkeys), res.get("result") or b""
+        return av, application.services_debug.spi_link.vars_bytes(av, bkeys), res.get("result") or b""
 
     peer = _peer_addr(g, link, frame, oad, CTRL_TRIES)
     if peer is None:
@@ -514,23 +523,23 @@ def _ble_addr_control(J, link, g):
     got_plain = got_fixed = cur = None
     for k in range(CTRL_TRIES):
         av0, buf0, rx0 = _stop_once([])
-        if buf0 is None or not application.mixed.frame_dispatch.disp_reply_frame_ok(buf0, application.mixed.energy.kwh_num(av0.get("u16Len")),
+        if buf0 is None or not application.services_debug.frame_dispatch.disp_reply_frame_ok(buf0, application.services_debug.energy.kwh_num(av0.get("u16Len")),
                                                             oad)[0]:
             print("   第 %d 次: ② 那一停不是刚组好的那条 698 应答(port=%s, u16Len=%s) ⇒ 重来"
                   % (k + 1, av0.get("port"), av0.get("u16Len")))
             continue
-        cur, res0 = (buf0[application.mixed.frame_dispatch.DISP_ADDR_OFF:
-                          application.mixed.frame_dispatch.DISP_ADDR_OFF + application.mixed.frame_dispatch.DISP_ADDR_BYTES], buf0[14])
+        cur, res0 = (buf0[application.services_debug.frame_dispatch.DISP_ADDR_OFF:
+                          application.services_debug.frame_dispatch.DISP_ADDR_OFF + application.services_debug.frame_dispatch.DISP_ADDR_BYTES], buf0[14])
         delta = sum(peer) - sum(cur)
-        assigns = ([(application.mixed.frame_dispatch.DISP_BUF_ADDR[i], peer[i]) for i in range(application.mixed.frame_dispatch.DISP_ADDR_BYTES)]
-                   + [(application.mixed.frame_dispatch.DISP_BUF_RESERVE, (res0 - delta) & 0xFF)])
+        assigns = ([(application.services_debug.frame_dispatch.DISP_BUF_ADDR[i], peer[i]) for i in range(application.services_debug.frame_dispatch.DISP_ADDR_BYTES)]
+                   + [(application.services_debug.frame_dispatch.DISP_BUF_RESERVE, (res0 - delta) & 0xFF)])
         print("   ① 模组用的地址 = %s; ② 回程原文的地址 = %s(保留域 %02X) ⇒ 主机收到 %d 字节"
               % (peer.hex(" ").upper(), cur.hex(" ").upper(), res0, len(rx0)))
         print("   ③ 把地址改成 %s(用保留域补 %d 保持校验和不变)再放行"
               % (peer.hex(" ").upper(), (res0 - delta) & 0xFF))
 
         av1, buf1, rx1 = _stop_once(assigns)
-        if buf1 is None or not application.mixed.frame_dispatch.disp_reply_frame_ok(buf1, application.mixed.energy.kwh_num(av1.get("u16Len")),
+        if buf1 is None or not application.services_debug.frame_dispatch.disp_reply_frame_ok(buf1, application.services_debug.energy.kwh_num(av1.get("u16Len")),
                                                             oad)[0]:
             print("   第 %d 次: ③ 注入那一停不是那条 698 应答(port=%s, u16Len=%s) ⇒ 重来"
                   % (k + 1, av1.get("port"), av1.get("u16Len")))
@@ -561,8 +570,8 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
-        "7-1 通信·管理芯帧进出与派发", application.mixed.frame_dispatch.frame_dispatch_criteria,
+    raise SystemExit(execution.run_subitem(
+        "7-1 通信·管理芯帧进出与派发", application.services_debug.frame_dispatch.frame_dispatch_criteria,
         name="7_1_frame_dispatch",
         parts=[("7-1 485 帧进出/派发段", part_dispatch), ("7-1 蓝牙去程段", part_ble)],
         gdb=breakpoint, banner=_banner(),
@@ -573,4 +582,4 @@ if __name__ == "__main__":
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         #   地址对照试验写回程那一帧的地址域与补校验和的保留域, 别的一律不许从这个脚本写。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.mixed.frame_dispatch.disp_inject_allow())))
+                        inject_allow=application.services_debug.frame_dispatch.disp_inject_allow())))

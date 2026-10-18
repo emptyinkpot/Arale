@@ -57,10 +57,6 @@ from swdbg import probe_cmsis  # 两端的 backend 名与异常类; 只取名字
 from swdbg import probe_jlink
 from swdbg import probesel   # 「该用哪一支探针」的唯一定义处
 
-# ⚠ `SN` 是卡带**声明**的那一支 J-Link(None = 自动), **不是**最终要连的那一支 —— 真连表时由
-#   `swdbg/probesel.py` 枚举解析(换支探针时"连不上"与"表挂了"长得一样, 不许静默猜)。
-#   保留这个名字只为对外兼容(`swdbg/__init__.py` 的懒加载表里有它)。
-SN = machspec.get("JLINK_SN")     # J-Link 声明的序列号(None = 自动, 恰好一支才认)
 DEVICE = machspec.get("DEVICE")   # 泛型即可(FM33A0610 = Cortex-M0 r0p0 / armv6s-m; IAR 的 .jlink 也写这个)
 IFACE = machspec.get("IFACE")
 SPEED = machspec.get("SPEED")     # kHz, 必须显式, 见文件头铁律 1
@@ -69,7 +65,7 @@ SPEED = machspec.get("SPEED")     # kHz, 必须显式, 见文件头铁律 1
 DHCSR = 0xE000EDF0        # bit1 C_HALT / bit17 S_HALT
 RAM_BASE = 0x20000000     # FM33A0610 SRAM 基址(与画像一致)
 
-__all__ = ["Probe", "SN", "DEVICE", "IFACE", "SPEED", "DHCSR", "RAM_BASE"]
+__all__ = ["Probe", "DEVICE", "IFACE", "SPEED", "DHCSR", "RAM_BASE"]
 
 
 class ProbeError(RuntimeError):
@@ -169,7 +165,7 @@ class Probe(object):
             return probesel.pick(declared=None, speed=self.speed,
                             device=self.device, iface=self.iface, trace=self._trace_sel,
                             verify_target=False)
-        # 显式给了序列号: 只可能是 J-Link 那一种口径(旧调用方就是这么用的)。
+        # 显式给了序列号: 只可能是 J-Link 那一种口径。
         # 调用方显式传入的序列号必须优先于卡带配置；不能让 pick() 又回读
         # machine.JLINK_SN，造成“指定 A、实际连 B”。
         try:

@@ -11,7 +11,12 @@
 from meterlib.p698 import encode_request
 
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from common import judge
+from application import execution
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.spi_link
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 N_ROUNDS = 3        # ①要三拍、②要两拍间隔、③④要两拍
@@ -30,7 +35,7 @@ WAIT = 3.0          # ⑤ 那一帧 698 读等应答的上限
 
 def _add(J, label, ok, why, crit, obs=judge.DEBUG):
     """记一条判据(`falsify` 按 `crit` 从库里的单点取)+ 打一行三态。"""
-    J.add(label, ok, why, crit=crit, falsify=application.mixed.spi_link.SPI_FALSIFY[crit], obs=obs)
+    J.add(label, ok, why, crit=crit, falsify=application.services_debug.spi_link.SPI_FALSIFY[crit], obs=obs)
     print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
 
 
@@ -73,13 +78,13 @@ def part_link(ctx):
 
     # ---------- ⑤ SPI 送来的量在 698 上出得出(串口观测) ----------
     # ⚠ **先做**: 之后停核会让串口帧变慢甚至丢, 反过来的顺序会把这一条做成假 FAIL。
-    ud = Meter.attach(ser).exchange(encode_request('read', 0, application.mixed.spi_link.SPI_VOLT_OAD), chip='管理芯', timeout=WAIT)['apdu']
-    uv = application.mixed.spi_link.spi_volt_from_ud(ud)
+    ud = Meter.attach(ser).exchange(encode_request('read', 0, application.services_debug.spi_link.SPI_VOLT_OAD), chip='管理芯', timeout=WAIT)['apdu']
+    uv = application.services_debug.spi_link.spi_volt_from_ud(ud)
     print("   698 GET %s(A相电压) → %s" % (
-        application.mixed.spi_link.SPI_VOLT_OAD,
+        application.services_debug.spi_link.SPI_VOLT_OAD,
         ("整数 %d (报文单位 0.1V ⇒ %.1f V)" % (uv, uv / 10.0)) if uv is not None
         else "没读到单标量应答, 原文 %s" % (bytes(ud or b"").hex(" ").upper() or "(静默)")))
-    _add(J, "⑤ 698 读 %s(A相电压)读得到且非零" % application.mixed.spi_link.SPI_VOLT_OAD,
+    _add(J, "⑤ 698 读 %s(A相电压)读得到且非零" % application.services_debug.spi_link.SPI_VOLT_OAD,
          None if uv is None else (uv != 0),
          ("读到 %d(%.1f V)" % (uv, uv / 10.0)) if uv is not None
          else "没读到单标量应答(原文 %s)" % (bytes(ud or b"").hex(" ").upper() or "(静默)"),
@@ -90,9 +95,9 @@ def part_link(ctx):
         return
 
     # ---------- ①②③④ 断点观测 ----------
-    REQ_VARS, LAND_VARS, VOLT_VARS = application.mixed.spi_link.spi_req_vars(), application.mixed.spi_link.spi_land_vars(), application.mixed.spi_link.spi_volt_vars()
-    _rk = application.mixed.spi_link.spi_req_keys()
-    _lkk = application.mixed.spi_link.spi_land_keys()
+    REQ_VARS, LAND_VARS, VOLT_VARS = application.services_debug.spi_link.spi_req_vars(), application.services_debug.spi_link.spi_land_vars(), application.services_debug.spi_link.spi_volt_vars()
+    _rk = application.services_debug.spi_link.spi_req_keys()
+    _lkk = application.services_debug.spi_link.spi_land_keys()
     _i, _dk, _vk, _gk = _lkk["index"], _lkk["dt"], _lkk["volt"], _lkk["gvolt"]
     no_req = g.set_break(("prev", "Run_TaskVessel", "SpiWriteDMA", 1))
     no_land = g.set_break(("prev", "Run_TaskVessel", "Save_Caculator_Data", 1))
@@ -115,7 +120,7 @@ def part_link(ctx):
                 print("   [白盒] 断[A] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
                       % (k + 1, breakpoint.text(("prev", "Run_TaskVessel", "SpiWriteDMA", 1)), TIMEOUT))
             else:
-                b = application.mixed.spi_link.vars_bytes(r.get("vars") or {}, _rk)
+                b = application.services_debug.spi_link.vars_bytes(r.get("vars") or {}, _rk)
                 print("   [白盒] 断[A] 第 %d 拍 停在 %s | g_SPIStep=%s | 要发出去的 29 字节 = %s"
                       % (k + 1, hit.where(), (r.get("vars") or {}).get("g_SPIStep"),
                          b.hex(" ").upper() if b else "(读不全)"))
@@ -136,9 +141,9 @@ def part_link(ctx):
                 print("   [白盒] 断[B] 第 %d 拍 停在 %s | STR1_Index=%s | 帧内时间域 %s | "
                       "帧内电压 %s | g_Volt[0] %s"
                       % (k + 1, lh.where(), v.get(_i),
-                         (application.mixed.spi_link.vars_bytes(v, _dk) or b"").hex(" ").upper() or "(读不全)",
-                         (application.mixed.spi_link.vars_bytes(v, _vk) or b"").hex(" ").upper() or "(读不全)",
-                         (application.mixed.spi_link.vars_bytes(v, _gk) or b"").hex(" ").upper() or "(读不全)"))
+                         (application.services_debug.spi_link.vars_bytes(v, _dk) or b"").hex(" ").upper() or "(读不全)",
+                         (application.services_debug.spi_link.vars_bytes(v, _vk) or b"").hex(" ").upper() or "(读不全)",
+                         (application.services_debug.spi_link.vars_bytes(v, _gk) or b"").hex(" ").upper() or "(读不全)"))
                 print("      ↑ 停住那一刻 `Save_Caculator_Data` 还没跑, 故 `g_Volt` 装的是**上一帧**的结果")
             # 断[C]: 同一次落位之内、电压段**已经**落位之后 —— ④ 的来值与存值在这一刻同帧可比。
             vt = breakpoint.wait_at(g, no_volt, timeout=TIMEOUT, fields={name: (name, "int") for name in VOLT_VARS}, drop=(k == N_ROUNDS - 2))
@@ -151,8 +156,8 @@ def part_link(ctx):
                 vv = vt.get("vars") or {}
                 print("   [白盒] 断[C] 第 %d 拍 停在 %s | 帧内电压 %s | 刚落位的 g_Volt[0] %s"
                       % (k + 1, vh.where(),
-                         (application.mixed.spi_link.vars_bytes(vv, _vk) or b"").hex(" ").upper() or "(读不全)",
-                         (application.mixed.spi_link.vars_bytes(vv, _gk) or b"").hex(" ").upper() or "(读不全)"))
+                         (application.services_debug.spi_link.vars_bytes(vv, _vk) or b"").hex(" ").upper() or "(读不全)",
+                         (application.services_debug.spi_link.vars_bytes(vv, _gk) or b"").hex(" ").upper() or "(读不全)"))
 
         # ---- ① 请求恒为固定读 ----
         miss = sum(1 for r in reqs if r.get("hit") is None)
@@ -161,18 +166,18 @@ def part_link(ctx):
                  "%d/%d 拍没等到 %s 命中 ⇒ 本次没做成, 不据此判固件"
                  % (miss, N_ROUNDS, breakpoint.text(("prev", "Run_TaskVessel", "SpiWriteDMA", 1))), crit="①")
         else:
-            bs = [application.mixed.spi_link.vars_bytes(r.get("vars") or {}, _rk) for r in reqs]
+            bs = [application.services_debug.spi_link.vars_bytes(r.get("vars") or {}, _rk) for r in reqs]
             if any(x is None for x in bs):
                 _add(J, "断[A] ① 请求恒为固定读", None,
                     "有拍数的 29 字节没读全(断点停在 g_SPIMBuff 的空洞区间?) ⇒ 本次没做成", crit="①")
             else:
                 same = all(x == bs[0] for x in bs)
-                pre_ok = bs[0][0:4] == bytes([application.mixed.spi_link.SPI_REQ_PRE] * 4)
-                head_ok = bs[0][4] == application.mixed.spi_link.SPI_FRAME_HEAD
-                tail_ok = bs[0][-1] == application.mixed.spi_link.SPI_FRAME_TAIL
+                pre_ok = bs[0][0:4] == bytes([application.services_debug.spi_link.SPI_REQ_PRE] * 4)
+                head_ok = bs[0][4] == application.services_debug.spi_link.SPI_FRAME_HEAD
+                tail_ok = bs[0][-1] == application.services_debug.spi_link.SPI_FRAME_TAIL
                 _add(J, "断[A] ① 请求恒为固定读", same and pre_ok and head_ok and tail_ok,
                      "%d 拍各 %d 字节逐字节%s相同; 首拍 %s; 前导 5A5A5A5A=%s [4]=0x68=%s [28]=0x16=%s"
-                     % (N_ROUNDS, application.mixed.spi_link.SPI_REQ_LEN, "" if same else "**不**",
+                     % (N_ROUNDS, application.services_debug.spi_link.SPI_REQ_LEN, "" if same else "**不**",
                         bs[0].hex(" ").upper(),
                         "对" if pre_ok else "**不对**", "对" if head_ok else "**不对**",
                         "对" if tail_ok else "**不对**"), crit="①")
@@ -207,13 +212,13 @@ def part_link(ctx):
             _add(J, "断[B] ③ 落位值随帧更新", None,
                  "只等到 %d 拍落位口(要 2 拍) ⇒ 本次没做成, 不据此判固件" % len(seen), crit="③")
         else:
-            dts = [application.mixed.spi_link.vars_bytes(l.get("vars") or {}, _dk) for l in seen[:2]]
-            ks = [None if x is None else application.mixed.spi_link.spi_dt_key(x) for x in dts]
+            dts = [application.services_debug.spi_link.vars_bytes(l.get("vars") or {}, _dk) for l in seen[:2]]
+            ks = [None if x is None else application.services_debug.spi_link.spi_dt_key(x) for x in dts]
             if any(x is None for x in dts) or any(k is None for k in ks):
                 _add(J, "断[B] ③ 落位值随帧更新", None,
                      "帧内时间域这一次没读全、或不是 D_DateTimeS(%#04x + 7B 值) 形态(%s / %s) "
                      "⇒ 本次没做成, 不据此判固件"
-                     % (application.mixed.spi_link.SPI_DT_TYPE,
+                     % (application.services_debug.spi_link.SPI_DT_TYPE,
                         "没读全" if any(x is None for x in dts) else dts[0].hex(" ").upper(),
                         "没读全" if any(x is None for x in dts) else dts[1].hex(" ").upper()),
                      crit="③")
@@ -232,7 +237,7 @@ def part_link(ctx):
         pairs = []
         for v in vs:
             vv = v.get("vars") or {}
-            f, gg = application.mixed.spi_link.vars_bytes(vv, _vk), application.mixed.spi_link.vars_bytes(vv, _gk)
+            f, gg = application.services_debug.spi_link.vars_bytes(vv, _vk), application.services_debug.spi_link.vars_bytes(vv, _gk)
             if f is not None and gg is not None:
                 pairs.append((f, gg))
         if not pairs:
@@ -248,7 +253,7 @@ def part_link(ctx):
             _add(J, "断[C] ④ 落位是直拷不自算", not bad,
                  "%d 拍各比一次(同一次落位之内): 第 1 拍帧内 +%d 起 4 字节 %s(大端 = %d) ⇔ "
                  "刚落位的 g_Volt[0] 四字节 %s(小端 = %d); %s"
-                 % (len(pairs), application.mixed.spi_link.SPI_VOLT_VAL_OFF, f0.hex(" ").upper(), a0,
+                 % (len(pairs), application.services_debug.spi_link.SPI_VOLT_VAL_OFF, f0.hex(" ").upper(), a0,
                     g0.hex(" ").upper(), b0,
                     "每一拍都逐字节对上(直拷)" if not bad
                     else "**%d/%d 拍对不上**(如帧内 %s = %d ⇔ g_Volt %s = %d) —— 落位这一侧改过值, "
@@ -272,8 +277,8 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
-        "7-4 计量芯 SPI 链路冒烟", application.mixed.spi_link.spi_link_criteria,
+    raise SystemExit(execution.run_subitem(
+        "7-4 计量芯 SPI 链路冒烟", application.services_debug.spi_link.spi_link_criteria,
         name="7_4_spi_link", parts=[("7-4 SPI 链路段", part_link)],
         gdb=breakpoint, banner=_banner(),
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV)))

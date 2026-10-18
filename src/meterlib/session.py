@@ -2,10 +2,11 @@
 """698事务：收发、请求应答匹配、分帧、分页和安全会话。"""
 import threading
 import time
+import uuid
 from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime
-from common import profile, loglabel, events, machspec
+from common import profile, loglabel, events
 from meterlib import transport, p698
 
 
@@ -32,8 +33,13 @@ def chip_addr(chip='管理芯'):
 
 
 class Session:
-    def __init__(self, port=None, baud=None, raw=False, probe=True, fragment_size=512, max_apdu=65536, security=None):
+    def __init__(self, port=None, baud=transport.DEFAULT_BAUD, raw=False, probe=True,
+                 fragment_size=512, max_apdu=65536, security=None, *,
+                 bytesize=transport.DEFAULT_BYTESIZE, parity=transport.DEFAULT_PARITY,
+                 stopbits=transport.DEFAULT_STOPBITS, match=None):
         self.port, self.baud, self.raw, self.probe = port, baud, raw, probe
+        self.bytesize, self.parity, self.stopbits = bytesize, parity, stopbits
+        self.match = dict(match) if match is not None else None
         if fragment_size is not None and not 1 <= fragment_size <= 16000:
             raise ValueError("分帧长度应为1～16000或None")
         self.fragment_size, self.max_apdu = fragment_size, max_apdu
@@ -68,7 +74,9 @@ class Session:
 
     def open(self):
         if self.ser is None:
-            self.ser = transport.open_com(self.port, self.baud, raw=self.raw, probe=self.probe)
+            self.ser = transport.open_com(self.port, self.baud, raw=self.raw, probe=self.probe,
+                                          bytesize=self.bytesize, parity=self.parity,
+                                          stopbits=self.stopbits, match=self.match)
             # 自动选口时已进行一次协议握手；接管其接收状态和PIID。
             previous = getattr(self.ser, '_meter_session', None)
             if previous:
@@ -135,26 +143,45 @@ class Session:
             self._send_limit = self._remote_apdu_limit = None
 
 
+    def _log_context(self, chip):
+        trace = self._transaction_trace
+        return transport.log_context(self.ser, protocol='698', peer=str(chip), tag='698',
+            transaction_id=trace['transaction_id'] if trace else None,
+            **(trace.get('request_context', {}) if trace else {}))
+
+
     def _send_frame(self, frame, chip, quiet, deadline=None):
         ser = self.require_open()
-        baud = getattr(ser, 'baudrate', None) or self.baud or machspec.get('BAUD') or 9600
+        baud = getattr(ser, 'baudrate', None) or self.baud or transport.DEFAULT_BAUD
         gap = 0 if getattr(ser,'transport_kind',None) == 'ble' else 33 / baud - (time.monotonic() - self._last_wire_end)
         if gap > 0:
             if deadline is not None and time.monotonic() + gap >= deadline:
                 raise TimeoutError('等待帧间隔时事务预算耗尽')
             time.sleep(gap)
         wire = loglabel.Frame(b'\xFE' * 4 + bytes(frame), loglabel.PROTO_698)
-        if not quiet:
-            print(loglabel.frame_line('发', wire, proto=loglabel.PROTO_698, peer=chip, what='698事务'))
-        if events.enabled():
-            events.emit('serial.tx', n=len(wire), tag='698', hex=wire.hex(' ').upper())
+        context = self._log_context(chip)
+        if context['transaction_id'] is None:
+            context['transaction_id'] = uuid.uuid4().hex
+        fields = dict(n=len(wire), hex=wire.hex(' ').upper())
+        events.emit('serial.tx.attempt', **context, **fields)
         trace = self._transaction_trace
         attempt = dict(wire=bytes(wire), completed=False)
         if trace is not None:
             trace['stage'] = 'write'
             trace['tx_attempts'].append(attempt)
-        transport.write_bytes(ser, wire, deadline=deadline)
+        try:
+            transport.write_bytes(ser, wire, deadline=deadline)
+        except Exception as exc:
+            attempt.update(error=dict(type=type(exc).__name__, message=str(exc)),
+                           written=getattr(exc, 'bytes_written', None))
+            events.emit('serial.tx.error', **context, **fields, error=attempt['error'],
+                        written=attempt['written'])
+            raise
         attempt['completed'] = True
+        attempt['written'] = len(wire)
+        events.emit('serial.tx', **context, **fields, state='written')
+        if not quiet:
+            print(loglabel.frame_line('发', wire, proto=loglabel.PROTO_698, peer=chip, what='事务收发'))
         if trace is not None:
             trace['tx_frames'].append(bytes(wire))
             trace['stage'] = 'receive' 
@@ -167,22 +194,33 @@ class Session:
                 self._transaction_trace['validation_errors'] = errors
             raw = p698.extract_frame(self.buffer, errors)
             if raw is None:
-                chunk = transport.read_bytes(self.require_open())
+                try:
+                    chunk = transport.read_bytes(self.require_open())
+                except Exception as exc:
+                    events.emit('serial.rx.error', **self._log_context(chip),
+                        partial_hex=bytes(self.buffer).hex().upper(),
+                        error=dict(type=type(exc).__name__, message=str(exc)))
+                    raise
                 self.buffer.extend(chunk)
                 if chunk and self._transaction_trace is not None:
                     self._transaction_trace['rx_chunks'].append(dict(data=bytes(chunk), monotonic=time.monotonic()))
                 if chunk:
                     self._last_wire_end = time.monotonic()
                 if chunk and events.enabled():
-                    events.emit('serial.rx', n=len(chunk), tag='698', hex=chunk.hex(' ').upper())
+                    events.emit('serial.rx', **self._log_context(chip), unit='chunk',
+                                n=len(chunk), hex=chunk.hex(' ').upper())
                 continue
             if not quiet:
-                print(loglabel.frame_line('收', raw, proto=loglabel.PROTO_698, peer=chip, what='698事务'))
+                print(loglabel.frame_line('收', raw, proto=loglabel.PROTO_698, peer=chip, what='事务收发'))
             if self._transaction_trace is not None:
                 self._transaction_trace['rx_frames'].append(bytes(raw))
+            events.emit('serial.rx.frame', **self._log_context(chip), n=len(raw), hex=raw.hex(' ').upper())
             decoded = self._accept_frame(raw, chip, quiet)
             if decoded is not None:
                 return decoded
+        events.emit('serial.rx.timeout', **self._log_context(chip),
+                    partial_hex=bytes(self.buffer).hex().upper(),
+                    validation_errors=[dict(type=type(error).__name__, message=str(error)) for error in errors])
         if errors:
             raise p698.ProtocolError(f'收到损坏帧，未取得匹配应答: {errors[-1]}')
         raise p698.CommunicationError(f'{chip}超时，未收到匹配应答')
@@ -430,11 +468,13 @@ class Session:
     def exchange(self, request, chip='管理芯', timeout=3.0, quiet=False):
         """序列化事务；成功返回及异常均携带相同的收发证据。"""
         with self._lock:
-            trace = dict(request_apdu=bytes(request), tx_frames=[], tx_attempts=[],
+            trace = dict(transaction_id=uuid.uuid4().hex, request_apdu=bytes(request), tx_frames=[], tx_attempts=[],
                 rx_frames=[], rx_chunks=[], validation_errors=[], stage='prepare',
                 started=time.monotonic(), timeout=timeout,
                 initial_buffer=bytes(self.buffer))
             self._transaction_trace = trace
+            events.emit('transaction.begin', **self._log_context(chip), timeout=timeout,
+                        request_hex=bytes(request).hex().upper())
             try:
                 response = self._exchange_transaction(request,chip,timeout,quiet)
                 trace['stage'] = 'response'
@@ -447,6 +487,10 @@ class Session:
             finally:
                 trace['partial_buffer'] = bytes(self.buffer)
                 trace['elapsed'] = time.monotonic()-trace['started']
+                events.emit('transaction.error' if 'error' in trace else 'transaction.complete',
+                    **self._log_context(chip), elapsed=trace['elapsed'], stage=trace['stage'],
+                    error=trace.get('error'), partial_hex=trace['partial_buffer'].hex().upper(),
+                    received_bytes=sum(len(chunk['data']) for chunk in trace['rx_chunks']))
                 self._transaction_trace = None
 
     def _exchange_transaction(self, request, chip='管理芯', timeout=3.0, quiet=False):
@@ -458,6 +502,15 @@ class Session:
             request, description, address, security = self._prepare_request(request, chip)
             if self._transaction_trace is not None:
                 self._transaction_trace['request_apdu'] = bytes(request)
+                objects = description.get('oads', []) or [item['oad'] for item in
+                    description.get('items', description.get('records', [])) if 'oad' in item]
+                if not objects and 'oad' in description:
+                    objects = [description['oad']]
+                self._transaction_trace['request_context'] = dict(
+                    service=description['service_code'], service_kind=description['kind'],
+                    objects=objects, address=address.hex().upper(), piid=self._piid)
+                events.emit('transaction.request', **self._log_context(chip),
+                            request_hex=bytes(request).hex().upper())
             piid = self._piid
             if p698.decode_address(address)['address_type'] in (2, 3):
                 raise p698.ProtocolError('组播、广播无需应答，使用send发送')
@@ -537,7 +590,9 @@ class Session:
                     raise p698.SecurityError('安全上报确认缺少安全后端')
                 apdu = self.security.protect_ack(apdu, report)
             address = report.get('frame', {}).get('address', chip_addr(chip))
-            self._send_frame(p698.encode_frame(apdu, address, 0x03), chip, quiet)
+            frame = p698.encode_frame(apdu, address, 0x03)
+            self._send_frame(frame, chip, quiet)
+            return dict(request_apdu=apdu, tx_frames=[frame], address=address)
 
 
     def receive_report(self, chip='管理芯', timeout=3.0, quiet=False):

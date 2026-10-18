@@ -1,105 +1,7 @@
-# -*- coding: utf-8 -*-
-"""事件配置、次数、记录及清零工具。"""
-from application import objects as _objects698
-
-from copy import deepcopy
+"""事件配置、次数、记录和一次清零操作。"""
+from application.result import recorded
+from application import objects, operations
 from meterlib import p698
-
-OVER_CURRENT_CONFIG = tuple(_objects698.EVENT_DEFINITIONS[5]['config'][key]['oad']
-                            for key in ('current_lower', 'delay'))
-CURRENT_OADS = (p698.OAD_CURRENT,)
-
-# DLT698App.c 的 TAB_LossCurr：序号、发生/结束时刻，以及两时刻的四类电能量。
-OVER_CURRENT_RECORD = _objects698.EVENT_DEFINITIONS[5]['source_oad']
-OVER_CURRENT_COLUMNS = (
-    '20220200', '201E0200', '20200200',
-    '00102201', '00202201', '00302201', '00402201',
-    '00108201', '00208201', '00308201', '00408201',
-)
-
-
-def read_overcurrent_config(meter, chip='管理芯', *, timeout=3.0, quiet=False):
-    """读取过流触发下限和判定延时。"""
-    return read_event_config(meter, 0x05, ('current_lower', 'delay'), chip,
-                             timeout=timeout, quiet=quiet)['values']
-
-
-def read_current(meter, chip='管理芯', *, timeout=3.0, quiet=False):
-    """读取当前电流对象，返回698解析后的值。"""
-    return meter.read_values(CURRENT_OADS, chip=chip,
-                             timeout=timeout, quiet=quiet)
-
-
-def read_overcurrent_records(meter, positions=10, chip='管理芯', *,
-                             timeout=3.0, quiet=False):
-    """读取最近过流记录，保留序号、时标、原始值和换算值。"""
-    records = read_event_records(meter, 0x05, positions, chip,
-        columns=OVER_CURRENT_COLUMNS, timeout=timeout, quiet=quiet)
-    rows = []
-    for record in records:
-        if not record['ok']:
-            raise p698.ReadError(record['message'], record['dar'])
-        converted = record['converted']
-        if not converted['ok']:
-            raise p698.ProtocolError(converted['message'])
-        for item, values in zip(record['data']['rows'], converted['data']['rows']):
-            rows.append({'position': record['position'],
-                         'seq': item.get('20220200'),
-                         'occur': item.get('201E0200'),
-                         'end': item.get('20200200'),
-                         'raw': dict(item),
-                         'values': values})
-    return rows
-
-
-def event_request_attr(code):
-    """按业务事件定义选取记录请求属性；普通事件使用02。"""
-    return _objects698.EVENT_REQUEST_ATTR.get(_event_code(code), 0x02)
-
-
-def event_codes():
-    """返回业务资料登记的候选事件编码。"""
-    return sorted(_objects698.EVENT_DEFINITIONS)
-
-
-def read_event_snapshot(meter, event_code, positions=10):
-    """读取次数和原始记录，保持6-2证据格式。"""
-    definition = event_definition(event_code)
-    return dict(code=definition['code'], name=definition['name'],
-                record_oad=definition['record_oad'], count_oad=definition['count_oad'],
-                count=read_event_count(meter, event_code),
-                records=read_event_records(meter, event_code, positions, convert=False))
-
-
-def read_supported_event_snapshots(meter, positions=10, codes=None):
-    """保留不支持对象的拒绝应答，不将候选列表当作实表支持列表。"""
-    return {f'{_event_code(code):02X}': read_event_snapshot(meter, code, positions)
-            for code in (event_codes() if codes is None else codes)}
-
-
-def clear_all_events_698(meter, *, execute=False, timetag=True, timeout=30):
-    """发送一次事件总清零，返回完整事务；测试步骤由脚本编排。"""
-    from application.clearing import _clear_exchange
-    method = {'omd': p698.OMD_EVENT_CLEAR_ALL, 'parameter': (p698.D_NULL, None)}
-    return _clear_exchange(meter, method['omd'], method['parameter'],
-                           execute, timetag, timeout)
-
-
-def clear_event_698(meter, event_code, *, execute=False, timetag=True, timeout=30):
-    """发送一次分项清零；保护事件允许请求以验证实表拒绝。"""
-    from application.clearing import _clear_exchange
-    code = _event_code(event_code)
-    return _clear_exchange(meter, _objects698.event_clear_omd(code), (15, 0), execute, timetag, timeout)
-
-
-def _event_code(event):
-    return _objects698.event_code(event)
-
-
-def event_definition(event):
-    """保持业务接口，定义从业务对象资料取。"""
-    return _objects698.event_definition(event)
-
 
 def _config_fields(definition, fields, scales):
     known = definition['config']
@@ -128,73 +30,6 @@ def _config_fields(definition, fields, scales):
         selected[field] = item
     return selected
 
-
-def read_event_config(meter, event, fields=None, chip='管理芯', *,
-                      scales=None, timeout=3.0, quiet=False):
-    """读取命名配置项或显式OAD，返回原始值、换算值、倍率及单位。"""
-    definition = event_definition(event)
-    selected = _config_fields(definition, fields, scales)
-    keys = [item['oad'] for item in selected.values()]
-    plans = {item['oad']: item['scale'] for item in selected.values()
-             if item['scale'] is not None}
-    raw = meter.read_batch(keys, chip=chip, timeout=timeout, quiet=quiet)
-    metadata = meter.value_metadata(keys, chip, plans, timeout, quiet)
-    values = meter.convert_values(raw, chip, plans, timeout, quiet, metadata=metadata)
-    return dict(code=definition['code'], name=definition['name'], fields=selected,
-                raw=raw, values=values, metadata=metadata,
-                units={item['oad']: item['unit'] for item in selected.values()})
-
-
-def write_event_config(meter, event, values, chip='管理芯', *, raw=False,
-                       scales=None, timetag=True, readback=True,
-                       stop_on_error=True, timeout=3.0, quiet=False):
-    """写命名配置或显式OAD；raw=True接收AXDR类型值，返回事务及回读。"""
-    from application.clearing import capture
-    definition = event_definition(event)
-    selected = _config_fields(definition, values, scales)
-    keys = [item['oad'] for item in selected.values()]
-    plans = {item['oad']: item['scale'] for item in selected.values()
-             if item['scale'] is not None}
-    before = None if raw else meter.read_batch(keys, chip=chip, timeout=timeout, quiet=quiet)
-    metadata = {} if raw else meter.value_metadata(keys, chip, plans, timeout, quiet)
-    writes = []
-    for field, item in selected.items():
-        key = item['oad']
-        if raw:
-            encoded = values[field]
-        else:
-            if item['scale'] is None:
-                raise ValueError(f'{key}缺少配置倍率，指定scales或使用raw=True')
-            template = before[key]
-            if isinstance(template, Exception):
-                raise template
-            encoded = p698.encode_object(key, values[field], template, metadata,
-                                         _config_scale(template, item['scale']))
-        p698.encode_data(*encoded)  # 全部配置值在第一次写入前完成校验。
-        writes.append(dict(field=field, oad=key, encoded=encoded,
-                           operation=None, readback=None, matches=None))
-    for item in writes:
-        def send():
-            stamp = meter.read_clock(chip) if timetag else None
-            request = p698.encode_request('write', 0, item['oad'], value=item['encoded'],
-                timetag=(stamp, (1, 1)) if timetag else None)
-            return meter.exchange(request, chip=chip, timeout=timeout, quiet=quiet)
-        operation = item['operation'] = capture(send)
-        dar = operation['data'].get('dar') if operation['ok'] else None
-        if dar == 0 and readback:
-            actual = item['readback'] = capture(lambda: meter.read(
-                item['oad'], chip=chip, timeout=timeout, quiet=quiet))
-            if actual['ok']:
-                check = item['readback_check'] = capture(lambda:
-                    p698.encode_data(*actual['data']) == p698.encode_data(*item['encoded']))
-                if check['ok']:
-                    item['matches'] = check['data']
-        if stop_on_error and (dar != 0 or (readback and
-                (not item['readback']['ok'] or item['matches'] is not True))):
-            break
-    return dict(code=definition['code'], name=definition['name'], before=before, writes=writes)
-
-
 def _config_scale(template, scale):
     tag, value = template
     if tag in (1, 2):
@@ -205,39 +40,171 @@ def _config_scale(template, scale):
     return scale if tag in (5, 6, 15, 16, 17, 18, 20, 21, 22, 23, 24) else None
 
 
-def read_event_count(meter, event, chip='管理芯', *, timeout=3.0, quiet=False):
-    """独立读取事件次数，保留类型值、解码值及读取错误。"""
-    from application.clearing import capture
-    definition = event_definition(event)
-    result = dict(oad=definition['count_oad'], **capture(lambda: meter.read(
-        definition['count_oad'], chip=chip, timeout=timeout, quiet=quiet)))
-    if result['ok']:
-        decoded = capture(lambda: p698.convert_object(result['oad'], result['data'], scale=0))
-        result['decoded'] = decoded
-        if decoded['ok']:
-            result['value'] = decoded['data']
+def event_codes():
+    return sorted(objects.EVENT_DEFINITIONS)
+
+
+@recorded
+def read_event_config(meter, event, fields=None, *, scales=None, chip='管理芯', timeout=3.0, quiet=False):
+    definition = objects.event_definition(event)
+    selected = _config_fields(definition, fields, scales)
+    plans = {item['oad']: item['scale'] for item in selected.values() if item['scale'] is not None}
+    result = operations.read_values(meter, [item['oad'] for item in selected.values()], scales=plans,
+                                    chip=chip, timeout=timeout, quiet=quiet)
+    for field in selected.values():
+        item = result['data']['items'][field['oad']]
+        if field['unit'] is not None:
+            item['unit'] = field['unit']
+    result['data'].update(code=definition['code'], name=definition['name'], fields=selected)
     return result
 
 
-def read_event_records(meter, event, positions=10, chip='管理芯', *, start=1,
-                       columns=None, convert=True, scales=None, stop_on_empty=True,
-                       timeout=3.0, quiet=False):
-    """按位置读取事件记录；columns省略时使用实表返回的RCSD。"""
-    from application.clearing import capture
-    if (type(positions) is not int or type(start) is not int or
-            positions < 1 or start < 1 or start + positions - 1 > 10):
-        raise ValueError('记录位置范围应在1..10内')
-    definition = event_definition(event)
-    rcsd = () if columns is None else [(0, p698.oad_bytes(key).hex().upper()) for key in columns]
-    records = []
-    for pos in range(start, start + positions):
-        item = dict(position=pos, **capture(lambda pos=pos: meter.read_records(
-            definition['record_oad'], rsd=(9, pos), rcsd=rcsd,
-            chip=chip, timeout=timeout, quiet=quiet)))
-        if item['ok'] and convert:
-            item['converted'] = capture(lambda: meter.convert_record_values(
-                item['data'], chip, scales=scales, timeout=timeout, quiet=quiet))
-        records.append(item)
-        if stop_on_empty and (not item['ok'] or not item['data'].get('rows')):
+@recorded
+def write_event_config(meter, event, values, *, raw=False, scales=None, timetag=None,
+                       stop_on_error=True, chip='管理芯', timeout=3.0, quiet=False):
+    """全部值编码验证后依次写入；不自动拨钟或进入厂内。"""
+    definition = objects.event_definition(event)
+    selected = _config_fields(definition, values, scales)
+    steps, writes = [], []
+    if not raw:
+        before = operations.read_raw_values(meter, [item['oad'] for item in selected.values()],
+                                            chip=chip, timeout=timeout, quiet=quiet)
+        steps.extend(before['steps'])
+    for field, item in selected.items():
+        key = item['oad']
+        if raw:
+            encoded = values[field]
+        else:
+            template = before['data'][key]
+            if isinstance(template, Exception) or template == (0, None):
+                return operations.collection(dict(code=definition['code'], writes=[]), steps,
+                                             stopped=True, reason='配置模板不可用')
+            if item['scale'] is None:
+                raise ValueError(f'{key}缺少配置倍率')
+            encoded = operations.encode_object(key, values[field], template, {}, _config_scale(template, item['scale']))
+        p698.encode_data(*encoded)
+        writes.append(dict(field=field, oad=key, encoded=encoded, operation=None))
+    stopped = False
+    for item in writes:
+        item['operation'] = operations.operation(meter, 'write', item['oad'], item['encoded'],
+                            chip=chip, timetag=timetag, timeout=timeout, quiet=quiet)
+        steps.append(item['operation'])
+        if stop_on_error and operations.failed(item['operation']):
+            stopped = True
             break
-    return records
+    return operations.collection(dict(code=definition['code'], name=definition['name'], writes=writes),
+                                 steps, stopped=stopped, reason='事件配置写入停止' if stopped else None)
+
+
+@recorded
+def configure_event(meter, event, values, *, raw=False, scales=None, timetag=None,
+                    stop_on_error=True, chip='管理芯', timeout=3.0, quiet=False):
+    result = write_event_config(meter, event, values, raw=raw, scales=scales, timetag=timetag,
+        stop_on_error=stop_on_error, chip=chip, timeout=timeout, quiet=quiet)
+    readback = read_event_config(meter, event, tuple(values), scales=scales, chip=chip, timeout=timeout, quiet=quiet)
+    result['data']['readback'] = readback
+    result['steps'].extend(readback['steps'])
+    for item in result['data']['writes']:
+        actual = readback['data']['items'][item['oad']]
+        item['matches'] = (None if actual['diagnostics'] else
+                           p698.encode_data(*actual['raw']) == p698.encode_data(*item['encoded']))
+        if stop_on_error and item['operation'] is not None and item['matches'] is not True:
+            result.update(stopped=True, reason='事件配置回读不一致')
+    return result
+
+
+@recorded
+def read_event_count(meter, event, *, chip='管理芯', timeout=3.0, quiet=False):
+    definition = objects.event_definition(event)
+    return operations.operation(meter, 'read', definition['count_oad'], chip=chip, timeout=timeout,
+        quiet=quiet, decoder=lambda address, raw, diagnostics: operations.convert_object(address, raw, scale=0))
+
+
+@recorded
+def read_event_records(meter, event, positions=10, *, start=1, columns=None, convert=True,
+                       scales=None, stop_on_empty=False, chip='管理芯', timeout=3.0, quiet=False):
+    if (type(positions) is not int or type(start) is not int or positions < 1 or start < 1 or
+            start + positions - 1 > 10):
+        raise ValueError('记录位置范围应在1..10')
+    definition = objects.event_definition(event)
+    selected = definition.get('columns') if columns is None else columns
+    rcsd = () if selected is None else [(0, p698.oad_bytes(key).hex().upper()) for key in selected]
+    records, steps = [], []
+    for pos in range(start, start + positions):
+        if convert:
+            result = operations.read_record_values(meter, definition['record_oad'], rsd=(9, pos), rcsd=rcsd,
+                scales=scales, chip=chip, timeout=timeout, quiet=quiet)
+            steps.extend(result['steps'])
+            raw = result['steps'][0]
+            item = dict(position=pos, operation=raw, converted=result['data'])
+        else:
+            raw = operations.read_records(meter, definition['record_oad'], rsd=(9, pos), rcsd=rcsd,
+                                           chip=chip, timeout=timeout, quiet=quiet)
+            steps.append(raw)
+            item = dict(position=pos, operation=raw, converted=None)
+        records.append(item)
+        if stop_on_empty and (operations.failed(raw) or not raw['response'].get('rows')):
+            break
+    return operations.collection(records, steps)
+
+
+@recorded
+def read_event_snapshot(meter, event, positions=10, *, columns=None, chip='管理芯', timeout=3.0, quiet=False):
+    definition = objects.event_definition(event)
+    count = read_event_count(meter, event, chip=chip, timeout=timeout, quiet=quiet)
+    records = read_event_records(meter, event, positions, columns=columns, convert=False,
+                                 chip=chip, timeout=timeout, quiet=quiet)
+    return operations.collection(dict(code=definition['code'], name=definition['name'],
+        record_oad=definition['record_oad'], count_oad=definition['count_oad'], count=count, records=records),
+        [count] + records['steps'])
+
+
+@recorded
+def read_event_snapshots(meter, codes=None, *, positions=10, chip='管理芯', timeout=3.0, quiet=False):
+    data, steps = {}, []
+    for code in event_codes() if codes is None else codes:
+        result = read_event_snapshot(meter, code, positions, chip=chip, timeout=timeout, quiet=quiet)
+        data[f'{objects.event_code(code):02X}'] = result
+        steps.extend(result['steps'])
+    return operations.collection(data, steps)
+
+
+@recorded
+def clear_event(meter, event, *, execute=False, timetag=None, chip='管理芯', timeout=30, quiet=False):
+    if not execute:
+        raise ValueError('清零必须明确设置execute=True')
+    return operations.operation(meter, 'action', objects.event_clear_omd(event), (p698.D_Integer, 0),
+                                chip=chip, timetag=timetag, timeout=timeout, quiet=quiet)
+
+
+@recorded
+def clear_all_events(meter, *, execute=False, timetag=None, chip='管理芯', timeout=30, quiet=False):
+    if not execute:
+        raise ValueError('清零必须明确设置execute=True')
+    return operations.operation(meter, 'action', objects.OMD_EVENT_CLEAR_ALL, (p698.D_NULL, None),
+                                chip=chip, timetag=timetag, timeout=timeout, quiet=quiet)
+
+
+
+
+def event_difference(before, after):
+    """比较次数和记录原值，通信时刻和帧流水号不参与比较。"""
+    def unwrap(value):
+        return value.get('data', value)
+    before, after = unwrap(before), unwrap(after)
+    def payload(value):
+        if value is None:
+            return None
+        data = unwrap(value)
+        count, records = data['count'], unwrap(data['records'])
+        if operations.failed(count) or any(operations.failed(row['operation']) for row in records):
+            return None
+        return dict(count=count['raw'], records=[dict(position=row['position'],
+            csds=row['operation']['response'].get('csds'), rows=row['operation']['response'].get('rows')) for row in records])
+    result = []
+    for key in dict.fromkeys([*before, *after]):
+        a, b = before.get(key), after.get(key)
+        old, new = payload(a), payload(b)
+        result.append(dict(code=key, event=unwrap(a or b)['name'], before=a, after=b,
+            changed=None if old is None or new is None else old != new))
+    return result

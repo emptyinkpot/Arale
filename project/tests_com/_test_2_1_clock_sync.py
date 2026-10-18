@@ -5,28 +5,31 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
 from common.console import ensure_utf8_stdout
+from application import operations as app_ops
+from application import services as app_flows
 from application.meter import Meter
 from common import runlog
-
-from application.clocks import read_clock_sample, collect_clock_change
-
-
-
-
 
 
 def main():
     with Meter() as meter:
-        original = read_clock_sample(meter, '计量芯')
+        state = None
         try:
-            print('进入厂内：', meter.enter_factory(), flush=True)
+            entered = app_ops.decoded(app_flows.observe(meter.enter_factory())) is True
+            print('进入厂内：', entered, flush=True)
+            if not entered:
+                raise RuntimeError('未确认进入厂内模式，停止后续修改')
+            state = app_ops.require(app_flows.observe(app_flows.snapshot_state(
+                meter, chips=('计量芯',), timeout=6.0)))["data"]
             for offset in (90, -90, 0, 1, -1, 2, -2):
-                collect_clock_change(meter, offset)
+                app_flows.observe(app_flows.collect_clock_change(meter, offset))
             print('2-1数据采集结束', flush=True)
         finally:
-            response = meter.set_clock(original.strftime('%Y-%m-%d %H:%M:%S'), chip='计量芯', timeout=6.0)
-            print('恢复计量芯表钟：', original, '返回：', response, flush=True)
-            print('退出厂内：', meter.exit_factory(), flush=True)
+            try:
+                if state is not None:
+                    app_flows.observe(app_flows.restore_state(meter, state, timeout=6.0))
+            finally:
+                print('退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True)
 
 
 if __name__ == '__main__':

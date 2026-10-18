@@ -1,3 +1,5 @@
+from application import operations as app_ops, meter as app_clocks
+from application import objects as _objects698
 # -*- coding: utf-8 -*-
 """在证什么: 小时冻结只在真实整点落一条、时标就是该整点、非整点那些分钟不落库, 跨月也不丢。
 会向表写什么: 698 Set 40000200 拨钟(不写任何参数) —— 前三次是整点 / 第二个整点 / 月末, ⑩ 环回再逐条
@@ -6,18 +8,29 @@
 跑法: `python project/tests/_test_4_3_hour_frez.py`(真串口 + 真探针; `--no-gdb` 只做黑盒)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=10; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from application import objects as _objects698
 
-import application.mixed.frez_common as _defs_frez_common
-import application.mixed.frez_hour as _defs_frez_hour
-import meterlib.p698 as _defs_p698
+import application.services_debug.frez_common as _defs_frez_common
+import application.services_debug.frez_hour as _defs_frez_hour
 from meterlib.p698 import dar_reason
 
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+import datetime
+import time
+from common import judge
+from application import execution
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+from swdbg.probe import Probe
+import application.services_debug.energy
+import application.services_debug.frez_common
+import application.services_debug.frez_hour
+import application.services_debug.frez_obj
+import application.services_debug.frez_year
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
-SUB = _objects698.HOUR_FREEZE_SUBCLASS     # 小时冻结记录子类(记录 OAD = 50 03 02 00)
+SUB = _objects698.FREEZE_SUBCLASS_HOUR     # 小时冻结记录子类(记录 OAD = 50 03 02 00)
 IDX = _defs_frez_hour.HOURFREZ_INDEX        # `s_stFrzStorageInfo` 里小时冻结那一项的序号(ID_HourFrez)
 WAIT = 3.0                    # 记录读回 / 拨钟确认的单次等待
 SETTLE = 3.0                  # 停在写库点之后等它落完再读回
@@ -59,9 +72,9 @@ OBJ_ROW = 2                     # 小时冻结用的对象表行号(TAB_FrezObj 
 
 def _stop_unproven(ctx, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(application.mixed.energy.unproven_records(ENTRIES_ALL, why, application.mixed.frez_hour.HOURFREZ_FALSIFY))
+    ctx.J.extend(application.services_debug.energy.unproven_records(ENTRIES_ALL, why, application.services_debug.frez_hour.HOURFREZ_FALSIFY))
     ctx.J.note("4-3 小时冻结段: 半途中止(这一次没做成) —— %s" % why)
-    raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
+    raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
 
 def _arm_both(ctx):
@@ -127,20 +140,20 @@ def _fill_one(ser, prd, i, total):
     if (base or {}).get("answered") is False:
         return None, "第 %d/%d 轮: 拨钟前那一眼没读到(无应答)" % (i, total)
     b0 = (base or {}).get("seq")
-    now = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    now = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     try:
         dt = datetime.datetime.strptime(now or "", "%Y-%m-%d %H:%M:%S")
     except ValueError:
         dt = None
     if dt is None:
         return None, "第 %d/%d 轮: 表钟读不出来(%r) ⇒ 这个整点排不出" % (i, total, now)
-    b = application.mixed.frez_common.frez_boundary(application.mixed.frez_common.frez_abs_min(dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
-    tgt_i = application.mixed.frez_common.frez_target(dt, b, sec=RING_LEAD)
-    _dar = Meter.attach(ser).set_clock(tgt_i, chip='计量芯', timeout=WAIT)
+    b = application.services_debug.frez_common.frez_boundary(application.services_debug.frez_common.frez_abs_min(dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
+    tgt_i = application.services_debug.frez_common.frez_target(dt, b, sec=RING_LEAD)
+    _dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt_i, chip='计量芯', timeout=WAIT))
     v, note = ('PASS' if _dar == 0 else 'FAIL'), f'DAR={_dar} ({dar_reason(_dar)})'
     if v != "PASS":
         return None, "第 %d/%d 轮: 拨到 %s 被拒(%s)" % (i, total, tgt_i, note)
-    back = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
+    back = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     if (back or "")[:16] != tgt_i[:16]:      # 分位一致 = 管理芯跟到了那一分(秒位由它自己走)
         return None, ("第 %d/%d 轮: 拨到 %s 后管理芯表钟读到 %r ⇒ 没跟到那一分"
                       % (i, total, tgt_i, back))
@@ -152,7 +165,7 @@ def _fill_one(ser, prd, i, total):
             return None, "第 %d/%d 轮: 睡醒后读 pos1 没收到应答" % (i, total)
         if row.get("seq") is not None and row.get("seq") != b0:
             return row, ("第 %d/%d 轮: 拨到 %s ⇒ %s"
-                         % (i, total, tgt_i, application.mixed.frez_year.rec_row_txt(row)))
+                         % (i, total, tgt_i, application.services_debug.frez_year.rec_row_txt(row)))
         if time.time() - t0 >= RING_TRY:
             return None, ("第 %d/%d 轮: 拨到 %s 后 %.0fs 内 pos1 的序号没前进(还是 %s)"
                           % (i, total, tgt_i, RING_TRY, b0))
@@ -177,24 +190,24 @@ def part_hour_frez(ctx):
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
             print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
-    rows_ob = application.mixed.frez_obj.freobj_row(fb, so, OBJ_ROW)
-    ok_ob, why_ob = application.mixed.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag="4-3 小时冻结行")
+    rows_ob = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
+    ok_ob, why_ob = application.services_debug.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag="4-3 小时冻结行")
     J.add("⑧ TAB_FrezObj 第 2 行翻出的 OAD == 规范要的那 2 项(正向有功总电能、反向有功总电能)",
           ok_ob, ("用户指定只做黑盒 ⇒ 这一条不做" if ctx.waived else why_ob),
-          crit="⑧", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
+          crit="⑧", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
 
     # ---- 前置 · AA80 读小时冻结的存储信息(排边界整点要用 prd; 拿不到就排不出, 别拿 1 硬猜) ----
     print("\n[前置] AA80 读小时冻结的存储信息(%s[%d]) ..." % (_defs_frez_common.FREZ_STORE_BLOCK, IDX))
-    store = application.mixed.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [IDX],
+    store = application.services_debug.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [IDX],
                                      clamp=_defs_frez_common.FREZ_STORE_CLAMP, tag="小时存储信息")
     info = (store or {}).get(IDX) or {}
     prd = info.get("prd")
 
     # ---- ⑨ 存储深度 == 254(与规范『应可存储 254 个数据』对得上) ----
-    ok_dp, why_dp = application.mixed.frez_common.frez_store_depth_evidence(
+    ok_dp, why_dp = application.services_debug.frez_common.frez_store_depth_evidence(
         store, IDX, want_depth=_defs_frez_hour.HOURFREZ_DEPTH, tag="4-3 小时冻结")
     J.add("⑨ 小时冻结的存储深度 == %d" % _defs_frez_hour.HOURFREZ_DEPTH, ok_dp, why_dp,
-          crit="⑨", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑨"], obs=judge.DEBUG)
+          crit="⑨", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑨"], obs=judge.DEBUG)
 
     if not prd or prd == 0xFFFF:
         _stop_unproven(ctx, "小时通道(表项 %d)的周期读不到或不可用(prd=%s) ⇒ 排不出边界整点"
@@ -204,7 +217,7 @@ def part_hour_frez(ctx):
     # ---- 前置 · 进厂内(记录读回受安全判定管)+ 现最新一条(基线) ----
     ctx.enter_factory()
     pre = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    print("   基线: 小时冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.mixed.frez_year.rec_row_txt(pre)))
+    print("   基线: 小时冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.services_debug.frez_year.rec_row_txt(pre)))
 
     # ---- 开调试会话(断点观测)。台面没接 J-Link ⇒ None, 白盒那几条如实记"没做成" ----
     ctx.session()
@@ -218,18 +231,18 @@ def part_hour_frez(ctx):
               "(黑盒只能答『记录有没有推进、时标对不对』, 答不了『写点判的是不是整点』)")
 
     # ---- 拨钟到第一个整点前 1 分钟(:05 发 ⇒ 55s 后自然分钟步进正好落到整点那一分钟) ----
-    now = Meter.attach(ser).read_clock(chip='计量芯', timeout=WAIT, quiet=True)
+    now = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
     try:
         now_dt = datetime.datetime.strptime(now or "", "%Y-%m-%d %H:%M:%S")
     except ValueError:
         now_dt = None
     if now_dt is None:
         _stop_unproven(ctx, "表钟读不出来(%r) ⇒ 排不出边界整点" % now)
-    b1 = application.mixed.frez_common.frez_boundary(application.mixed.frez_common.frez_abs_min(now_dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
-    tgt = application.mixed.frez_common.frez_target(now_dt, b1)
+    b1 = application.services_debug.frez_common.frez_boundary(application.services_debug.frez_common.frez_abs_min(now_dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
+    tgt = application.services_debug.frez_common.frez_target(now_dt, b1)
     print("\n[拨钟] 表钟=%s → 目标=%s(整点边界 = 绝对分钟数 %d, 整除 %d = prd %d 小时)"
           % (now, tgt, b1, prd * _defs_frez_hour.HOURFREZ_UNIT_MIN, prd))
-    Meter.attach(ser).set_clock(tgt, chip='计量芯', timeout=WAIT)
+    app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt, chip='计量芯', timeout=WAIT))
 
     # ---- ①②③ 等自然分钟步进停在整点写库 ----
     normal = frez_num = prd_bp = None
@@ -262,13 +275,13 @@ def part_hour_frez(ctx):
                                 "" if normal == 170 else
                                 (" —— 没读回 normal" if normal is None else
                                  " —— 停到的那一趟不是自然分钟步进"))),
-          crit="①", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["①"], obs=judge.DEBUG)
+          crit="①", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["①"], obs=judge.DEBUG)
 
     # ---- ② 一趟只写 1 条 ----
     J.add("② 那一趟只写 1 条(frezNum == 1)", None if frez_num is None else (frez_num == 1),
           ("没有调试会话 ⇒ 这一半不做" if not have_wb else
            "frezNum=%s(写的是 ID_HourFrez = 表项 %d)" % (frez_num, IDX)),
-          crit="②", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["②"], obs=judge.DEBUG)
+          crit="②", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["②"], obs=judge.DEBUG)
 
     # ---- ③ 时标落在整点上: 秒 0 / 分 0 / 时是 prd 的整数倍, 且日月年就是拨钟算出的那个整点 ----
     sec_b = buff[0] if len(buff) > 0 else None
@@ -292,49 +305,49 @@ def part_hour_frez(ctx):
            % (" ".join("%02X" % x for x in buff[:6]), hour_b, prd_bp,
               "整点" if on_grid else "**不是整点**", got_pt, exp_pt,
               "" if got_pt == exp_pt else " —— **日月年与那个整点不符**")),
-          crit="③", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["③"], obs=judge.DEBUG)
+          crit="③", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["③"], obs=judge.DEBUG)
 
     # ---- ④ 698 读回: 最新一条的时标 == 那一刻 buff 解出的整点 ----
     if SETTLE:
         time.sleep(SETTLE)          # 停在断[B](Write_FrezData 的**调用行**) ⇒ 等它落完
     post = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    want_ts = application.mixed.frez_common.frez_expect_ts(buff)
+    want_ts = application.services_debug.frez_common.frez_expect_ts(buff)
     got_ts = (post or {}).get("ts")
     J.add("④ 698 读回最新一条的时标 == 写库那一刻 buff 的时标",
           None if (want_ts is None or got_ts is None) else (got_ts == want_ts),
           ("写库那一刻 buff 读不到 ⇒ 没有对照物, 这一条没做成" if want_ts is None else
            "记录 %s; 写库那一刻 buff[:6] 解出的时标 = %s%s"
-           % (application.mixed.frez_year.rec_row_txt(post), want_ts,
+           % (application.services_debug.frez_year.rec_row_txt(post), want_ts,
               "" if got_ts == want_ts else " —— 读回的是 %s" % (got_ts or "读不到"))),
-          crit="④", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["④"])
+          crit="④", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["④"])
 
     # ---- ⑤ 非整点的那些分钟里不落库(否定期望) ----
     if have_wb:
-        c0 = Meter.attach(ser).read_clock(chip='计量芯', timeout=WAIT, quiet=True)
+        c0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
         print("\n[等] 否定期望: %.0fs 窗口里 %s 不该命中(窗口比一个整分间隔长) ..."
               % (NEG_WIN, breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1))))
         r5 = breakpoint.expect_no_hit(g, ("prev", "Check_HourFrez", "Write_FrezData", 1), NEG_WIN, vars=("frezNum", "stInfo", "buff"),
                               label="4-3 非整点不落库(否定期望)",
-                              falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑤"])
-        c1 = Meter.attach(ser).read_clock(chip='计量芯', timeout=WAIT, quiet=True)
-        crossed = application.mixed.frez_common.frez_crossed(c0, c1)
+                              falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑤"])
+        c1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
+        crossed = application.services_debug.frez_common.frez_crossed(c0, c1)
         # 窗口里没跨过整分 ⇒ 这次否定期望**空转**(什么都没看), 记"没做成" —— 不许记达成。
         J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1))),
               None if (r5 is None or crossed is None) else (r5.get("ok") is True and crossed is True),
               "窗口内表钟 %s → %s(%s); %s"
               % (c0, c1, "跨过整分" if crossed else "**没跨过整分, 这次否定期望空转**",
                  (r5 or {}).get("detail") or "没做成"),
-              crit="⑤", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
+              crit="⑤", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
     else:
         J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1))), None,
               "没有调试会话 ⇒ 这一半不做(黑盒没有『没落库』的替身: 读不到记录与没落库分不开)",
-              crit="⑤", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
+              crit="⑤", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑤"], obs=judge.DEBUG)
 
     # ---- ⑥ 相邻两条记录的时标相差 prd 小时 ----
     # 第二个整点是**拨钟推进 prd 小时**造出来的(不真等): 它证"写点落在整数倍 prd 的小时上、时标就是
     # 那个整点", **不证实时周期** —— 实时周期那半支由 ⑤ 的否定期望窗口担着。
     if have_wb:
-        now2 = Meter.attach(ser).read_clock(chip='计量芯', timeout=WAIT, quiet=True)
+        now2 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
         try:
             d2 = datetime.datetime.strptime(now2 or "", "%Y-%m-%d %H:%M:%S")
         except ValueError:
@@ -342,38 +355,38 @@ def part_hour_frez(ctx):
         if d2 is None:
             J.add("⑥ 698 读回相邻两条记录的时标相差 prd 小时且序号接着上一号", None,
                   "表钟读不出来(%r) ⇒ 第二个整点排不出" % now2,
-                  crit="⑥", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
+                  crit="⑥", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
         else:
             b2 = b1 + prd * _defs_frez_hour.HOURFREZ_UNIT_MIN
-            tgt2 = application.mixed.frez_common.frez_target(d2, b2)
+            tgt2 = application.services_debug.frez_common.frez_target(d2, b2)
             print("\n[拨钟] 第二个整点: 表钟=%s → 目标=%s(整点边界 %d = 上一个 + prd 小时)"
                   % (now2, tgt2, b2))
-            Meter.attach(ser).set_clock(tgt2, chip='计量芯', timeout=WAIT)
+            app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt2, chip='计量芯', timeout=WAIT))
             bp_g2, bp_w2 = _arm_both(ctx)
             r_g2, r_w2 = _wait_both(ctx, bp_g2, bp_w2, "4-3 第二个整点")
             if SETTLE:
                 time.sleep(SETTLE)
             p1 = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
             p2 = commands.read_freeze_row(ser, SUB, 2, wait=WAIT, empty_ok=True)
-            gap = application.mixed.frez_common.frez_ts_gap(p1, p2)
+            gap = application.services_debug.frez_common.frez_ts_gap(p1, p2)
             want_gap = prd * _defs_frez_hour.HOURFREZ_UNIT_MIN
             seq_ok = _seq_next((p1 or {}).get("seq"), (p2 or {}).get("seq"))
             J.add("⑥ 698 读回相邻两条记录的时标相差 prd 小时且序号接着上一号",
                   None if (gap is None or seq_ok is None) else (gap == want_gap and seq_ok is True),
                   "pos1 %s / pos2 %s ⇒ 相差 %s 分钟(prd=%d 小时); 序号 %s; %s"
-                  % (application.mixed.frez_year.rec_row_txt(p1), application.mixed.frez_year.rec_row_txt(p2),
+                  % (application.services_debug.frez_year.rec_row_txt(p1), application.services_debug.frez_year.rec_row_txt(p2),
                      gap if gap is not None else "比不出来", prd,
                      "接着上一号" if seq_ok else ("读不到" if seq_ok is None else "**不接着上一号**"),
                      (r_w2 or {}).get("detail") or "第二个整点没停到"),
-                  crit="⑥", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
+                  crit="⑥", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
     else:
         J.add("⑥ 698 读回相邻两条记录的时标相差 prd 小时且序号接着上一号", None,
               "没有调试会话 ⇒ 第二个整点造不出来(拨不到既定的那个整点)", crit="⑥",
-              falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
+              falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
 
     # ---- ⑦ 跨月跨日: 拨到未来最近的月末 23:59:05, 等自然跨过月界 ----
     if have_wb:
-        now3 = Meter.attach(ser).read_clock(chip='计量芯', timeout=WAIT, quiet=True)
+        now3 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
         try:
             d3 = datetime.datetime.strptime(now3 or "", "%Y-%m-%d %H:%M:%S")
         except ValueError:
@@ -381,10 +394,10 @@ def part_hour_frez(ctx):
         if d3 is None:
             J.add("⑦ 跨月跨日那条 %s 仍命中且时标 == 次月 1 日 00:00:00" % breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), None,
                   "表钟读不出来(%r) ⇒ 排不出月末时刻" % now3,
-                  crit="⑦", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
+                  crit="⑦", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
         else:
-            tgt3 = application.mixed.frez_hour.hourfrez_month_target(d3)
-            b3 = application.mixed.frez_common.frez_abs_min(datetime.datetime.strptime(tgt3, "%Y-%m-%d %H:%M:%S")) + 1
+            tgt3 = application.services_debug.frez_hour.hourfrez_month_target(d3)
+            b3 = application.services_debug.frez_common.frez_abs_min(datetime.datetime.strptime(tgt3, "%Y-%m-%d %H:%M:%S")) + 1
             # 月末那一分钟的绝对小时数是不是 prd 的整数倍 —— prd != 1 时可能不是, 那时这条**证不了**
             # (固件按"绝对小时数整除 prd"挑边界, 月末整点不一定是它的边界)。记"没做成", 不记 FAIL。
             on_grid = b3 % (prd * _defs_frez_hour.HOURFREZ_UNIT_MIN) == 0
@@ -393,9 +406,9 @@ def part_hour_frez(ctx):
                 J.add("⑦ 跨月跨日那条 %s 仍命中且时标 == 次月 1 日 00:00:00" % breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), None,
                       "本表 prd=%d 小时 ⇒ 月末整点不是它的边界(绝对分钟数不整除 %d), 这条本次证不了"
                       % (prd, prd * _defs_frez_hour.HOURFREZ_UNIT_MIN),
-                      crit="⑦", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
+                      crit="⑦", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
             else:
-                Meter.attach(ser).set_clock(tgt3, chip='计量芯', timeout=WAIT)
+                app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt3, chip='计量芯', timeout=WAIT))
                 bp_g3, bp_w3 = _arm_both(ctx)
                 r_g3, r_w3 = _wait_both(ctx, bp_g3, bp_w3, "4-3 跨月跨日")
                 if SETTLE:
@@ -403,7 +416,7 @@ def part_hour_frez(ctx):
                 pm = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
                 # ⚠ 断点记录里 `buff` 是 gdb 的原样字符串, 不是字节 —— 必须先过 `gdb_bytes`,
                 #   否则 `frez_expect_ts` 拿字符去加 2000, 真跑当场 TypeError(离线静态检查看不见)。
-                ts7 = application.mixed.frez_common.frez_expect_ts(((r_w3 or {}).get("buff") or b""))
+                ts7 = application.services_debug.frez_common.frez_expect_ts(((r_w3 or {}).get("buff") or b""))
                 # 期望的时标: 次月 1 日 00:00:00 —— 由拨钟目标直接算出(月末那天 23:59:05 + 55s)
                 exp7 = (datetime.datetime.strptime(tgt3, "%Y-%m-%d %H:%M:%S")
                         + datetime.timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:00")
@@ -411,13 +424,13 @@ def part_hour_frez(ctx):
                 J.add("⑦ 跨月跨日那条 %s 仍命中且时标 == 次月 1 日 00:00:00" % breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)),
                       None if got7 is None else (got7 == exp7 and _hit_any(r_g3, r_w3)),
                       "记录 %s; 期望 %s(写库那一刻 buff 解出的是 %s); 断[A] %s / 断[B] %s"
-                      % (application.mixed.frez_year.rec_row_txt(pm), exp7, ts7 or "读不到",
+                      % (application.services_debug.frez_year.rec_row_txt(pm), exp7, ts7 or "读不到",
                          (r_g3 or {}).get("detail") or "没停到",
                          (r_w3 or {}).get("detail") or "没停到"),
-                      crit="⑦", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
+                      crit="⑦", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
     else:
         J.add("⑦ 跨月跨日那条 %s 仍命中且时标 == 次月 1 日 00:00:00" % breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), None,
-              "没有调试会话 ⇒ 这条不做", crit="⑦", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
+              "没有调试会话 ⇒ 这条不做", crit="⑦", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
 
     # ---- ⑩ 环回: 拨钟逐条补满 RING_FILL 条 ⇒ 序号推进 RING_FILL、最旧那格换成 +1 号、第 RING_FILL+1 格读不到 ----
     # 判据是「写满不停写」的反面: 序号仍在推进(不是写满就不写了)、最旧那格换人了(顶掉而不是原地不动)、
@@ -429,7 +442,7 @@ def part_hour_frez(ctx):
     before = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
     s0 = (before or {}).get("seq")
     filled = 0
-    ring_log = ["补之前最新一条: %s" % application.mixed.frez_year.rec_row_txt(before)]
+    ring_log = ["补之前最新一条: %s" % application.services_debug.frez_year.rec_row_txt(before)]
     for k in range(1, RING_FILL + 1):
         row, why = _fill_one(ser, prd, k, RING_FILL)
         ring_log.append(why)
@@ -455,11 +468,11 @@ def part_hour_frez(ctx):
           ok10,
           ("补满 %d/%d 条; 最新 %s(补之前 %s, 期望 +%d); 第 %d 格(最旧) %s(期望 %s); "
            "第 %d 格 %s; 尾三行: %s")
-          % (filled, RING_FILL, application.mixed.frez_year.rec_row_txt(top), application.mixed.frez_year.rec_row_txt(before),
-             RING_FILL, RING_FILL, application.mixed.frez_year.rec_row_txt(oldest),
+          % (filled, RING_FILL, application.services_debug.frez_year.rec_row_txt(top), application.services_debug.frez_year.rec_row_txt(before),
+             RING_FILL, RING_FILL, application.services_debug.frez_year.rec_row_txt(oldest),
              (s0 + 1) if s0 is not None else "补之前最新那条 + 1",
-             RING_FILL + 1, application.mixed.frez_year.rec_row_txt(over), " | ".join(ring_log[-3:])),
-          crit="⑩", falsify=application.mixed.frez_hour.HOURFREZ_FALSIFY["⑩"], obs=judge.SERIAL)
+             RING_FILL + 1, application.services_debug.frez_year.rec_row_txt(over), " | ".join(ring_log[-3:])),
+          crit="⑩", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑩"], obs=judge.SERIAL)
 
 
 def _banner():
@@ -470,14 +483,14 @@ def _banner():
             "⚠ 跑完表钟停在 ⑦ 那个月末整点之后(⑩ 又推进了约 %d 小时), 收尾走 scripts/_restore_all.py"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
                breakpoint.text(("prev", "Check_HourFrez", "Prep_ObjData", 1)), "/".join(("normal", "frezNum", "hours", "stInfo")),
-               breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), "/".join(("frezNum", "stInfo", "buff")), application.mixed.frez_hour.HOUR_FREEZE_SUBCLASS,
+               breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), "/".join(("frezNum", "stInfo", "buff")), application.services_debug.frez_hour.FREEZE_SUBCLASS_HOUR,
                RING_LEAD, RING_FILL, RING_FILL))
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "4-3 小时冻结(整点边界写库/一趟 1 条/时标与 698 读回一致/非整点不落库/相邻两条差 prd 小时/跨月跨日/记录区环回)",
-        application.mixed.frez_hour.hour_frez_criteria,
+        application.services_debug.frez_hour.hour_frez_criteria,
         name="4_3_hour_frez",
         parts=[("4-3 小时冻结段", part_hour_frez)],
         gdb=breakpoint, banner=_banner(),

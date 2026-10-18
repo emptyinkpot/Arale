@@ -20,7 +20,7 @@ common/cardslot.py —— **卡带槽**: "当前活动的那一份配方"的中�
 
 怎么避开"装配有时序"
 --------------------
-配方属性可能在**模块级**被读(如 meterlib 里 `ADDR_698 = bytes([P.MANAGE_AF]) + P.SERVER_TAIL`)。
+配方属性通过Proxy在访问时现取；协议地址由default_address()、table_address()组合。
 若直接 `P = slot.current()` 在 import 期取值, 就要求**先 import 卡带再 import 引擎**, 极脆。
 所以给的是 `Proxy`: 属性**每次访问现取**(见 `Slot.Proxy`)。
 
@@ -137,8 +137,7 @@ class Slot(object):
     def Proxy(self):
         """`from project import CURRENT as P` 这类写法的**替身**: `P = slot.Proxy()`。
 
-        之后原有的 `P.MANAGE_AF` / `P.GDB` 一字不改就能用 —— 这是把引擎从卡带上摘下来时
-        **改动面最小**的写法, 也刻意保住了模块级那句 `ADDR_698 = bytes([P.MANAGE_AF]) + ...`。
+        `P.MANAGE_AF` / `P.GDB` 每次访问均读取当前配置；组帧时再组合地址。
 
         为什么是代理而不是 `obj = current()`: 后者在 import 期就把配方**冻住**, 之后
         `configure()` 换卡带, 模块级那份快照不跟着变。代理每次访问现取, 于是"换卡带"这件事

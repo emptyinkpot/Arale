@@ -21,7 +21,6 @@ import importlib
 
 _LAZY = {
     "snap_diff": "snapdiff",
-    "aa80_snap_diff": "snapdiff",
     "ensure_utf8_stdout": "console",
     "guard_argv": "cli",
     "profile": "profile",          # 模块本身(名字 = 模块名, 见下面 __getattr__ 的回退)

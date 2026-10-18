@@ -1,5 +1,14 @@
 # -*- coding: utf-8 -*-
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from functools import partial
+from common import judge
+from application import execution
+from meterlib import watch
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.energy
+import application.services_debug.keep
 
 WAIT = 3.0                                # 每次 AA80 直读等应答的上限(秒)
 
@@ -63,13 +72,13 @@ def _byte0(body):
 def _read_state(ser, tag):
     """AA80 直读 `g_RelayCmd[0]` → 0..255 或 None(读不到)。"""
     v = _byte0(watch.watch_vars(ser, ["g_RelayCmd"], tag=tag, wait=WAIT).get("g_RelayCmd"))
-    print("   %s: g_RelayCmd[0]=%s" % (tag, application.mixed.keep.kp_state_txt(v)))
+    print("   %s: g_RelayCmd[0]=%s" % (tag, application.services_debug.keep.kp_state_txt(v)))
     return v
 
 
 def _read_ctrlstat(ser, tag):
     """AA80 直读 `g_CtrlStat` → `[1]` 那个字(2 字节小端) 或 None(读不到)。"""
-    v = application.mixed.keep.kp_ctrlstat_word(watch.watch_vars(ser, ["g_CtrlStat"], tag=tag, wait=WAIT).get("g_CtrlStat"))
+    v = application.services_debug.keep.kp_ctrlstat_word(watch.watch_vars(ser, ["g_CtrlStat"], tag=tag, wait=WAIT).get("g_CtrlStat"))
     print("   %s: g_CtrlStat[1]=%s" % (tag, "读不到" if v is None else "0x%04X" % v))
     return v
 
@@ -93,12 +102,12 @@ def _cmd_step(ser, fire, code, op_txt, label):
         res = commands.ctrl_relay_reply(ser, code, wait=WAIT)
     sta_after = _read_state(ser, "%s · 后" % op_txt)
     ctrl = _read_ctrlstat(ser, "%s · 后" % op_txt)
-    step = application.mixed.keep.kp_step_decode(code, res, sta_before, sta_after, ctrl, hit)
+    step = application.services_debug.keep.kp_step_decode(code, res, sta_before, sta_after, ctrl, hit)
     print("   %s: %s | g_RelayCmd[0] %s→%s | g_CtrlStat[1]=%s | 断点 cmd=%s newSta=%s"
           % (op_txt, step["kind"] or "无应答", step["sta_before_txt"], step["sta_after_txt"],
              "读不到" if ctrl is None else "0x%04X" % ctrl,
              "读不到" if step["cmd_got"] is None else step["cmd_got"],
-             application.mixed.keep.kp_state_txt(step["new_sta"])))
+             application.services_debug.keep.kp_state_txt(step["new_sta"])))
     return ([hit] if hit is not None else []), step
 
 
@@ -114,84 +123,84 @@ def part_keep(ctx):
     g = ctx.g
     fire = partial(breakpoint.fire_hit, g) if g is not None else None
 
-    application.mixed.keep.keep_intro(fire is not None, ctx.waived)           # 开场: 本次走哪两种观测
-    application.mixed.keep.keep_goto_factory(ser)                             # 进厂内: 0x3A/0x3B/0x1A 不在密码 bypass 里
+    application.services_debug.keep.keep_intro(fire is not None, ctx.waived)           # 开场: 本次走哪两种观测
+    application.services_debug.keep.keep_goto_factory(ser)                             # 进厂内: 0x3A/0x3B/0x1A 不在密码 bypass 里
     st_pre = _read_state(ser, "基线")                      # 起始现态 g_RelayCmd[0](后面每步的现态基线)
     ctrl_pre = _read_ctrlstat(ser, "基线")                 # 起始 g_CtrlStat[1](判③要拿它排除"基线已置")
-    application.mixed.keep.keep_read_sta3(ser, "基线")                         # 起始运行状态字3(只打印, 不作判据)
+    application.services_debug.keep.keep_read_sta3(ser, "基线")                         # 起始运行状态字3(只打印, 不作判据)
 
     if st_pre is None:
         why = "AA80 读不到起始现态 g_RelayCmd[0] ⇒ 整轮没做成"
-        ctx.J.extend(application.mixed.energy.unproven_records(ENTRIES_ALL, why))
+        ctx.J.extend(application.services_debug.energy.unproven_records(ENTRIES_ALL, why))
         ctx.J.note("10-1 遥控裁决段: 半途中止(这一次没做成) —— %s" % why)
-        raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
+        raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
     # ---- 第①步: 保电(0x3A)。裁决表第 6 行**每一列都是 7 或 9**(保电位两态) ⇒ 从任意现态都应受理 ----
-    exp1 = application.mixed.keep.kp_expect(application.mixed.keep.KP_CMD_KEEP, st_pre)           # 表值: 这一步该落的新态
-    recs1, st1 = _cmd_step(ser, fire, application.mixed.keep.KP_CMD_KEEP, "保电", "断[①]")
+    exp1 = application.services_debug.keep.kp_expect(application.services_debug.keep.KP_CMD_KEEP, st_pre)           # 表值: 这一步该落的新态
+    recs1, st1 = _cmd_step(ser, fire, application.services_debug.keep.KP_CMD_KEEP, "保电", "断[①]")
     ctx.J.extend(recs1)                                   # 断点那一次的记录(没会话时空)
     ctx.J.add("裁决逐格对表: 0x%02X 在现态 %s 上 → newSta 对 TAB_RelaySta"
-              % (application.mixed.keep.KP_CMD_KEEP, st1["sta_after_txt"]),
-              *application.mixed.keep.keep_judge_table(st1, exp1),
+              % (application.services_debug.keep.KP_CMD_KEEP, st1["sta_after_txt"]),
+              *application.services_debug.keep.keep_judge_table(st1, exp1),
               crit="①", obs=judge.DEBUG, falsify=FALSIFY["①"])
     ctx.J.add("保电受理(裁决表第 6 行全列非错 ⇒ 任何现态都该受理)",
-              *application.mixed.keep.keep_judge_reply(st1, "受理"), crit="⑤", falsify=FALSIFY["⑤受理"])
+              *application.services_debug.keep.keep_judge_reply(st1, "受理"), crit="⑤", falsify=FALSIFY["⑤受理"])
     ctx.J.add("保电后命令状态落到保电位",
-              *application.mixed.keep.keep_judge_state_in(st1, application.mixed.keep.KP_KP_STATES), crit="⑤", falsify=FALSIFY["⑤落位"])
-    a_keep = application.mixed.keep.keep_read_sta3(ser, "保电态")              # 保电位应置 bit4(解除后由⑥一起比)
+              *application.services_debug.keep.keep_judge_state_in(st1, application.services_debug.keep.KP_KP_STATES), crit="⑤", falsify=FALSIFY["⑤落位"])
+    a_keep = application.services_debug.keep.keep_read_sta3(ser, "保电态")              # 保电位应置 bit4(解除后由⑥一起比)
     if st1["kind"] != "受理":
         why = "第①步保电没受理(%s) ⇒ 保电态没造成, 其后三步按设计无从重复" % (st1["kind"] or "无应答")
-        ctx.J.extend(application.mixed.energy.unproven_records(ENTRIES_NO_KEEP, why))
+        ctx.J.extend(application.services_debug.energy.unproven_records(ENTRIES_NO_KEEP, why))
         ctx.J.note("10-1 遥控裁决段: 半途中止(这一次没做成) —— %s" % why)
-        raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
+        raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
     # ---- 第②步: 保电态下拉闸(0x1A)。表第 1 行在保电两列上都是 0=ST_Error0 ⇒ 必被拦 ----
-    exp2 = application.mixed.keep.kp_expect(application.mixed.keep.KP_CMD_OFF, st1["sta_after"])  # 表值(被拒时只进①的对表)
-    recs2, st2 = _cmd_step(ser, fire, application.mixed.keep.KP_CMD_OFF, "保电态下拉闸", "断[②]")
+    exp2 = application.services_debug.keep.kp_expect(application.services_debug.keep.KP_CMD_OFF, st1["sta_after"])  # 表值(被拒时只进①的对表)
+    recs2, st2 = _cmd_step(ser, fire, application.services_debug.keep.KP_CMD_OFF, "保电态下拉闸", "断[②]")
     ctx.J.extend(recs2)
     ctx.J.add("裁决逐格对表: 0x%02X 在现态 %s 上 → newSta 对 TAB_RelaySta"
-              % (application.mixed.keep.KP_CMD_OFF, st2["sta_after_txt"]),
-              *application.mixed.keep.keep_judge_table(st2, exp2),
+              % (application.services_debug.keep.KP_CMD_OFF, st2["sta_after_txt"]),
+              *application.services_debug.keep.keep_judge_table(st2, exp2),
               crit="①", obs=judge.DEBUG, falsify=FALSIFY["①"])
     ctx.J.add("保电态下拉闸被拒(线上 0xDC + 错误位 0x04 = 1<<ER_PSWD)",
-              *application.mixed.keep.keep_judge_reply(st2, "被拒", err=application.mixed.keep.KP_ERR_BYTE_PSWD),
+              *application.services_debug.keep.keep_judge_reply(st2, "被拒", err=application.services_debug.keep.KP_ERR_BYTE_PSWD),
               crit="②", falsify=FALSIFY["②"])
     ctx.J.add("被拒的具体原因是 ER_RlyOffKeep(g_CtrlStat[1] bit5), 不是密码判定 bit2",
-              *application.mixed.keep.keep_judge_ctrlstat(st2, ctrl_pre), crit="③", falsify=FALSIFY["③"])
+              *application.services_debug.keep.keep_judge_ctrlstat(st2, ctrl_pre), crit="③", falsify=FALSIFY["③"])
     ctx.J.add("被拦时命令状态原地不动(:1090 只在放行时才写)",
-              *application.mixed.keep.keep_judge_hold(st2), crit="④", falsify=FALSIFY["④"])
+              *application.services_debug.keep.keep_judge_hold(st2), crit="④", falsify=FALSIFY["④"])
     if st2["kind"] != "被拒":
         why = "第②步没被拒(%s) ⇒ 保电拦截半支没证到, 其后两步不构成完整的优先级对照" % (st2["kind"] or "无应答")
-        ctx.J.extend(application.mixed.energy.unproven_records(ENTRIES_HALF, why))
+        ctx.J.extend(application.services_debug.energy.unproven_records(ENTRIES_HALF, why))
         ctx.J.note("10-1 遥控裁决段: 半途中止(这一次没做成) —— %s" % why)
-        raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
+        raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
     # ---- 第③步: 保电解除(0x3B)。表第 7 行在保电两列上是 6/8 ⇒ 受理, 且落回普通合闸态 ----
-    exp3 = application.mixed.keep.kp_expect(application.mixed.keep.KP_CMD_KEEPOFF, st2["sta_after"])
-    recs3, st3 = _cmd_step(ser, fire, application.mixed.keep.KP_CMD_KEEPOFF, "保电解除", "断[③]")
+    exp3 = application.services_debug.keep.kp_expect(application.services_debug.keep.KP_CMD_KEEPOFF, st2["sta_after"])
+    recs3, st3 = _cmd_step(ser, fire, application.services_debug.keep.KP_CMD_KEEPOFF, "保电解除", "断[③]")
     ctx.J.extend(recs3)
     ctx.J.add("裁决逐格对表: 0x%02X 在现态 %s 上 → newSta 对 TAB_RelaySta"
-              % (application.mixed.keep.KP_CMD_KEEPOFF, st3["sta_after_txt"]),
-              *application.mixed.keep.keep_judge_table(st3, exp3),
+              % (application.services_debug.keep.KP_CMD_KEEPOFF, st3["sta_after_txt"]),
+              *application.services_debug.keep.keep_judge_table(st3, exp3),
               crit="①", obs=judge.DEBUG, falsify=FALSIFY["①"])
     ctx.J.add("保电解除后命令状态落回普通态",
-              *application.mixed.keep.keep_judge_state_is(st3, exp3), crit="⑤", falsify=FALSIFY["⑤落回"])
-    a_free = application.mixed.keep.keep_read_sta3(ser, "解除后")              # 保电位 bit4 应已清
+              *application.services_debug.keep.keep_judge_state_is(st3, exp3), crit="⑤", falsify=FALSIFY["⑤落回"])
+    a_free = application.services_debug.keep.keep_read_sta3(ser, "解除后")              # 保电位 bit4 应已清
     ctx.J.add("保电位在运行状态字3 上置位(保电态时)、解除后清零",
-              *application.mixed.keep.keep_judge_sta3(a_keep, a_free), crit="⑥", falsify=FALSIFY["⑥"])
+              *application.services_debug.keep.keep_judge_sta3(a_keep, a_free), crit="⑥", falsify=FALSIFY["⑥"])
 
     # ---- 第④步: 拉闸(0x1A)。此时已在普通态 ⇒ 表第 1 行该列非 0 ⇒ 应放行(优先级高者生效的正面半支) ----
-    exp4 = application.mixed.keep.kp_expect(application.mixed.keep.KP_CMD_OFF, st3["sta_after"])
-    recs4, st4 = _cmd_step(ser, fire, application.mixed.keep.KP_CMD_OFF, "解除后拉闸", "断[④]")
+    exp4 = application.services_debug.keep.kp_expect(application.services_debug.keep.KP_CMD_OFF, st3["sta_after"])
+    recs4, st4 = _cmd_step(ser, fire, application.services_debug.keep.KP_CMD_OFF, "解除后拉闸", "断[④]")
     ctx.J.extend(recs4)
     ctx.J.add("裁决逐格对表: 0x%02X 在现态 %s 上 → newSta 对 TAB_RelaySta"
-              % (application.mixed.keep.KP_CMD_OFF, st4["sta_after_txt"]),
-              *application.mixed.keep.keep_judge_table(st4, exp4),
+              % (application.services_debug.keep.KP_CMD_OFF, st4["sta_after_txt"]),
+              *application.services_debug.keep.keep_judge_table(st4, exp4),
               crit="①", obs=judge.DEBUG, falsify=FALSIFY["①"])
     ctx.J.add("解除后拉闸放行(优先级高者生效的正面半支): 应答受理且命令状态跨到拉闸侧",
-              *application.mixed.keep.keep_judge_release(st4, exp4), crit="⑤", falsify=FALSIFY["⑤放行"])
+              *application.services_debug.keep.keep_judge_release(st4, exp4), crit="⑤", falsify=FALSIFY["⑤放行"])
 
-    application.mixed.keep.keep_end_notes(fire is not None, ctx.waived)       # 收尾: 本次够不到的那两块(断点/698 入口)
+    application.services_debug.keep.keep_end_notes(fire is not None, ctx.waived)       # 收尾: 本次够不到的那两块(断点/698 入口)
 
 
 def _banner():
@@ -201,9 +210,9 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "10-1 费控·远程(保电/保电态拉闸被拦/解除后放行; 裁决逐格对表、控制状态字、运行状态字3)",
-        application.mixed.keep.keep_criteria,
+        application.services_debug.keep.keep_criteria,
         name="10_1_keep_remote",
         parts=[("10-1 遥控裁决段", part_keep)],
         gdb=breakpoint, banner=_banner(),

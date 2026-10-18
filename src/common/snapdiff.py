@@ -1,17 +1,7 @@
 # -*- coding: utf-8 -*-
-"""
-common/snapdiff.py —— 两份字节快照逐块求差(纯函数, 零依赖)
+"""两份字节快照逐块求差；输入快照与块定义，输出变化标志并打印差异。"""
 
-原先叫 meterlib.whitebox.aa80_snap_diff, 住在协议/白盒层 —— 但**它跟 AA80、跟串口、
-跟画像都没有任何关系**: 输入是 {名: bytes|None} 与 [(名,地址,长)], 输出是 bool。
-它只是被 AA80 快照顺手用了, 于是一直赖在那边, 逼得 SWD 包去 import 串口模块。
-2026-09-10 迁到中立层。
-
-留 `aa80_snap_diff` 别名: 旧调用点一字不改。新代码请用 `snap_diff`
-(串口那一路的调用点在 `meterlib/watch.py`, 以 `watch.aa80_snap_diff` 的名字可用)。
-"""
-
-__all__ = ["snap_diff", "aa80_snap_diff"]
+__all__ = ["snap_diff"]
 
 
 def snap_diff(pre, post, blocks):
@@ -31,6 +21,3 @@ def snap_diff(pre, post, blocks):
         print("   %-22s diff: 有变化(%d字节) 例 %s" % (
             name, len(diffs), " ".join("@%X:%02X→%02X" % d for d in diffs[:6])))
     return changed_any
-
-
-aa80_snap_diff = snap_diff      # 旧名别名(历史调用点兼容), 逐步弃用

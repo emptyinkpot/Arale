@@ -36,7 +36,11 @@ swdbg 侧原先还留过一档"换任何表都成立"的通路不变量自检(`p
     python scripts/_check_aa80_vs_swd.py --vars g_CurTime,g_HisTime
 退出码: 通过→0 / 失败(有 ok=False 证据)→1 / 未定论(条目未证)→2。
 """
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+import sys
+from application import execution
+from project import CURRENT
+from swdbg.probe import Probe
+import application.services_debug.aa80_swd
 
 from common import loglabel        # 字形(调试行 `[调试] [SWD] …`)的唯一定义处
 from swdbg import resolve as varresolve      # 变量名→地址: 全仓唯一那份解析器
@@ -60,15 +64,15 @@ def part_aa80_vs_swd(ctx):
         # ⚠ 字形不在这里拼 —— 与 `breakpoint.open_or_none` 的横幅同一件事(都是"这场会话什么样"),
         #   走同一个落笔处(2026-09-18 并)。
         print("   %s" % loglabel.debug_line(loglabel.DEBUG_SWD, pb.describe()))
-        ctx.hold(*application.mixed.aa80_swd.aa80_vs_swd_compare(
+        ctx.hold(*application.services_debug.aa80_swd.aa80_vs_swd_compare(
             ctx.ser, names, pb, stable=CURRENT.STABLE_VARS, resolve=varresolve.resolve),
             "AA80↔SWD 对照段")
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "AA80 ↔ SWD 两条观察通路逐字节对照",
-        application.mixed.aa80_swd.aa80_vs_swd_criteria,
+        application.services_debug.aa80_swd.aa80_vs_swd_criteria,
         name="aa80_vs_swd",
         parts=[("AA80↔SWD 对照段", part_aa80_vs_swd)],
         allow=("--vars",), known=("--vars",),

@@ -1,237 +1,346 @@
-# -*- coding: utf-8 -*-
-"""冻结边界、触发和记录采集；不判定固件功能。"""
-import datetime
-import time
-from meterlib import p698
-from meterlib.p698 import ProtocolError, ReadError
+"""冻结配置、触发、记录读取；跨领域组合服务位于application.services。"""
+from application.result import recorded
+from datetime import datetime, timedelta
+from application import objects, operations, energy
+from application.result import value_item
+from meterlib import p698 as p
 
 
+def _subclass(value):
+    if type(value) is not int or not 0 <= value <= 255:
+        raise ValueError('冻结子类应为0..255整数')
+    return value
 
-def configured_records(meter, chip, subclass, config, stamp, raw=False):
-    """按实际配置和通道分批读全部冻结列，单批失败继续下一批。"""
-    groups, result = {}, {}
-    for _, oad, _ in config:
-        groups.setdefault(int(oad[4:6], 16) >> 5, []).append(oad)
-    for oads in groups.values():
-        oads = list(dict.fromkeys(oads))
-        for start in range(0, len(oads), 6):
-            batch = oads[start:start+6]
-            try:
-                if raw:
-                    rows = meter.read_record(subclass, batch, chip=chip, stamp=stamp)
-                    if not rows:
-                        raise ReadError(f'{chip} 50{subclass:02X}0200未返回指定时标{stamp}')
-                    result.update(rows[0]['values'])
-                else:
-                    result.update(meter.read_values(batch, chip=chip, freeze=subclass, stamp=stamp))
-            except (ValueError,TimeoutError) as exc:
-                result.update((oad, exc) for oad in batch)
-    for oad, value in result.items():
-        print('冻结配置列', chip, f'50{subclass:02X}0200', stamp, oad, value, flush=True)
+
+def _entries(entries):
+    result = []
+    for period, oad, depth in entries:
+        if any(type(n) is not int or not 0 <= n <= 65535 for n in (period, depth)):
+            raise ValueError('冻结周期和保存次数应为0..65535整数')
+        result.append((period, p.oad_bytes(oad).hex().upper(), depth))
+    if len({row[1] for row in result}) != len(result):
+        raise ValueError('冻结关联OAD重复')
     return result
 
 
-
-def configured_boundary(meter, subclass, start):
-    """按公开配置确定触发时刻；不改费率套号、冻结对象或结算参数。"""
-    if subclass == 0:
-        return start.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
-    if subclass == 3:
-        return start.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
-    if subclass == 4:
-        return start.replace(hour=0, minute=0, second=0, microsecond=0) + datetime.timedelta(days=1)
-    if subclass in (5, 6, 0x11):
-        dates = [(0, 1, None)]
-        if subclass in (5, 0x11):
-            oad = '41160200' if subclass == 5 else '401A0203'
-            data = meter.read(oad, chip='管理芯')
-            if data[0] != 1:
-                raise ProtocolError(f'{oad}结算配置应为数组：{data}')
-            dates = []
-            for i, (tag, row) in enumerate(data[1]):
-                expected = 2 if subclass == 5 else 3
-                if tag != 2 or len(row) != expected or any(x[0] != 0x11 for x in row):
-                    raise ProtocolError(f'{oad}结算日期结构异常：{row}')
-                fields = [x[1] for x in row]
-                if subclass == 5:
-                    day, hour = fields
-                    month = None
-                else:
-                    month, day, hour = fields
-                    if not 1 <= month <= 12:
-                        if i != 0:
-                            continue
-                        month = None
-                if 0 <= hour <= 23 and 1 <= day <= 28:
-                    dates.append((hour, day, month))
-            if not dates:
-                if subclass == 5:
-                    dates = [(0, 1, None)]
-                else:
-                    raise ReadError(f'{oad}没有有效阶梯结算日期，当前配置不触发阶梯结算')
-        candidates = []
-        for offset in range(25):
-            months = start.year * 12 + start.month - 1 + offset
-            year, month0 = divmod(months, 12)
-            for hour, day, month in dates:
-                if month is None or month == month0+1:
-                    candidate = datetime.datetime(year, month0+1, day, hour)
-                    if candidate > start:
-                        candidates.append(candidate)
-        if not candidates:
-            raise ReadError('未取得有效结算边界')
-        return min(candidates)
-    if subclass in (8, 9, 10, 11):
-        oad = f'40{subclass:02X}0200'
-        left = meter.read(oad, chip='管理芯')
-        right = meter.read(oad, chip='计量芯')
-        if left != right or left[0] != 0x1C or not isinstance(left[1], str):
-            raise ReadError(f'{oad}双芯未配置相同有效切换时刻：{left} / {right}')
-        boundary = datetime.datetime.strptime(left[1], '%Y-%m-%d %H:%M:%S')
-        if boundary <= start:
-            raise ReadError(f'{oad}切换时刻已经过去，无法证明新增冻结')
-        return boundary
-    raise ValueError(f'未知冻结类{subclass}')
-
-
-
-
-def wait_record(meter, name, subclass, stamp, energy, *, timeout=95):
-    # 只读本次触发的时标；历史记录不会冒充本次数据。
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            rows = meter.read_record(subclass, (), stamp=stamp, chip='管理芯')
-        except ProtocolError as exc:
-            # 写库期间旧记录或未初始化时标可能暂时返回；完整回帧仍在日志中。
-            if str(exc) not in ('指定时标读取返回了其它时标', '记录序号或时标类型错误'):
-                raise
-            # 有些冻结记录的时标筛选会返回最新旧记录；改按位置读取，
-            # 使用设备实际返回的最新时标继续采集，避免把可读记录丢掉。
-            try:
-                latest = meter.read_record(subclass, (), pos=1, chip='管理芯')
-            except ProtocolError:
-                latest = []
-            if latest and latest[0]['stamp'] >= stamp:
-                actual_stamp = latest[0]['stamp']
-                print('指定时标未命中，改读最新记录：', name,
-                      '目标=', stamp, '实际=', actual_stamp, flush=True)
-                collect_record_energy(meter, name, subclass, energy,
-                                      stamp=actual_stamp)
-                return True
-            print('目标记录暂未就绪：', name, str(exc), flush=True)
-            time.sleep(3)
-            continue
-        if rows:
-            print('本次冻结记录：', name, rows, flush=True)
-            collect_record_energy(meter, name, subclass, energy, stamp=stamp)
-            return True
-        time.sleep(3)
-    print('本次时标未读到记录：', name, stamp, flush=True)
-    return False
-
-
-def write_parameter(meter, oad, value):
-    dar = meter.write(oad, value, chip='管理芯')
-    print('写参数：', oad, 'DAR=', dar, flush=True)
-    if dar != 0:
-        raise RuntimeError(f'{oad}配置被拒绝，DAR={dar}，本类触发停止')
-    print('参数回读：', oad, meter.read(oad, '管理芯'), flush=True)
-
-
-def collect_freezes(meter, freezes, energy):
-    for name, subclass in freezes:
-        if subclass == 2:  # 前面的精度采集已经自然触发分钟冻结。
-            continue
-        saved = None
-        try:
-            now = datetime.datetime.strptime(meter.read_clock('管理芯'), '%Y-%m-%d %H:%M:%S')
-            if subclass in (3, 6):
-                # 既有记录可能在拨回后的表钟之后；选取其后的新边界。
-                try:
-                    latest = meter.read_record(subclass, (), chip='管理芯')
-                    print('触发前最新记录：', name, latest, flush=True)
-                    if latest:
-                        now = max(now, datetime.datetime.strptime(latest[0]['stamp'], '%Y-%m-%d %H:%M:%S'))
-                except ProtocolError as exc:
-                    print('触发前记录读取异常：', name, str(exc), flush=True)
-            if subclass == 0:
-                stamp = now.replace(second=0).strftime('%Y-%m-%d %H:%M:%S')
-                dar = trigger_instant(meter)
-                print('触发瞬时冻结：DAR=', dar, flush=True)
-                if dar != 0:
-                    continue
-            else:
-                if subclass in (8, 9, 10, 11):
-                    switch = f'40{subclass:02X}0200'
-                    # 备份表写成当前表，触发切换时保持当前内容不变。
-                    pairs = {'8': [('40140200', '40150200')],
-                             '9': [(f'401602{i:02X}', f'401702{i:02X}') for i in range(1, 9)],
-                             '10': [('40180300', '40190300')],
-                             '11': [('401A0200', '401B0200')]}[str(subclass)]
-                    saved = meter.snapshot(chips=(), parameters=
-                        tuple(('管理芯', oad) for oad in [switch] + [b for _, b in pairs]))
-                    boundary = now.replace(second=0) + datetime.timedelta(minutes=3)
-                    for current, backup in pairs:
-                        write_parameter(meter, backup, meter.read(current, '管理芯'))
-                    write_parameter(meter, switch, (0x1C, boundary.strftime('%Y-%m-%d %H:%M:%S')))
-                elif subclass == 17:
-                    # 原日期可能全99；通过公开698接口尝试配置每月1日0时。
-                    saved = meter.snapshot(chips=(), parameters=(('管理芯', '401A0200'),))
-                    table = saved['parameters']['管理芯', '401A0200']
-                    fields = list(table[1])
-                    fields[2] = (1, [(2, [(0x11, 99), (0x11, 1), (0x11, 0)])] * 4)
-                    write_parameter(meter, '401A0200', (2, fields))
-                    boundary = configured_boundary(meter, subclass, now)
-                elif subclass == 5:
-                    saved = meter.snapshot(chips=(), parameters=(('管理芯', '41160200'),))
-                    write_parameter(meter, '41160200', (1, [
-                        (2, [(0x11, 1), (0x11, 0)]),
-                        (2, [(0x11, 99), (0x11, 99)]),
-                        (2, [(0x11, 99), (0x11, 99)])]))
-                    boundary = configured_boundary(meter, subclass, now)
-                else:
-                    boundary = configured_boundary(meter, subclass, now)
-                stamp = boundary.strftime('%Y-%m-%d %H:%M:%S')
-                print('触发跨界：', name, meter.cross_time(boundary, chip='计量芯'), flush=True)
-            wait_record(meter, name, subclass, stamp, energy)
-        except (ValueError, TimeoutError, RuntimeError) as exc:
-            print('管理芯冻结采集异常：', name, type(exc).__name__, str(exc), flush=True)
-        finally:
-            if saved is not None:
-                # 先恢复备份表，最后恢复切换日期，避免恢复过程中意外切换。
-                saved['parameters'] = dict(reversed(list(saved['parameters'].items())))
-                for label, _, detail in meter.restore(saved):
-                    print('恢复回读：', label, detail, flush=True)
-
-
-
-def trigger_instant(meter, delay=0, chip='管理芯', *, timeout=3.0, quiet=False):
-    """公开698瞬时冻结动作，返回设备DAR。"""
-    method = {'omd': p698.OMD_IMMEDIATE_FREEZE, 'parameter': (p698.D_LongUnsigned, 0)}
-    return meter.action(method['omd'], delay, type_tag=method['parameter'][0],
-                        chip=chip, timeout=timeout, quiet=quiet)
-
-
-def collect_record_energy(meter, name, subclass, energy, *, stamp):
-    rows = meter.read_energy_digits(energy, freeze=subclass, stamp=stamp)
-    reference = {}
-    if subclass == 2:
-        config = meter.freeze_config(2, '计量芯')
-        selected = [item for item in config if item[1][:4] in energy
-                    and (int(item[1][4:6], 16) & 31) == 8
-                    and item[1][-2:] == '01']
-        print('计量芯分钟冻结配置：', config, flush=True)
-        values = configured_records(meter, '计量芯', 2, selected, stamp)
-        reference = {key[:4]: value for key, value in values.items()}
-    from decimal import Decimal
-    for row in rows:
-        row['电类'] = energy[row['oi']]
-        row['时标'] = stamp
-        row['冻结类型'] = name
-        other = reference.get(row['oi']) if row['slot'] == 1 else None
-        row['metering_energy_6'] = other
-        own = row['energy_6_composed']
-        row['difference'] = own - other if isinstance(own, Decimal) and isinstance(other, Decimal) else None
-        print('冻结精度数据：', row, flush=True)
+def _decode_config(address, raw, diagnostics):
+    if raw[0] != p.D_Array:
+        raise p.ProtocolError('冻结配置应为array')
+    rows = []
+    for tag, row in raw[1]:
+        if tag != p.D_Struct or len(row) != 3 or [x[0] for x in row] != [0x12, 0x51, 0x12]:
+            raise p.ProtocolError('冻结配置结构错误')
+        rows.append((row[0][1], f'{row[1][1]:08X}', row[2][1]))
     return rows
+
+
+@recorded
+def read_config(meter, subclass=2, *, chip='管理芯', timeout=3.0, quiet=False):
+    return operations.operation(meter, 'read', f'50{_subclass(subclass):02X}0300',
+        chip=chip, timeout=timeout, quiet=quiet, decoder=_decode_config)
+
+
+@recorded
+def write_config(meter, subclass, entries, *, channel=None, timetag=None,
+                 chip='管理芯', timeout=3.0, quiet=False):
+    """回读确认，遇到失败停止后续修改；保留部分修改及回读证据。"""
+    subclass = _subclass(subclass)
+    entries = _entries(entries)
+    if channel is not None and (type(channel) is not int or not 0 <= channel <= 7):
+        raise ValueError('通道应为0..7整数')
+    before = read_config(meter, subclass, chip=chip, timeout=timeout, quiet=quiet)
+    steps = [before]
+    data = dict(before=before, requested=entries, readback=None, unchanged=None, readback_equal=None)
+    if operations.failed(before) or before['decoded'] is None:
+        return operations.collection(data, steps, stopped=True, reason='未取得原冻结配置')
+    selected = lambda row: channel is None or int(row[1][4:6], 16) >> 5 == channel
+    original = before['decoded']
+    wanted = [row for row in entries if selected(row)]
+    expected = [row for row in original if not selected(row)] + wanted
+    data['requested'] = expected
+    if sorted(original) == sorted(expected):
+        data.update(unchanged=True, readback=before, readback_equal=True)
+        return operations.collection(data, steps)
+    data['unchanged'] = False
+    commands = []
+    if subclass == 2:
+        value = (p.D_Array, [(p.D_Struct, [(0x12, period), (0x51, int(oad, 16)), (0x12, depth)])
+                             for period, oad, depth in expected])
+        commands.append(('write', '50020300', value))
+    else:
+        commands += [('action', p.compose_oad(0x5000 + subclass, 5), (0x51, int(oad, 16)))
+                     for row in original if selected(row) for oad in [row[1]]]
+        commands += [('action', p.compose_oad(0x5000 + subclass, 4),
+                      (2, [(0x12, period), (0x51, int(oad, 16)), (0x12, depth)]))
+                     for period, oad, depth in wanted]
+    stopped = False
+    for service, address, value in commands:
+        step = operations.operation(meter, service, address, value, chip=chip,
+                                    timetag=timetag, timeout=timeout, quiet=quiet)
+        steps.append(step)
+        if operations.failed(step):
+            stopped = True
+            break
+    actual = read_config(meter, subclass, chip=chip, timeout=timeout, quiet=quiet)
+    steps.append(actual)
+    data['readback'] = actual
+    if not operations.failed(actual) and actual['decoded'] is not None:
+        data['readback_equal'] = sorted(actual['decoded']) == sorted(expected)
+    stopped |= data['readback_equal'] is not True
+    return operations.collection(data, steps, stopped=stopped,
+                                 reason='配置修改或回读失败' if stopped else None)
+
+
+@recorded
+def configure_freeze(meter, kind, *, period=None, depth=None, oads=objects.BASIC_ENERGY_OADS,
+                     chip='管理芯', channel=None, keep_measurements=True,
+                     rollback_on_error=True, timetag=None, timeout=3.0, quiet=False):
+    if channel is not None and (type(channel) is not int or not 0 <= channel <= 7):
+        raise ValueError('通道应为0..7整数')
+    if any(value is not None and (type(value) is not int or not 0 <= value <= 65535)
+           for value in (period, depth)):
+        raise ValueError('冻结周期和保存次数应为0..65535整数')
+    subclasses = (kind,) if type(kind) is int else tuple(kind)
+    if not subclasses:
+        raise ValueError('冻结子类不能为空')
+    for sub in subclasses:
+        _subclass(sub)
+    oads = tuple(p.oad_bytes(key).hex().upper() for key in oads)
+    steps, originals, plans = [], {}, {}
+    data = dict(configs={}, rollback={})
+    for sub in subclasses:
+        original = read_config(meter, sub, chip=chip, timeout=timeout, quiet=quiet)
+        steps.append(original)
+        if operations.failed(original) or original['decoded'] is None:
+            return operations.collection(data, steps, stopped=True, reason='原配置读取失败')
+        originals[sub] = original['decoded']
+        selected = [r for r in original['decoded'] if channel is None or int(r[1][4:6], 16) >> 5 == channel]
+        if not selected and (period is None or depth is None):
+            raise ValueError('原配置为空，需明确周期和保存次数')
+        prd, dep = (selected[0][0] if period is None else period), (selected[0][2] if depth is None else depth)
+        keys = oads if channel is None else tuple(f'{(int(k, 16) & ~0xE000) | (channel << 13):08X}' for k in oads)
+        rows = [(prd, key, dep) for key in keys]
+        if keep_measurements:
+            rows += [(prd, key, dep) for _, key, _ in selected if key[:2] not in ('00', '01', '02') and key not in keys]
+        plans[sub] = _entries(rows)
+    changed = []
+    for sub in subclasses:
+        result = write_config(meter, sub, plans[sub], chip=chip, channel=channel,
+                              timetag=timetag, timeout=timeout, quiet=quiet)
+        steps.extend(result['steps'])
+        data['configs'][str(sub)] = result
+        if result['data']['unchanged'] is not True:
+            changed.append(sub)
+        if result['stopped']:
+            if rollback_on_error:
+                for old in reversed(changed):
+                    restored = write_config(meter, old, originals[old], chip=chip,
+                        timetag=timetag, timeout=timeout, quiet=quiet)
+                    data['rollback'][str(old)] = restored
+                    steps.extend(restored['steps'])
+            return operations.collection(data, steps, stopped=True, reason='冻结配置失败，恢复详情见rollback')
+    return operations.collection(data, steps)
+
+
+@recorded
+def set_minute_period(meter, period, *, chip='管理芯', channel=0, timetag=None, timeout=3.0, quiet=False):
+    if type(period) is not int or not 1 <= period <= 60:
+        raise ValueError('分钟周期应为1..60整数')
+    if type(channel) is not int or not 0 <= channel <= 7:
+        raise ValueError('通道应为0..7整数')
+    before = read_config(meter, 2, chip=chip, timeout=timeout, quiet=quiet)
+    if operations.failed(before) or before['decoded'] is None:
+        return operations.collection(None, [before], stopped=True, reason='分钟配置读取失败')
+    selected = [(period, oad, depth) for _, oad, depth in before['decoded'] if int(oad[4:6], 16) >> 5 == channel]
+    if not selected:
+        raise ValueError('指定分钟通道没有原配置')
+    result = write_config(meter, 2, selected, chip=chip, channel=channel,
+                          timetag=timetag, timeout=timeout, quiet=quiet)
+    result['steps'].insert(0, before)
+    return result
+
+
+@recorded
+def trigger_instant(meter, delay=0, *, chip='管理芯', timetag=None, timeout=3.0, quiet=False):
+    return operations.operation(meter, 'action', objects.OMD_IMMEDIATE_FREEZE,
+                                (p.D_LongUnsigned, delay), chip=chip, timetag=timetag,
+                                timeout=timeout, quiet=quiet)
+
+
+@recorded
+def read_record(meter, subclass, oads=(), *, pos=1, stamp=None, compact=False,
+                chip='管理芯', timeout=3.0, quiet=False):
+    address = f'50{_subclass(subclass):02X}0200' if type(subclass) is int else subclass
+    columns = tuple(dict.fromkeys(('20230200', '20210200',
+                                  *(p.oad_bytes(key).hex().upper() for key in oads))))
+    if stamp is not None:
+        if not isinstance(stamp, str):
+            raise ValueError('冻结时标应为YYYY-MM-DD HH:MM:SS字符串')
+        datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+    rsd = (1, ('20210200', (0x1C, stamp))) if stamp is not None else (9, pos)
+    step = operations.read_records(meter, address, rsd=rsd, rcsd=[(0, key) for key in columns],
+        compact=compact, chip=chip, timeout=timeout, quiet=quiet)
+    if operations.failed(step):
+        return step
+    try:
+        response = step['response']
+        if response['columns'] != list(columns):
+            raise p.ProtocolError('记录应答列与选择列不一致')
+        rows = []
+        for values in response['rows']:
+            seq, clock = values['20230200'], values['20210200']
+            if (seq[0] != 6 or type(seq[1]) is not int or clock[0] != 0x1C
+                    or not isinstance(clock[1], str)):
+                raise p.ProtocolError('记录序号或时标类型错误')
+            datetime.strptime(clock[1], '%Y-%m-%d %H:%M:%S')
+            if stamp is not None and clock[1] != stamp:
+                raise p.ProtocolError('指定时标读取返回了其它时标')
+            rows.append(dict(seq=seq[1], stamp=clock[1], values={key: values[key] for key in columns[2:]}))
+        step['decoded'] = rows
+    except (ValueError, KeyError, TypeError, IndexError) as exc:
+        step['decoded'] = None
+        step['diagnostics'].append(dict(kind='record_structure', message=str(exc)))
+    return step
+
+
+@recorded
+def read_record_values(meter, subclass, oads=(), *, pos=1, stamp=None, scales=None,
+                       metadata=None, compact=False, chip='管理芯', timeout=3.0, quiet=False):
+    step = read_record(meter, subclass, oads, pos=pos, stamp=stamp, compact=compact,
+                       chip=chip, timeout=timeout, quiet=quiet)
+    if operations.failed(step):
+        return operations.collection(None, [step], stopped=True, reason='冻结记录读取失败')
+    meta = operations.read_metadata(meter, oads, scales=scales, chip=chip, timeout=timeout, quiet=quiet) if metadata is None and step['decoded'] else operations.collection(metadata or {})
+    rows = [dict(seq=row['seq'], stamp=row['stamp'],
+                 items=operations._items(row['values'], meta['data'], scales)) for row in step['decoded']]
+    return operations.collection(rows, [step] + meta['steps'])
+
+
+@recorded
+def configured_records(meter, subclass, config, stamp, *, raw=False, chip='管理芯', timeout=3.0, quiet=False):
+    groups, fields, steps = {}, {}, []
+    for _, key, _ in _entries(config):
+        groups.setdefault(int(key[4:6], 16) >> 5, []).append(key)
+    for keys in groups.values():
+        keys = list(dict.fromkeys(keys))
+        for start in range(0, len(keys), 6):
+            batch = keys[start:start + 6]
+            if raw:
+                result = read_record(meter, subclass, batch, stamp=stamp, chip=chip, timeout=timeout, quiet=quiet)
+                steps.append(result)
+                rows = result['decoded'] if not operations.failed(result) else None
+                values = rows[0]['values'] if rows else {}
+                if operations.failed(result):
+                    values = {key: p.ReadError(str(result['error'] or result['diagnostics'] or
+                        p.dar_reason(result['dar'])), result['dar']) for key in batch}
+            else:
+                result = read_record_values(meter, subclass, batch, stamp=stamp, chip=chip, timeout=timeout, quiet=quiet)
+                steps.extend(result['steps'])
+                rows = result['data']
+                values = operations.value_map(operations.collection(dict(items=rows[0]['items']))) if rows else {}
+                if result['stopped']:
+                    failure = next((step for step in result['steps'] if operations.failed(step)), None)
+                    values = {key: p.ReadError(result['reason'], failure['dar'] if failure else None) for key in batch}
+            fields.update({key: values.get(key) for key in batch})
+    return operations.collection(fields, steps)
+
+
+@recorded
+def read_values(meter, subclass, oads, *, slots=None, stamp=None, pos=1, scales=None,
+                compact=False, chip='管理芯', timeout=3.0, quiet=False):
+    """按显式列或费率槽读取冻结工程量，返回items及所有记录/倍率应答。"""
+    scales = operations.normalize_scales(scales)
+    keys = [p.oad_bytes(key).hex().upper() for key in oads]
+    indexes = energy.slot_indexes(meter, slots, chip=chip, timeout=timeout, quiet=quiet) if slots is not None else operations.collection(None)
+    if indexes['stopped']:
+        return indexes
+    if slots is not None:
+        expanded = {key: [key[:6] + f'{idx:02X}' for idx in indexes['data']] for key in keys}
+        scales = {slot: scales[key] for key, group in expanded.items() if scales and key in scales for slot in group}
+        keys = list(dict.fromkeys(slot for group in expanded.values() for slot in group))
+    steps, items = list(indexes['steps']), {}
+    for start in range(0, len(keys), 6):
+        batch = keys[start:start + 6]
+        result = read_record_values(meter, subclass, batch, stamp=stamp, pos=pos, scales=scales,
+            compact=compact, chip=chip, timeout=timeout, quiet=quiet)
+        steps.extend(result['steps'])
+        if result['data']:
+            items.update(result['data'][0]['items'])
+        else:
+            items.update({key: value_item(key, None, None, diagnostics=[dict(kind='missing_record',
+                message=result['reason'] or '未找到指定冻结记录')]) for key in batch})
+    return operations.collection(dict(items=items), steps)
+
+
+@recorded
+def read_energy_digits(meter, subclass, ois=None, *, slots='all', digits=(2, 4), include_tail=True,
+                       stamp=None, pos=1, chip='管理芯', timeout=3.0, quiet=False):
+    ois = energy.energy_ois(ois)
+    indexes = energy.slot_indexes(meter, slots, chip=chip, timeout=timeout, quiet=quiet)
+    if indexes['stopped']:
+        return indexes
+    keys = energy.digit_keys(ois, indexes['data'], digits, include_tail)
+    items, sources, steps = {}, {}, list(indexes['steps'])
+    for start in range(0, len(keys), 6):
+        batch = keys[start:start + 6]
+        result = read_record_values(meter, subclass, batch, stamp=stamp, pos=pos,
+            scales={key: 0 for key in batch if key[4:6] == '06'}, chip=chip, timeout=timeout, quiet=quiet)
+        steps.extend(result['steps'])
+        rows = result['data']
+        for key in batch:
+            items[key] = rows[0]['items'][key] if rows else value_item(key, None, None,
+                diagnostics=[dict(kind='missing_record', message=result['reason'] or '未返回记录')])
+            sources[key] = result['steps']
+    return operations.collection(energy.digit_rows(ois, indexes['data'], items, sources), steps)
+
+
+def configured_boundary(subclass, start, *, parameters=None):
+    """纯计算；缺少有效配置时抛错，无默认结算日期替代。"""
+    parameters = parameters or {}
+    start = datetime.strptime(start, '%Y-%m-%d %H:%M:%S') if isinstance(start, str) else start
+    if subclass == 0:
+        return start.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    if subclass == 2:
+        period = parameters['minute_period']
+        if type(period) is not int or not 1 <= period <= 60:
+            raise ValueError('分钟周期应为1..60整数')
+        return start.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=(start.minute // period + 1) * period)
+    if subclass == 3:
+        return start.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    if subclass == 4:
+        return start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    if subclass in (8, 9, 10, 11):
+        left, right = parameters[f'40{subclass:02X}0200']
+        if left != right or left[0] != 0x1C or not isinstance(left[1], str):
+            raise p.ReadError('双芯未配置相同有效切换时刻')
+        target = datetime.strptime(left[1], '%Y-%m-%d %H:%M:%S')
+        if target <= start:
+            raise p.ReadError('切换时刻已经过去')
+        return target
+    dates = [(0, 1, None)] if subclass == 6 else []
+    if subclass in (5, 17):
+        raw = parameters['41160200' if subclass == 5 else '401A0203']
+        if raw[0] != 1:
+            raise p.ProtocolError('结算日期应为array')
+        for tag, row in raw[1]:
+            if tag != 2 or len(row) != (2 if subclass == 5 else 3) or any(t != 0x11 for t, _ in row):
+                raise p.ProtocolError('结算日期结构错误')
+            fields = [v for _, v in row]
+            month, day, hour = (None, *fields) if subclass == 5 else fields
+            if month == 99 and subclass == 17:
+                month = None
+            if (month is None or 1 <= month <= 12) and 1 <= day <= 28 and 0 <= hour <= 23:
+                dates.append((hour, day, month))
+    if not dates:
+        raise p.ReadError('没有有效冻结边界配置')
+    candidates = []
+    for offset in range(25):
+        year, month = divmod(start.year * 12 + start.month - 1 + offset, 12)
+        for hour, day, selected_month in dates:
+            if selected_month is None or selected_month == month + 1:
+                target = datetime(year, month + 1, day, hour)
+                if target > start:
+                    candidates.append(target)
+    if not candidates:
+        raise p.ReadError('没有未来冻结边界')
+    return min(candidates)

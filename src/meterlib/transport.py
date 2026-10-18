@@ -3,13 +3,20 @@
 import os
 import time
 import importlib
+import uuid
 
-from common import faultlog
+from common import faultlog, events
 
 
 __all__ = ["PortselError", "list_ports", "candidates", "describe", "pick",
            "RawCom", "exchange_bytes", "write_bytes", "read_bytes", "open_com", "set_probe", "probe_installed",
-           "serial_settings", "set_baudrate"]
+           "serial_settings", "set_baudrate", "log_context", "DEFAULT_BAUD", "DEFAULT_BYTESIZE",
+           "DEFAULT_PARITY", "DEFAULT_STOPBITS"]
+
+DEFAULT_BAUD = 9600  # 库默认波特率，调用方可以覆盖。
+DEFAULT_BYTESIZE = 8  # 默认数据位。
+DEFAULT_PARITY = "E"  # 默认偶校验。
+DEFAULT_STOPBITS = 1  # 默认停止位。
 
 # match 里认得的键。多写一个键 = 拼错一个键而**静默不筛**, 故这里点名校验(见 candidates)。
 _KEYS = ("vid", "pid", "serial", "desc")
@@ -126,104 +133,131 @@ def pick(match, ports=None):
 #     read(n)               读至多 n 字节(可以立刻返回空 —— 由调用方轮询)
 #     close()               关
 # 协议层(698 / 645)只认这五个, 不认"串口"这个名字。加 IIC / SPI 就是照它实现一个新类。
-_PARITY = None                      # 首次用到时从 serial 取(见 _parity)
-_COM_CACHE = []                     # 进程内缓存: 自动识别的结果(见 `_resolve_com` 的 ⚠)
-_HANDSHAKE_TIMEOUT = 2.0            # 握手等应答的上限(秒)
+_HANDSHAKE_TIMEOUT = 2.0  # 默认目标探活预算，单位秒。
 
 
-def _parity_map():
-    """parity 字母 → pyserial 常量。延迟取: 本模块的"选口"半边不该因为没装 pyserial 就 import 不了。"""
-    global _PARITY
-    if _PARITY is None:
-        import serial
-        _PARITY = {"E": serial.PARITY_EVEN, "O": serial.PARITY_ODD, "N": serial.PARITY_NONE}
-    return _PARITY
+def _serial_kw(baud=DEFAULT_BAUD, *, bytesize=DEFAULT_BYTESIZE,
+               parity=DEFAULT_PARITY, stopbits=DEFAULT_STOPBITS):
+    import serial
+    if type(baud) is not int or baud <= 0:
+        raise ValueError('波特率使用正整数bps')
+    if type(bytesize) is not int or bytesize not in serial.SerialBase.BYTESIZES:
+        raise ValueError('数据位应为5、6、7或8')
+    if not isinstance(parity, str) or parity.upper() not in serial.SerialBase.PARITIES:
+        raise ValueError('校验应为N、E、O、M或S')
+    if type(stopbits) not in (int, float) or stopbits not in serial.SerialBase.STOPBITS:
+        raise ValueError('停止位应为1、1.5或2')
+    return dict(baudrate=baud, bytesize=bytesize, parity=parity.upper(),
+                stopbits=stopbits, timeout=0.05, write_timeout=2)
 
 
-class RawCom:
-    """pyserial 打不开/SetCommState 卡死时的 ctypes 直连 COM(实测 bench 曾 wedge).
-    与 pyserial 暴露给 exchange_bytes 的接口一致: in_waiting/write/flush/read/close.
-    端口线路参数假设外部已配好(本表 8E1, CP210x 桥). 仅 Windows."""
-    _PURGE = 0x000A          # PURGE_RXABORT | PURGE_RXCLEAR
+class RawCom:  # Windows同步COM通道；DCB和常量复用pySerial的Win32声明。
+    _PURGE = 0x000A  # PURGE_RXABORT | PURGE_RXCLEAR
 
-    def __init__(self, port=None):
+    def __init__(self, port, baud=DEFAULT_BAUD, *, bytesize=DEFAULT_BYTESIZE,
+                 parity=DEFAULT_PARITY, stopbits=DEFAULT_STOPBITS):
         import ctypes
-        port = port or _resolve_com()
+        settings = _serial_kw(baud, bytesize=bytesize, parity=parity, stopbits=stopbits)
         if os.name != "nt":
-            raise OSError("RawCom 仅在 Windows 可用")
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.CreateFileW.restype = ctypes.c_void_p
-        k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
-                                  ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
-        k.SetCommTimeouts.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        k.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
-                               ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
-        k.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
-                                ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
-        k.PurgeComm.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        k.CloseHandle.argtypes = [ctypes.c_void_p]
-        self._k = k
-        self._ct = ctypes
-        h = k.CreateFileW("\\\\.\\" + port, 0xC0000000, 0, None, 3, 0, None)
-        if h in (0, ctypes.c_void_p(-1).value):
-            raise OSError("RawCom CreateFileW(%s) err=%d" % (port, ctypes.get_last_error()))
-        self.h = h
+            raise OSError("RawCom仅在Windows可用")
+        from serial import win32 as w
+        self._ct, self._w = ctypes, w
+        self._flush = ctypes.WinDLL('kernel32', use_last_error=True).FlushFileBuffers
+        self._flush.argtypes, self._flush.restype = [ctypes.c_void_p], ctypes.c_int
+        self.port, self.raw_com = port, True
+        self._closed = True
+        self.h = w.CreateFile("\\\\.\\" + port, w.GENERIC_READ | w.GENERIC_WRITE,
+                              0, None, w.OPEN_EXISTING, 0, None)
+        if self.h in (None, 0, w.INVALID_HANDLE_VALUE):
+            raise ctypes.WinError()
         self._closed = False
-        self.raw_com = True   # 供冒烟/调用方探测: 本对象为 ctypes 直连而非 pyserial
-        self.port = port      # 记下开的哪个口: 运行日志要凭它写"这一轮开的是什么串口"那行
-        # ReadIntervalTimeout=MAXDWORD 其余0 => 非阻塞: 有数据立即回, 无数据立即返回空(由调用方轮询)
-        ct = (ctypes.c_uint32 * 5)(0xFFFFFFFF, 0, 0, 0, 0)
-        k.SetCommTimeouts(h, ct)
+        try:
+            dcb = w.DCB()
+            dcb.DCBlength = ctypes.sizeof(dcb)
+            if not w.GetCommState(self.h, ctypes.byref(dcb)):
+                raise ctypes.WinError()
+            dcb.BaudRate, dcb.ByteSize = settings['baudrate'], settings['bytesize']
+            dcb.Parity = {'N': w.NOPARITY, 'E': w.EVENPARITY, 'O': w.ODDPARITY,
+                          'M': w.MARKPARITY, 'S': w.SPACEPARITY}[settings['parity']]
+            dcb.StopBits = {1: w.ONESTOPBIT, 1.5: w.ONE5STOPBITS, 2: w.TWOSTOPBITS}[stopbits]
+            dcb.fBinary, dcb.fParity = 1, int(settings['parity'] != 'N')
+            dcb.fOutxCtsFlow = dcb.fOutxDsrFlow = dcb.fDsrSensitivity = 0
+            dcb.fOutX = dcb.fInX = dcb.fNull = dcb.fErrorChar = dcb.fAbortOnError = 0
+            dcb.fDtrControl, dcb.fRtsControl = w.DTR_CONTROL_ENABLE, w.RTS_CONTROL_ENABLE
+            if not w.SetCommState(self.h, ctypes.byref(dcb)):
+                raise ctypes.WinError()
+            actual = w.DCB()
+            actual.DCBlength = ctypes.sizeof(actual)
+            if not w.GetCommState(self.h, ctypes.byref(actual)):
+                raise ctypes.WinError()
+            if (actual.BaudRate, actual.ByteSize, actual.Parity, actual.StopBits, actual.fParity) != (
+                    dcb.BaudRate, dcb.ByteSize, dcb.Parity, dcb.StopBits, dcb.fParity):
+                raise OSError('RawCom线路参数回读与请求不符')
+            timeouts = w.COMMTIMEOUTS()
+            timeouts.ReadIntervalTimeout = w.MAXDWORD  # 非阻塞读取，由事务层管理收包预算。
+            timeouts.WriteTotalTimeoutConstant = int(settings['write_timeout'] * 1000)
+            if not w.SetCommTimeouts(self.h, ctypes.byref(timeouts)):
+                raise ctypes.WinError()
+            self.baudrate, self.bytesize = actual.BaudRate, actual.ByteSize
+            self.parity, self.stopbits = settings['parity'], settings['stopbits']
+        except BaseException as error:
+            try:
+                self.close()
+            except Exception as close_error:
+                error.add_note('RawCom关闭失败: %s' % close_error)
+            raise
+
+    @property
+    def is_open(self):
+        return not self._closed
+
+    def _require_open(self):
+        if self._closed:
+            raise OSError('RawCom串口已关闭')
+
+    @property
+    def in_waiting(self):
+        self._require_open()
+        errors, stat = self._w.DWORD(), self._w.COMSTAT()
+        if not self._w.ClearCommError(self.h, self._ct.byref(errors), self._ct.byref(stat)):
+            raise self._ct.WinError()
+        return stat.cbInQue
 
     def read(self, n=1):
-        ctypes = self._ct
-        r = (ctypes.c_ubyte * n)(); got = ctypes.c_uint32(0)
-        if not self._k.ReadFile(self.h, r, n, ctypes.byref(got), None):
-            return b""
-        return bytes(r[:got.value])
+        self._require_open()
+        if type(n) is not int or n < 0:
+            raise ValueError('读取长度使用非负整数')
+        if not n:
+            return b''
+        buf, got = (self._ct.c_ubyte * n)(), self._w.DWORD()
+        if not self._w.ReadFile(self.h, buf, n, self._ct.byref(got), None):
+            raise self._ct.WinError()
+        return bytes(buf[:got.value])
 
     def write(self, b):
-        ctypes = self._ct
-        b = bytes(b)
-        buf = (ctypes.c_ubyte * len(b)).from_buffer_copy(b)
-        got = ctypes.c_uint32(0)
-        self._k.WriteFile(self.h, buf, len(b), ctypes.byref(got), None)
+        self._require_open()
+        data = bytes(b)
+        buf = (self._ct.c_ubyte * len(data)).from_buffer_copy(data)
+        got = self._w.DWORD()
+        if not self._w.WriteFile(self.h, buf, len(data), self._ct.byref(got), None):
+            raise self._ct.WinError()
         return got.value
 
     def flush(self):
-        pass
+        self._require_open()
+        if not self._flush(self.h):
+            raise self._ct.WinError()
 
     def reset_input_buffer(self):
-        self._k.PurgeComm(self.h, self._PURGE)
+        self._require_open()
+        if not self._w.PurgeComm(self.h, self._PURGE):
+            raise self._ct.WinError()
 
     def close(self):
         if not self._closed:
             self._closed = True
-            try:
-                self._k.CloseHandle(self.h)
-            except Exception:
-                pass
-
-
-def _serial_kw(baud=None):
-    """串口参数 —— **从装机卡带取**(2026-09-14 起)。
-
-    原先 `open_com` 把 9600/8/E/1 写死在函数体里, 而卡带声明的 `BAUD/PARITY/BYTESIZE/STOPBITS`
-    **没人吃** —— 改了卡带不生效, 又一处"两处落笔"。现在以卡带为准; 卡带缺那一项(或压根没卡带)
-    时用 645/698 的标准值 9600 8E1 —— 那是**函数默认值**, 不是第二份事实源(卡带在就一定以卡带为准)。
-    """
-    from common import machspec
-    import serial
-
-    def pick_(name, dflt):
-        v = machspec.get(name)
-        return dflt if v is None else v
-
-    return {"baudrate": int(baud if baud is not None else pick_("BAUD", 9600)),
-            "bytesize": int(pick_("BYTESIZE", 8)),
-            "parity": _parity_map().get(str(pick_("PARITY", "E")).upper(), serial.PARITY_EVEN),
-            "stopbits": int(pick_("STOPBITS", 1)),
-            "timeout": 0.05, "write_timeout": 2}
+            if not self._w.CloseHandle(self.h):
+                raise self._ct.WinError()
 
 
 def serial_settings(ser):
@@ -266,25 +300,18 @@ def set_baudrate(ser, baudrate):
     return change
 
 
+def log_context(ser, *, transaction_id=None, **fields):
+    """记录实际传输对象和端口；串口接线用途由脚本单独描述。"""
+    return dict(transport=getattr(ser, 'transport_kind', 'serial'),
+                port=getattr(ser, 'port', None), transaction_id=transaction_id, **fields)
+
+
 def exchange_bytes(ser, frame, wait=2.0, tag="", peer="", what="", quiet=False):
-    """发送一帧并收应答(至静默0.15s或超时)。返回字节串(含可能FE前导)。
+    """写入字节并收应答，至接收静默0.15s或超时；保留FE前导。
 
-    `quiet=True` ⇒ **只不打印** 那两行(轮询/快照用, 免刷屏)。
-    ⚠ `quiet` 关的是**给人看的那一路**, 事件流(`serial.tx`/`serial.rx`)**照发** —— 两路的分工见
-      common/events 模块头: 人读的可以少, 机器读的那一路缺一条就是缺一条证据。
-
-    ---- 人读那两行的字形(2026-09-18 定, 见 common/loglabel 模块头) ----
-    `[协议] [方向+对象] 功能名 帧长 帧体`, 发一行、收一行, 各带全套标签。
-
-    ⚠ **协议不是参数, 是帧自己的属性**(`loglabel.proto_of(frame)`)。所以这个函数里没有 `proto=`,
-      也没有任何机会把它标成两个协议 —— 发那一行与收那一行读的是同一个字段。
-      通用组帧器组的帧、手搓的帧没有这个属性 ⇒ 协议格整格省掉(那是"没标", 不是"标错")。
-    ⚠ **字形只有这一种**(2026-09-18 撤掉老的 `TX(20) tag: <HEX>`)。撤得掉是因为协议不再依赖
-      调用点传: 28 个发帧调用点一行不用改, 帧行上就带上了协议。全仓没有一处解析 `TX(`/`RX(`
-      (只有本函数打), 所以撤掉不牵动任何读日志的代码。
-    ⚠ `tag` **只管机器那一路**(事件流的 `tag` 字段), 不进人读的那一行。它历史上被当
-      "协议/动词/帧 id/地址"四种东西用过, 那是"帧行不标协议"的病根; 那些语义现在各有其位:
-      协议随帧走、对象是 `peer`、功能是 `what`、帧 id 归事件流的 `tag`。
+    quiet仅控制控制台帧播报，JSONL仍记录尝试、写入完成、异常和超时。
+    每次收发使用独立transaction_id，记录传输方式、端口、协议和调用方标签。
+    serial.tx仅证明底层write及flush完成；写异常的written为已知写入字节数。
     """
     from common import loglabel
     if wait <= 0:
@@ -292,28 +319,35 @@ def exchange_bytes(ser, frame, wait=2.0, tag="", peer="", what="", quiet=False):
     started = time.monotonic()
     deadline = started + wait
     proto = loglabel.proto_of(frame)
+    context = log_context(ser, transaction_id=uuid.uuid4().hex,
+                          protocol=proto, tag=tag, peer=peer, operation=what)
+    wire = dict(n=len(frame), hex=frame.hex(" ").upper())
+    events.emit('serial.tx.attempt', **context, **wire)
+    try:
+        write_bytes(ser, frame, deadline=deadline)
+    except Exception as exc:
+        events.emit('serial.tx.error', **context, **wire,
+                    written=getattr(exc, 'bytes_written', 0),
+                    error=dict(type=type(exc).__name__, message=str(exc)))
+        raise
+    events.emit('serial.tx', **context, **wire, state='written')
     if not quiet:
         print(loglabel.frame_line("发", frame, proto=proto, peer=peer, what=what))
-    # 事件流那一条(2026-09-17 立, 见 common/events 模块头): 上面那行 print **只排过版, 只够人看** ——
-    # 复盘 `5_2_overload` 那次失败时, "这一帧几点发的 / 发的是哪一帧"在 172 份日志里一个字都答不出来。
-    # ⚠ 三条不许动的规矩, 违反任何一条整轮就废(这一路跑在 `breakpoint.with_trigger` 的**后台线程**上,
-    #   主线程同时在等断点): ① **print 先、emit 后**, stdout 的次序与时序一个字都不许改;
-    #   ② 只组 dict + 一次写, 不加锁、不 sleep、不额外读串口; ③ 只记**手上已经有的**东西。
-    # 先问 `enabled()` 再打: `.hex(" ").upper()` 要逐字节拼串, 没绑事件流时那是白花的(events 模块头的用法)。
-    from common import events
-    if events.enabled():
-        events.emit("serial.tx", n=len(frame), tag=tag, hex=frame.hex(" ").upper())
-    write_bytes(ser, frame, deadline=deadline)
     buf = bytearray()
     last_rx = None
-    while time.monotonic() < deadline:
-        n = read_bytes(ser, 256)
-        if n:
-            buf += n
-            last_rx = time.monotonic()
-        elif last_rx is not None and time.monotonic() - last_rx >= 0.15:
-            break
-        time.sleep(min(0.02, max(0, deadline - time.monotonic())))
+    try:
+        while time.monotonic() < deadline:
+            n = read_bytes(ser, 256)
+            if n:
+                buf += n
+                last_rx = time.monotonic()
+            elif last_rx is not None and time.monotonic() - last_rx >= 0.15:
+                break
+            time.sleep(min(0.02, max(0, deadline - time.monotonic())))
+    except Exception as exc:
+        events.emit('serial.rx.error', **context, n=len(buf), hex=buf.hex(' ').upper() or None,
+                    error=dict(type=type(exc).__name__, message=str(exc)))
+        raise
     if not quiet:
         print(loglabel.frame_line("收", bytes(buf), proto=proto, peer=peer, what=what))
     # 收不到时 `hex=None`, **不是** `"(无应答)"` —— 这一路是给机器读的, `None` 才是可判的:
@@ -321,8 +355,11 @@ def exchange_bytes(ser, frame, wait=2.0, tag="", peer="", what="", quiet=False):
     # `waited` = **实际**等了多久(不是 `wait=` 那个上限) —— 「这一帧为什么慢」只有它答得了;
     # 使用单调时钟记录整笔收发耗时，避免系统校时影响超时预算。
     if events.enabled():
-        events.emit("serial.rx", n=len(buf), tag=tag, hex=buf.hex(" ").upper() or None,
-                waited=round(time.monotonic() - started, 3))
+        events.emit("serial.rx", **context, n=len(buf), hex=buf.hex(" ").upper() or None,
+                    unit='exchange', waited=round(time.monotonic() - started, 3))
+        if not buf:
+            events.emit('serial.rx.timeout', **context, n=0, hex=None,
+                        waited=round(time.monotonic() - started, 3))
     return bytes(buf)
 
 
@@ -376,7 +413,7 @@ def _require_probe():
 # =====================================================================================
 # 三之二、实测凭据 —— 这一次开出来的口, 是不是**当场问过表、表也答了**
 # =====================================================================================
-# 「这一轮是不是跑在真表上」原先只有一句自述(`trial._serial_note` 的"真串口"),
+# 「这一轮是不是跑在真表上」原先只有一句自述(`application.execution._serial_note` 的"真串口"),
 # 而那句话是**字**, 谁都能写。这里把它换成**当场从设备上读出来的东西**:
 #   · 桥的 VID:PID 与 USB 序列号 —— 从 `list_ports()` 现查, 桥不在位上查不到;
 #   · 探活那一帧的应答 —— `Session.read` 是**单播到本表地址**的读钟帧,
@@ -421,7 +458,7 @@ def _record_proof(device, ok, why):
 def proof_line():
     """凭据 → 日志头那一行(没有凭据就返回 None, **不编**)。
 
-    字形只在这里出一次: 写侧(`trial._serial_note`)、读侧(`runlog.real_run_of`)认的是同一串字。"""
+    字形只在这里出一次: 写侧(`application.execution._serial_note`)、读侧(`runlog.real_run_of`)认的是同一串字。"""
     p = live_proof()
     if not p:
         return None
@@ -431,153 +468,94 @@ def proof_line():
                p["probe_note"] or ("应了" if p["probe"] else "**没应答**")))
 
 
-def _probe_port(device, probe_fn):
-    """开 `device` 跑一次探活 → (bool, 说明)。开不了就是 False —— **不抛**(还要接着试别的候选)。
-
-    用完**立刻关**; 让 OS 把口还回去再让 `open_com` 正式开(Windows 上即刻重开同一 COM 偶发失败,
-    故关后小睡一下 —— 这一觉只花在自动识别这条路上, 显式传口的一条不走这里)。
-    """
+def _open_port(device, settings, raw):
     import serial
+    if raw:
+        return RawCom(device, settings['baudrate'], bytesize=settings['bytesize'],
+                      parity=settings['parity'], stopbits=settings['stopbits'])
     try:
-        ser = serial.Serial(device, **_serial_kw())
+        return serial.Serial(device, **settings)
+    except serial.SerialException as error:
+        if os.name != 'nt':
+            raise
+        try:
+            return RawCom(device, settings['baudrate'], bytesize=settings['bytesize'],
+                          parity=settings['parity'], stopbits=settings['stopbits'])
+        except Exception as fallback_error:
+            raise fallback_error from error
+
+
+def _probe_port(device, probe_fn, settings, raw=False):
+    ser = None
+    try:
+        ser = _open_port(device, settings, raw)
+        result = probe_fn(ser)
     except Exception as exc:
-        if os.name != "nt":
-            return False, "打不开: %s" % exc
-        try:
-            ser = RawCom(device)                 # 与 open_com 同款回退
-        except Exception as exc2:
-            return False, "打不开: %s" % exc2
-    try:
-        return probe_fn(ser)
+        result = False, str(exc)
     finally:
-        try:
-            ser.close()
-        except Exception:
-            pass
-        time.sleep(0.2)
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception as exc:
+                result = False, '关闭探活串口失败: %s' % exc
+            time.sleep(0.2)  # Windows关闭后稍候再重开同一端口。
+    return result
 
 
-def _resolve_com(probe=True):
-    """拿"本机该用哪个串口"。三级(口径与 `machine/win11_c07751.py` 的 `COM` 注释同一份):
-
-        ① 卡带**钉死**(`COM="COM3"`) → 就用它(人工逃生判定, 不筛)
-        ② 卡带**判据**(`COM=None`)   → 枚举筛 + 逐个探活 → **唯一**命中才返回
-        ③ **没装装机卡带**           → 抛(与 2026-09-10 起的口径一致: 不静默退回某个字面量)
-
-    ⚠ 0 候选 / 多候选 / 全探活失败 **一律抛**, 并把候选与每个候选的结果打出来 ——
-      **绝不"取第一个"** (那会把"确定错"换成"看着一样错")。
-    ⚠ 结果**进程内缓存**: 一轮跑里开两次口不该探两次(台面是同一块)。换了线请重开进程。
-    """
-    from common import machspec
-    if _COM_CACHE:
-        return _COM_CACHE[0]
-    try:
-        card = machspec.current()
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "说不了本机该用哪个串口: 没有装机卡带。\n"
-            "  ① 装卡带(见 machine/); ② 或者显式指定: open_com(\"COM3\")。\n(原错误: %s)" % exc)
-
-    pinned = getattr(card, "COM", None)
-    if pinned:
-        print("[串口] 卡带钉死 %s(跳过自动识别)" % pinned)
-        _COM_CACHE.append(pinned)
-        return pinned
-
-    match = getattr(card, "COM_MATCH", None) or {}
+def _resolve_com(match, probe, settings, raw):
     hits = candidates(match)
     if not hits:
-        msg = ("自动识别串口失败: 没有口满足判据 [%s]。\n"
-               "  ① USB-485 桥插好没有; ② 驱动装了没有(设备管理器里有没有 CP210x); "
-               "③ 或把 `machine/<机器名>.py` 的 `COM` 钉死。" % describe(match))
-        faultlog.record("SERIAL-PORT", subsystem="serial", text=msg,
-                   snapshot={"判据": describe(match), "候选数": 0},
-                   next_step="查 USB-485 桥与驱动; 或把卡带的 COM 钉死")
-        raise RuntimeError(msg)
-
+        msg = '自动识别串口失败: 没有口满足判据 [%s]' % describe(match)
+        faultlog.record('SERIAL-PORT', subsystem='serial', text=msg,
+                        snapshot={'判据': describe(match), '候选': []})
+        raise PortselError(msg)
     if not probe:
-        if len(hits) == 1:
-            print("[串口] 判据 [%s] 命中 1 个候选 → %s(**未握手**)" % (describe(match), hits[0]["device"]))
-            _COM_CACHE.append(hits[0]["device"])
-            return hits[0]["device"]
-        raise RuntimeError(
-            "判据 [%s] 命中 %d 个候选(%s), 又关掉了握手(probe=False) —— 不替你猜。"
-            % (describe(match), len(hits), " ".join(h["device"] for h in hits)))
-
+        if len(hits) != 1:
+            raise PortselError('关闭探活时需要唯一候选，实际为: %s' %
+                               ' '.join(h['device'] for h in hits))
+        return hits[0]['device'], False, '没做探活(probe=False)'
     probe_fn = _require_probe()
-    print("[串口] 判据 [%s] 命中 %d 个候选, 逐个证明『口后面是本表』…"
-          % (describe(match), len(hits)))
-    why_by_dev = {}                    # 口 → 探活那句说明。**按口名对上**, 不靠两个列表的下标
-    passed = []
-    for h in hits:
-        ok, why = _probe_port(h["device"], probe_fn)
-        print("   · %-6s %s" % (h["device"], why))
-        why_by_dev[h["device"]] = why
-        if ok:
-            passed.append(h["device"])
+    print('[串口] 判据 [%s] 命中%d个候选，逐个探活' % (describe(match), len(hits)))
+    results = {}
+    for hit in hits:
+        device = hit['device']
+        results[device] = _probe_port(device, probe_fn, settings, raw)
+        print('   · %s %s' % (device, results[device][1]))
+    passed = [device for device, (ok, _) in results.items() if ok]
     if len(passed) == 1:
-        print("[串口] 用它: %s" % passed[0])
-        _COM_CACHE.append(passed[0])
-        # 凭据登记在**判定出口**: 唯一命中且表答了, 才有一份"口后面是本表"的实测凭据。
-        _record_proof(passed[0], True, why_by_dev[passed[0]])
-        return passed[0]
-    if not passed:
-        msg = ("自动识别串口失败: 判据命中 %s, 但**没有一个**应答本表读钟。\n"
-               "  ① 表通电没有 / 485 的 A/B 接反了也不应答; ② 或把卡带的 `COM` 钉死绕过识别。"
-               % " ".join(h["device"] for h in hits))
-        # 逐口那句"为什么没应"原先只打在屏上、过目即忘 —— 而"某个口应了、另一个没应"与
-        # "全都没应"是两件事, 后者才指向表/线, 前者指向选错了口。收进 tried 就是为了下次不必重跑一遍。
-        faultlog.record("SERIAL-PORT", subsystem="serial", text=msg,
-                   tried=["%s: %s" % (d, w) for d, w in why_by_dev.items()],
-                   snapshot={"判据": describe(match), "候选": [h["device"] for h in hits]},
-                   next_step="查表通电与 485 的 A/B; 或把卡带的 COM 钉死绕过识别")
-        raise RuntimeError(msg)
-    msg = ("自动识别串口失败: %s **都**应答了本表读钟(台上不止一块同地址的表?) —— 不替你猜。\n"
-           "  → 把 `machine/<机器名>.py` 的 `COM` 钉死到你要的那一个。" % " ".join(passed))
-    faultlog.record("SERIAL-PORT", subsystem="serial", text=msg,
-               tried=["%s: %s" % (d, w) for d, w in why_by_dev.items()],
-               snapshot={"判据": describe(match), "都应答了": list(passed)},
-               next_step="把卡带的 COM 钉死到你要的那一个")
-    raise RuntimeError(msg)
+        device = passed[0]
+        return device, True, results[device][1]
+    msg = ('自动识别串口失败: 全部候选探活失败' if not passed else
+           '自动识别串口失败: 多个端口应答: %s' % ' '.join(passed))
+    faultlog.record('SERIAL-PORT', subsystem='serial', text=msg,
+                    tried=['%s: %s' % (device, result[1]) for device, result in results.items()],
+                    snapshot={'判据': describe(match), '候选': list(results)})
+    raise PortselError(msg)
 
 
-def _pinned_verdict(device):
-    """显式指定的口: 也探一次, 但**只报不拦** —— 人工逃生判定的意义就是"我说了算"。
-    返回 (bool, 说明); 报告由 `open_com` 打印, 让人一眼看见"这个口后面到底有没有本表"。"""
-    try:
-        return _probe_port(device, _require_probe())
-    except Exception as exc:                     # 极端情形(比如 RawCom 的构造也炸)
-        return False, "握手跑不起来: %s" % exc
+def open_com(port=None, baud=DEFAULT_BAUD, raw=False, probe=True, *,
+             bytesize=DEFAULT_BYTESIZE, parity=DEFAULT_PARITY,
+             stopbits=DEFAULT_STOPBITS, match=None):
+    """按显式参数打开串口；省略port时筛选候选并要求唯一探活应答。
 
-
-def open_com(port=None, baud=None, raw=False, probe=True):
-    """EZ315 管理芯串口: 默认 9600 8E1(参数从装机卡带取, 见 `_serial_kw`)。
-    pyserial 打开失败/SetCommState 卡死时自动回退 RawCom(ctypes 直连, 需端口已配 8E1)。
-
-    `port=None`   ⇒ **自动识别**(见 `_resolve_com`): 按卡带判据筛 + 探活, 唯一命中才用。
-    `port="COM3"` ⇒ 人工指定: 跳过筛选, 但**仍探活**(证明口后面是本表) —— 只报不拦, 除非 `probe=False`。
-    `probe=False` ⇒ 连探活也不做(要一个"纯裸口"时用)。
-    两者都失败(识别不出 / 打不开) 时**抛**, 并说清是哪一级出了什么问题。
+    match支持vid/pid/serial/desc。显式port优先，探活失败仍尝试打开并保留失败凭据；
+    probe=False时自动选口要求唯一候选。全部线路参数同时用于探活和正式连接。
     """
-    import serial
+    _LIVE.clear()
+    settings = _serial_kw(baud, bytesize=bytesize, parity=parity, stopbits=stopbits)
+    bad = [key for key in (match or {}) if key not in _KEYS]
+    if bad:
+        raise PortselError('判据里有不认识的键 %s(只认 %s)' % (bad, list(_KEYS)))
     if port is None:
-        port = _resolve_com(probe=probe)
-        if not probe:
-            _record_proof(port, False, "没做探活(probe=False)")
+        port, ok, why = _resolve_com(match, probe, settings, raw)
     elif probe:
-        ok, why = _pinned_verdict(port)
-        print("[串口] 显式指定 %s —— 握手: %s" % (port, why if ok else "**%s**" % why))
-        _record_proof(port, ok, why)
+        ok, why = _probe_port(port, _require_probe(), settings, raw)
+        print('[串口] 显式指定 %s，握手: %s' % (port, why))
     else:
-        _record_proof(port, False, "没做探活(probe=False)")
-    if raw and os.name == "nt":
-        return RawCom(port)
-    try:
-        return serial.Serial(port, **_serial_kw(baud))
-    except Exception:
-        if os.name == "nt":
-            return RawCom(port)
-        raise
+        ok, why = False, '没做探活(probe=False)'
+    ser = _open_port(port, settings, raw)
+    _record_proof(port, ok, why)  # 正式打开成功后才登记本次凭据。
+    return ser
 
 
 # ============================ 离线自检(不碰真串口) ============================
@@ -651,19 +629,24 @@ def write_bytes(ser, data, *, deadline=None):
     """写完全部字节并刷新发送缓冲；保留接收缓冲。"""
     if ser is None:
         raise RuntimeError('串口尚未打开')
-    remaining = memoryview(data)
-    while remaining:
-        budget = None if deadline is None else deadline - time.monotonic()
-        if budget is not None and budget <= 0:
-            raise TimeoutError('发送事务预算耗尽')
-        timed_write = getattr(ser, 'write_with_timeout', None)
-        count = timed_write(remaining, budget) if timed_write is not None and budget is not None else ser.write(remaining)
-        if type(count) is not int or not 0 < count <= len(remaining):
-            raise OSError(f'传输写入返回非法字节数: {count!r}/{len(remaining)}')
-        remaining = remaining[count:]
-    ser.flush()
-    if deadline is not None and time.monotonic() >= deadline:
-        raise TimeoutError('发送完成时事务预算已耗尽')
+    remaining, written = memoryview(data), 0
+    try:
+        while remaining:
+            budget = None if deadline is None else deadline - time.monotonic()
+            if budget is not None and budget <= 0:
+                raise TimeoutError('发送事务预算耗尽')
+            timed_write = getattr(ser, 'write_with_timeout', None)
+            count = timed_write(remaining, budget) if timed_write is not None and budget is not None else ser.write(remaining)
+            if type(count) is not int or not 0 < count <= len(remaining):
+                raise OSError(f'传输写入返回非法字节数: {count!r}/{len(remaining)}')
+            written += count
+            remaining = remaining[count:]
+        ser.flush()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('发送完成时事务预算已耗尽')
+    except Exception as exc:
+        exc.bytes_written = written
+        raise
 
 
 def read_bytes(ser, size=256):

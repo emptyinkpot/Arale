@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from functools import partial
+from application import execution
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.events
 
 # ---- 断点: 模块级**字面量元组** ----
 # `scripts/_check_anchors.py` 用 `ast.literal_eval` 抠 `BP_<X>`/`VARS_<X>` 这两个名字逐条对源码
@@ -42,7 +47,7 @@ def part_overload(ctx):
           #   单次注入 … 那不是固件没落库的证据」, 结果 ① 判失败 —— 而它**不是固件的账**。
           #   漏在这里比漏在别处更阴: 结论仍是个像样的 FAIL, 只是归错了人。
           "hold": partial(breakpoint.inject_hold, g)} if g is not None else None
-    ctx.hold(*application.mixed.events.overload_roundtrip(
+    ctx.hold(*application.services_debug.events.overload_roundtrip(
         ctx.ser, wb=wb, wb_waived=ctx.waived,
         bp_judge=("TaskMetering.c", 1882), bp_call=("prev", "Chk_OverLoad", "Recd_OverLoad", 1), bp_wrs=("prev", "Recd_OverLoad", "Write_RecdData", 1), bp_wre=("prev", "Recd_OverLoad", "Write_RecdData", 3), bp_guard=("TaskMetering.c", 3611),
         judge_vars=("g_SFlag", "g_PowP[0]", "g_EventSet.OverLoadPlower", "g_EventSet.OverLoadDelay",               "g_EventSta[21]", "g_EventTmr[21]", "g_EventFlg[21]"), call_vars=("i", "delay"), wrs_vars=("idx", "id", "buff", "g_EngyData"), wre_vars=("idx", "id", "buff"),
@@ -62,17 +67,17 @@ def _banner():
             "停 %s 一次写 %d 样(PowP 越限 + 清 g_SFlag 的 A 相位 + 去抖计时), 参数区一个字节都不动; "
             "白盒停 %s(调用点/读 delay)/%s(「记录开始」写库位置)/%s(「记录结束」写库位置)"
             % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(),
-               breakpoint.text(("TaskMetering.c", 1882)), len(application.mixed.events.OVL_INJ_ON_FAST),
+               breakpoint.text(("TaskMetering.c", 1882)), len(application.services_debug.events.OVL_INJ_ON_FAST),
                breakpoint.text(("prev", "Chk_OverLoad", "Recd_OverLoad", 1)), breakpoint.text(("prev", "Recd_OverLoad", "Write_RecdData", 1)), breakpoint.text(("prev", "Recd_OverLoad", "Write_RecdData", 3))))
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "9-3 测量及监测·过载(附录E 复验: 与 5-2 同一个断点, 发生/恢复两笔 + 去抖秒数 + 电量快照)",
-        application.mixed.events.overload_criteria,                     # 与 5-2 **同一份**预设条目(规格原文「判据同 5-2」)
+        application.services_debug.events.overload_criteria,                     # 与 5-2 **同一份**预设条目(规格原文「判据同 5-2」)
         name="9_3_overload",
         parts=[("9-3 过载事件段(附录E 复验)", part_overload)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。
         session_kw=dict(out=CURRENT.OUT_PATH, watchdog=CURRENT.IWDT_SERV,
-                        inject_allow=application.mixed.events.ovl_inject_allow())))
+                        inject_allow=application.services_debug.events.ovl_inject_allow())))

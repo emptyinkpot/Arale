@@ -6,7 +6,16 @@
 跑法: `python project/tests/_test_1_2_energy_mirror.py`(真串口 + 真探针; 跑到清零后会打提示, 按提示断电 ≥5 秒)
 结论怎么读: 账本末行「判据: 满足 n/N」, N=11; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+import time
+from application import execution
+from meterlib import watch
+from application.services_debug import commands
+from application.objects import ENERGY_COMBINED_4DIGIT_OAD
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.clear_meter
+import application.services_debug.energy
 
 WAIT = 3.0                               # 每次 AA80 直读等应答的上限(秒)
 
@@ -14,7 +23,7 @@ WAIT = 3.0                               # 每次 AA80 直读等应答的上限(
 # 判据③要对拍的是"698 读回 == 存值", 故必须挑**在 g_CurkWh 里有行**的电类(见 CB.CURKWH_OAD_ROW)。
 # 画像那张表里 10 行都齐(行 0..9 各一个 OAD), 所以 698 对拍直接按它取全 —— 不挑、不漏。
 # `00000400`(组合有功)在 g_CurkWh 里没有对应行(固件按组合方式现算) ⇒ 它只服务判据⑤, 不入③④。
-OADS = tuple(application.mixed.energy.CURKWH_OAD_ROW) + (commands._ENE_COMB_FULL_OAD,)
+OADS = tuple(application.services_debug.energy.CURKWH_OAD_ROW) + (ENERGY_COMBINED_4DIGIT_OAD,)
 N_ROUNDS = 3                                            # 判据⑤「多帧」的轮数
 
 # ---- 清零 / 掉电段参数(纯数据) ----
@@ -27,7 +36,7 @@ POLL = 2.0          # 断电探测的轮询间隔(秒)
 # 本种观测**真正"读的变量"只有这一个**(Run_TaskVessel 的静态局部, :987/:1022) —— 其余表达式都是
 # 从它算出来的项地址(帧内每类 9 字节 / g_CurkWh 每 13 项一组的『总』项), 项地址换算是协议知识, 已收进库
 # `CB.kwh_wb_vars()`, 故这里只列变量名, 完整表达式表另走 `WB_VARS_B`(生成物, 31 条)。
-WB_VARS_B = application.mixed.energy.kwh_wb_vars()
+WB_VARS_B = application.services_debug.energy.kwh_wb_vars()
 
 
 def _read_curkwh(ser):
@@ -37,7 +46,7 @@ def _read_curkwh(ser):
       (`kwh_store_plan`, 地址从画像来, 脚本不摸地址); 任一片没答 0x91 就返回 None,
       不拿半截数据凑结论。解码走 `energy_mirror_store_decode`。
     """
-    plan = application.mixed.energy.kwh_store_plan()
+    plan = application.services_debug.energy.kwh_store_plan()
     if not plan:
         print("   [白盒] 画像里没有 g_CurkWh 的地址 ⇒ 这一块读不成")
         return None
@@ -54,7 +63,7 @@ def _read_curkwh(ser):
 
 def _aa80_alive(ser):
     """表还应不应答 —— 只取 g_CurkWh 开头 4 个字节探一下(poll 用, 不能像整块读那样发 11 帧)。"""
-    plan = application.mixed.energy.kwh_store_plan()
+    plan = application.services_debug.energy.kwh_store_plan()
     if not plan:
         return False
     addr = plan[0]
@@ -96,7 +105,7 @@ def part_mirror(ctx):
     库只给读法规划 `kwh_store_plan()` 与纯解码 `energy_mirror_store_decode(blob)`。
     每个积木自己打印它读了什么、比了什么、判 PASS/TBD/FAIL —— 这一列注释就是全部流程, 不必再翻库。"""
     ser = ctx.ser
-    application.mixed.energy.energy_mirror_intro()                                     # 开场: 在比什么 / g_CurkWh 长相 / 单位换算
+    application.services_debug.energy.energy_mirror_intro()                                     # 开场: 在比什么 / g_CurkWh 长相 / 单位换算
     ctx.enter_factory()                                        # AA80 与 698 读都在厂内态下才稳
     ctx.session()                                                # 开调试会话(断点观测); 没接 J-Link → None
 
@@ -105,22 +114,22 @@ def part_mirror(ctx):
         gdbinit.build(ctx.g)
 
     # ⑤ 多帧稳定: 每个 OAD 连读 n 轮整列(698 普通 GET), 再逐字节比各轮是否相同
-    cols = application.mixed.energy.energy_mirror_multiframe(ser, oads=OADS, n_rounds=N_ROUNDS)
-    ctx.J.extend(application.mixed.energy.energy_mirror_stable(cols, oads=OADS, n_rounds=N_ROUNDS))
+    cols = application.services_debug.energy.energy_mirror_multiframe(ser, oads=OADS, n_rounds=N_ROUNDS)
+    ctx.J.extend(application.services_debug.energy.energy_mirror_stable(cols, oads=OADS, n_rounds=N_ROUNDS))
 
     # 存储侧底账(AA80 直读整块 g_CurkWh —— 读在本脚本, 解码在库): 读不到返回 None ⇒ 下面三条各自记
     # 「没做成」, 不拿空数据凑
-    slots = application.mixed.energy.energy_mirror_store_decode(_read_curkwh(ser))
-    ctx.J.extend(application.mixed.energy.energy_mirror_crc(slots))                            # ② 10 个总项 CRC 与值自洽
-    ctx.J.extend(application.mixed.energy.energy_mirror_alloc(slots, cols, oads=OADS))         # ④a/④b 费率分摊的前提与等式
-    ctx.J.extend(application.mixed.energy.energy_mirror_compare(slots, cols, oads=OADS))       # ③a/③b 698 读回 vs 存值
+    slots = application.services_debug.energy.energy_mirror_store_decode(_read_curkwh(ser))
+    ctx.J.extend(application.services_debug.energy.energy_mirror_crc(slots))                            # ② 10 个总项 CRC 与值自洽
+    ctx.J.extend(application.services_debug.energy.energy_mirror_alloc(slots, cols, oads=OADS))         # ④a/④b 费率分摊的前提与等式
+    ctx.J.extend(application.services_debug.energy.energy_mirror_compare(slots, cols, oads=OADS))       # ③a/③b 698 读回 vs 存值
 
     # ① 来值 → 存值: **只有断点观测给得出**(AA80 读到的只是存值, 拿它当"来值"是假证据)。
     # ⚠ 断点**不预先下** —— 传 tuple 让 `with_trigger` 一次一挂、用完必撤 ⇒ 这里用 `ctx.anchor()`,
     #    **不是** `ctx.bp()`(那个是当场挂上, 给"断点跨几次复用"的用法)。
     # `kWhData.c:448` 是**高频行**(每个计量帧都过, 约 1 Hz): 预先挂上它而没人等在等命中 ⇒ 它自己
     # 把核撂停 ⇒ 其后每条串口帧整帧无应答, 表象与"串口坏了/表死机"一模一样。
-    ctx.J.extend(application.mixed.energy.energy_mirror_fore(ser, trig=ctx.trig(),
+    ctx.J.extend(application.services_debug.energy.energy_mirror_fore(ser, trig=ctx.trig(),
                                        bp=ctx.anchor(("call", "Update_Rate_Energy", "Get_RateNo", 1)), wb_vars=WB_VARS_B))
 
 
@@ -141,23 +150,23 @@ def part_clear_power(ctx):
     ctx.enter_factory()
 
     # ---- A 半 ----
-    pre = application.mixed.energy.energy_mirror_store_decode(_read_curkwh(ser))       # 清前基线(旁证, 不作判据)
-    application.mixed.clear_meter.clear_meter(ser)                                          # ⚠ 不可逆: 台面累计电量/需量/冻结一起归零
-    imm = application.mixed.energy.energy_mirror_store_decode(_read_curkwh(ser))       # 清完当场(旁证)
+    pre = application.services_debug.energy.energy_mirror_store_decode(_read_curkwh(ser))       # 清前基线(旁证, 不作判据)
+    application.services_debug.clear_meter.clear_meter(ser)                                          # ⚠ 不可逆: 台面累计电量/需量/冻结一起归零
+    imm = application.services_debug.energy.energy_mirror_store_decode(_read_curkwh(ser))       # 清完当场(旁证)
     time.sleep(SETTLE)                                                 # 让计量帧与分摊跑过几轮
-    cols_a = application.mixed.energy.energy_mirror_multiframe(ser, oads=OADS, n_rounds=N_ROUNDS)
-    a_slots = application.mixed.energy.energy_mirror_store_decode(_read_curkwh(ser))
-    ctx.J.extend(application.mixed.energy.energy_mirror_cleared_evidence(pre, imm, a_slots, cols_a, oads=OADS))
+    cols_a = application.services_debug.energy.energy_mirror_multiframe(ser, oads=OADS, n_rounds=N_ROUNDS)
+    a_slots = application.services_debug.energy.energy_mirror_store_decode(_read_curkwh(ser))
+    ctx.J.extend(application.services_debug.energy.energy_mirror_cleared_evidence(pre, imm, a_slots, cols_a, oads=OADS))
 
     # ---- B 半: 掉电重启(人工断电, 脚本只等) ----
     if not _wait_power_cycle(ser):
-        ctx.J.extend(application.mixed.energy.energy_mirror_restart_evidence(a_slots, None, None, oads=OADS))
+        ctx.J.extend(application.services_debug.energy.energy_mirror_restart_evidence(a_slots, None, None, oads=OADS))
         return
     ctx.enter_factory()                                        # 上电后厂内态要重新进
     time.sleep(SETTLE)
-    cols_b = application.mixed.energy.energy_mirror_multiframe(ser, oads=OADS, n_rounds=N_ROUNDS)
-    b_slots = application.mixed.energy.energy_mirror_store_decode(_read_curkwh(ser))
-    ctx.J.extend(application.mixed.energy.energy_mirror_restart_evidence(a_slots, b_slots, cols_b, oads=OADS))
+    cols_b = application.services_debug.energy.energy_mirror_multiframe(ser, oads=OADS, n_rounds=N_ROUNDS)
+    b_slots = application.services_debug.energy.energy_mirror_store_decode(_read_curkwh(ser))
+    ctx.J.extend(application.services_debug.energy.energy_mirror_restart_evidence(a_slots, b_slots, cols_b, oads=OADS))
 
 
 def _banner():
@@ -166,8 +175,8 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
-        "1-2 电能数据·与计量芯保持一致", application.mixed.energy.energy_mirror_criteria,
+    raise SystemExit(execution.run_subitem(
+        "1-2 电能数据·与计量芯保持一致", application.services_debug.energy.energy_mirror_criteria,
         name="1_2_energy_mirror",
         parts=[("1-2 镜像段", part_mirror), ("1-2 清零与掉电段", part_clear_power)],
         gdb=breakpoint, banner=_banner(),

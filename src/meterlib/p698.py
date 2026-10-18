@@ -13,185 +13,8 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from common import profile, loglabel
 
-# 对象符号和工程量换算规则。通用组帧接受任意合法OAD/OMD。
-EVENT_CODE_NAME = {0: '失压',
- 1: '欠压',
- 2: '过压',
- 3: '断相',
- 4: '失流',
- 5: '过流',
- 6: '断流',
- 7: '功率反向',
- 8: '过载',
- 9: '正向有功需量超限',
- 10: '反向有功需量超限',
- 11: '象限无功需量超限',
- 13: '全失压',
- 14: '辅助电源掉电',
- 15: '电压逆相序',
- 16: '电流逆相序',
- 17: '掉电',
- 18: '编程',
- 19: '电表清零',
- 20: '需量清零',
- 21: '事件清零',
- 22: '校时',
- 23: '时段表编程',
- 24: '时区表编程',
- 25: '周休日编程',
- 26: '结算日编程',
- 27: '开表盖',
- 28: '开端钮盖',
- 29: '电压不平衡',
- 30: '电流不平衡',
- 31: '拉闸',
- 32: '合闸',
- 33: '节假日编程',
- 34: '有功组合编程',
- 35: '无功组合编程',
- 36: '费率表编程',
- 37: '阶梯表编程',
- 38: '密钥更新',
- 39: '异常插卡',
- 40: '购电记录',
- 41: '退费记录',
- 42: '磁干扰',
- 43: '负荷开关误动作',
- 44: '电源异常',
- 45: '潮流负载不平衡',
- 46: '时钟故障',
- 47: '计量芯片故障',
- 54: '软件升级',
- 59: '功率因数超限',
- 60: '广播校时',
- 64: '零线电流异常',
- 72: '端子座过热报警',
- 90: '存储器异常',
- 91: '时钟电池欠压',
- 92: '停电抄表电池欠压',
- 93: 'ESAM异常',
- 101: '电能量跳变',
- 102: '电表异常复位',
- 103: '晶振异常',
- 135: '绿电赋码'}  # 协议对象编码/换算规则
-OAD_CLOCK = '40000200'  # 协议对象编码/换算规则
-OAD_COMMUNICATION_ADDRESS = '40010200'  # DL/T 698.45：电能表通信地址，octet-string
-OAD_RATE_COUNT = '400C0204'  # 协议对象编码/换算规则
-OAD_DAY_PERIOD_COUNT = '400C0203'  # 协议对象编码/换算规则
-OAD_TIME_SWITCH_DATE = '40090200'  # 协议对象编码/换算规则
-OAD_CURRENT = '20010200'  # 协议对象编码/换算规则
-OAD_PLC_PORTS = 'F2090200'  # 698载波/微功率无线接口：设备对象列表，只读
-OAD_PLC_PORT = 'F2090201'  # 698载波/微功率无线接口：第1个端口，只读
-OAD_PLC_NEGOTIATION = 'F20902FD'  # Q/ND 10902 41-2023 §4.1：当前通信口速率协商参数
-OMD_PLC_CONFIGURE_PORT = 'F2098000'  # Q/ND 10902 41-2023 §4.1/表28：配置端口参数
-OAD_BLE_MODULES = 'F20B0200'  # Q/ND 10902 41-2023 表28：蓝牙模块列表，只读
-OAD_BLE_PORT = 'F20B0201'  # Q/ND 10902 41-2023 表28：蓝牙端口1
-OAD_BLE_SLAVES = 'F20B0400'  # Q/ND 10902 41-2023 表28：从设备列表
-OAD_BLE_CONNECTIONS = 'F20B0500'  # Q/ND 10902 41-2023 表28：连接信息，只读
-OAD_BLE_PARAMETERS = 'F20B0600'  # Q/ND 10902 41-2023 表28：工作参数
-OAD_BLE_LOCKS = 'F20B0700'  # Q/ND 10902 41-2023 表28：锁具列表
-OMD_BLE_RESET = 'F20B0100'  # Q/ND 10902 41-2023 表28：端口复位
-OMD_BLE_ENABLE = 'F20B0300'  # Q/ND 10902 41-2023 表28：端口授权开启
-OMD_BLE_CONFIGURE_PORT = 'F20B7F00'  # Q/ND 10902 41-2023 表28：配置端口；电表暂不支持
-OMD_BLE_CALIBRATION = 'F20B8000'  # Q/ND 10902 41-2023 表28：误差检定
-OMD_BLE_PASSWORD = 'F20B8100'  # Q/ND 10902 41-2023 表28：更新配对密码
-BLE_PAIR_NUMERIC_COMPARISON = 0  # Q/ND 10902 41-2023：数值比较
-BLE_PAIR_JUST_WORKS = 1  # Q/ND 10902 41-2023：电表采用Just Works
-BLE_PAIR_PASSKEY_ENTRY = 2  # Q/ND 10902 41-2023：口令输入
-BLE_PAIR_OUT_OF_BAND = 3  # Q/ND 10902 41-2023：带外配对
-BLE_ENABLE_UNLIMITED = 255  # Q/ND 10902 41-2023：无限时长开启；0关闭
-BLE_PULSE_SECOND = 0  # Q/ND 10902 41-2023：秒脉冲
-BLE_PULSE_DEMAND = 1  # Q/ND 10902 41-2023：需量周期
-BLE_PULSE_RATE_SWITCH = 2  # Q/ND 10902 41-2023：时段投切
-BLE_PULSE_FORWARD_HARMONIC = 3  # Q/ND 10902 41-2023：正向谐波脉冲
-BLE_PULSE_REVERSE_HARMONIC = 4  # Q/ND 10902 41-2023：反向谐波脉冲
-BLE_PULSE_REACTIVE = 5  # Q/ND 10902 41-2023：无功脉冲
-BLE_PULSE_ACTIVE = 6  # Q/ND 10902 41-2023：有功脉冲
-BLE_PULSE_EXIT = 255  # Q/ND 10902 41-2023：退出检定模式
-BLE_POWER_4_DBM = 0  # Q/ND 10902 41-2023：4dBm档
-BLE_POWER_0_DBM = 1  # Q/ND 10902 41-2023：0dBm档
-BLE_POWER_MINUS_4_DBM = 2  # Q/ND 10902 41-2023：-4dBm档
-BLE_POWER_MINUS_8_DBM = 3  # Q/ND 10902 41-2023：-8dBm档
-BLE_POWER_MINUS_20_DBM = 4  # Q/ND 10902 41-2023：-20dBm档
-OAD_ENERGY_FORWARD_TOTAL_2 = '00100200'  # 协议对象编码/换算规则
-OAD_ENERGY_FORWARD_TOTAL_4 = '00100400'  # 协议对象编码/换算规则
-OAD_ENERGY_REVERSE_TOTAL_2 = '00200200'  # 协议对象编码/换算规则
-OAD_ENERGY_REVERSE_TOTAL_4 = '00200400'  # 协议对象编码/换算规则
-OAD_ENERGY_FORWARD_HARMONIC_TOTAL_2 = '02100200'  # 协议对象编码/换算规则
-OAD_ENERGY_FORWARD_HARMONIC_TOTAL_4 = '02100400'  # 协议对象编码/换算规则
-OAD_ENERGY_REVERSE_HARMONIC_TOTAL_2 = '02200200'  # 协议对象编码/换算规则
-OAD_ENERGY_REVERSE_HARMONIC_TOTAL_4 = '02200400'  # 协议对象编码/换算规则
-OMD_METER_CLEAR = '43000300'  # 协议对象编码/换算规则
-OMD_EVENT_CLEAR_ALL = '43000500'  # 协议对象编码/换算规则
-OMD_IMMEDIATE_FREEZE = '50000300'  # 协议对象编码/换算规则
-OMD_RELAY_OFF = '80008100'  # 协议对象编码/换算规则
-OMD_RELAY_ON = '80008200'  # 协议对象编码/换算规则
-EVENT_CODE_OVER_CURRENT = 5  # 协议对象编码/换算规则
-EVENT_CODE_OVERLOAD = 8  # 协议对象编码/换算规则
-EVENT_CODE_POWER_LOSS = 17  # 协议对象编码/换算规则
-EVENT_CODE_METER_CLEAR = 19  # 协议对象编码/换算规则
-EVENT_CODE_EVENT_CLEAR = 21  # 协议对象编码/换算规则
-EVENT_CODE_PROGRAMMING = 18  # 协议对象编码/换算规则
-EVENT_CODE_METERING_CHIP_FAULT = 47  # 协议对象编码/换算规则
-EVENT_CODE_CLOCK_ERROR = 46  # 协议对象编码/换算规则
-EVENT_CODE_RELAY_OFF = 31  # 协议对象编码/换算规则
-EVENT_CODE_RELAY_ON = 32  # 协议对象编码/换算规则
-EVENT_CODE_RELAY_MALFUNCTION = 43  # 协议对象编码/换算规则
-FREEZE_SUBCLASS_IMMEDIATE = 0  # 协议对象编码/换算规则
-FREEZE_SUBCLASS_MINUTE = 2  # 协议对象编码/换算规则
-FREEZE_SUBCLASS_HOUR = 3  # 协议对象编码/换算规则
-FREEZE_SUBCLASS_DAY = 4  # 协议对象编码/换算规则
-FREEZE_SUBCLASS_SETTLEMENT = 5  # 协议对象编码/换算规则
-FREEZE_SUBCLASS_MONTH = 6  # 协议对象编码/换算规则
-FREEZE_SUBCLASS_LADDER_SETTLEMENT = 17  # 协议对象编码/换算规则
-DEMAND_STATISTICS_OIS = (1552, 1568, 1616, 1632, 1648, 1664)  # 协议对象编码/换算规则
-MEASUREMENT_SCALER_OIS = frozenset({8192,
-           8193,
-           8196,
-           8197,
-           8198,
-           8199,
-           8200,
-           8201,
-           8202,
-           8207,
-           8208,
-           8209,
-           8210,
-           8211,
-           8218,
-           8219,
-           8220,
-           8236,
-           8237,
-           8238,
-           8241,
-           8242,
-           10252,
-           16640,
-           16641,
-           16642,
-           16649,
-           16650})  # 协议对象编码/换算规则
-FIXED_CONVERSION_RULES = (((16408, 16409), (2, 3), -4),
- ((16410, 16411), (2, 3), (-2, -4, None)),
- ((16414, 16415), (2, 3), -2),
- ((16432,), (2, 3), -1))  # 协议对象编码/换算规则
+# 通用组帧接受任意合法OAD/OMD；业务符号和对象倍率规则在application.objects。
 
-OI_ENERGY_FORWARD = 0x0010  # 电能量对象标识
-OI_ENERGY_REVERSE = 0x0020  # 电能量对象标识
-OI_ENERGY_QUADRANT_1 = 0x0050  # 电能量对象标识
-OI_ENERGY_QUADRANT_2 = 0x0060  # 电能量对象标识
-OI_ENERGY_QUADRANT_3 = 0x0070  # 电能量对象标识
-OI_ENERGY_QUADRANT_4 = 0x0080  # 电能量对象标识
-OI_ENERGY_FORWARD_FUNDAMENTAL = 0x0110  # 电能量对象标识
-OI_ENERGY_REVERSE_FUNDAMENTAL = 0x0120  # 电能量对象标识
-OI_ENERGY_FORWARD_HARMONIC = 0x0210  # 电能量对象标识
-OI_ENERGY_REVERSE_HARMONIC = 0x0220  # 电能量对象标识
-ATTR_ENERGY_2 = 2  # 2位小数属性
-ATTR_ENERGY_4 = 4  # 4位小数属性
-ATTR_ENERGY_REMAINDER = 6  # 尾数属性
-ATTR_ENERGY_6 = 8  # 完整6位小数属性
 
 # 1. 链路、服务、数据类型与单位。C_/D_/U_名称对应DLT698App.c的枚举。
 # 帧解析始终校验HCS/FCS；不沿用固件调试版本跳过CRC的开关。
@@ -215,8 +38,6 @@ ADDRESS_SIZE_MASK = 0x0F
 ADR_ABS, ADR_xAA, ADR_GRP, ADR_BRD, ADR_ERR = range(5)  # 绝对、通配、组、广播、错误地址类型
 CLT_Terminal, CLT_Master = range(2)  # 终端客户、主站客户；CA仍是独立的地址字节
 DIV_First, DIV_Final, DIV_Confirm, DIV_Middle, DIV_Singel = range(5)  # 首、末、确认、中间、单帧
-DIV_FIRST, DIV_FINAL = DIV_First, DIV_Final  # 对外兼容名称：分帧首段、末段
-DIV_CONFIRM, DIV_MIDDLE = DIV_Confirm, DIV_Middle  # 对外兼容名称：确认段、中间段
 LEN_ApduFrame = 2048  # 固件APDU缓冲区上限，仅供查询；实际分帧由session协商
 LEN_ApduAdd = 200  # 固件附加帧缓冲区容量
 SEGMENT_NUMBER_MASK = 0x0FFF  # 分帧序号低12位
@@ -589,9 +410,6 @@ class SecurityError(ProtocolError):
         super().__init__(message)
         self.status = status
 
-def energy_oad(oi, attribute=4, slot=1):
-    """由OI、属性号和索引组合OAD；不限制型号对象目录。"""
-    return compose_oad(oi, attribute, slot)
 
 
 def compose_oad(oi, attribute, index=0):
@@ -620,10 +438,6 @@ def default_address():
     return bytes([af]) + tail if af is not None and tail is not None else None
 
 
-def __getattr__(name):
-    if name == 'ADDR_698':
-        return default_address()
-    raise AttributeError(name)
 
 
 # 5. 链路帧与字节流。
@@ -1488,25 +1302,12 @@ def encode_request(operation, piid, oad=None, *, oads=(), value=None, data=None,
     raise ProtocolError(f'未知请求操作: {operation}')
 
 
-def build_get_request(oad, piid=0, *, timetag=None):
-    """按给定OAD生成698 GET-Request APDU。"""
-    return encode_request('read', piid, oad=oad, timetag=timetag)
 
 
-def build_set_request(oad, value=None, piid=0, *, data=None, timetag=None):
-    """按给定OAD和值生成698 SET-Request APDU。"""
-    return encode_request('write', piid, oad=oad, value=value, data=data, timetag=timetag)
 
 
-def build_action_request(omd, parameter=None, piid=0, *, data=None, timetag=None):
-    """按给定OMD和参数生成698 ACTION-Request APDU。"""
-    return encode_request('action', piid, oad=omd, value=parameter, data=data, timetag=timetag)
 
 
-def build_record_request(record_oad, rcsd, piid=0, *, pos=1, rsd=None, timetag=None):
-    """按记录对象和RCSD生成698记录读取APDU。"""
-    return encode_request('read_record', piid, oad=record_oad, rcsd=rcsd,
-                          pos=pos, rsd=rsd, timetag=timetag)
 
 
 def decode_request(apdu):
@@ -1846,35 +1647,8 @@ def encode_response(result):
 
 
 # 8. 元数据、倍率及工程量换算。
-def metadata_oad(oad):
-    raw = oad_bytes(oad)
-    oi, attr, index = int.from_bytes(raw[:2], 'big'), raw[2] & 31, raw[3]
-    if attr in (30, 31):
-        attr = (2 if attr == 30 else 4) if oi < 0x0300 else 2
-    if oi < 0x0300 and attr in (2, 4, 6, 8) or oi in DEMAND_STATISTICS_OIS and attr in (2, 4, 6):
-        return (raw[:2] + bytes([attr + 1, 0])).hex().upper()
-    if 0x1000 <= oi < 0x2000 and attr == 2:
-        return (raw[:2] + b'\x03\x00').hex().upper()
-    if oi in MEASUREMENT_SCALER_OIS and (attr == 2 or oi == 0x2001 and attr == 4):
-        return (raw[:2] + bytes([3, index if oi == 0x202C else 0])).hex().upper()
-    if oi == 0x2010 and attr == 4:
-        return (raw[:2] + b'\x05\x00').hex().upper()
-    return None
 
 
-def conversion_plan(oad):
-    raw = oad_bytes(oad)
-    oi, attr, index = int.from_bytes(raw[:2], 'big'), raw[2] & 31, raw[3]
-    if oi == 0x202C and attr == 2 and index == 0:
-        return ('202C0301', '202C0302')
-    if oi in DEMAND_STATISTICS_OIS and attr == 8:
-        return (-2, -4, -4) if index == 0 else {1:-2, 2:-4, 3:-4}.get(index)
-    for objects, attributes, plan in FIXED_CONVERSION_RULES:
-        if oi in objects and attr in attributes:
-            if isinstance(plan, tuple):
-                return plan if index == 0 else (plan[index - 1] if 1 <= index <= len(plan) else None)
-            return plan
-    return metadata_oad(oad)
 
 
 def metadata_keys(plan):
@@ -1885,54 +1659,8 @@ def metadata_keys(plan):
     return []
 
 
-def convert_object(oad, item, metadata=None, scale=None):
-    metadata = metadata or {}
-    def convert(value, plan):
-        if isinstance(value, Exception):
-            raise value
-        if value[0] == 0:
-            return None
-        if isinstance(plan, tuple):
-            if value[0] != 2 or len(value[1]) != len(plan):
-                raise ProtocolError(f'{oad}复合对象字段数量或类型不符')
-            return [convert(child, child_plan) for child, child_plan in zip(value[1], plan)]
-        if isinstance(plan, str):
-            if plan not in metadata:
-                raise ProtocolError(f'{oad}缺少倍率{plan}')
-            return engineering_value(value, metadata[plan])
-        return engineering_value(value, scale=plan)
-    return convert(item, conversion_plan(oad) if scale is None else scale)
 
 
-def encode_object(oad, value, template, metadata=None, scale=None):
-    metadata = metadata or {}
-    def convert(number, typed, plan):
-        tag = typed[0]
-        if tag == D_CompactArray:
-            if not isinstance(number, dict) or set(number) != {'value', 'quality'}:
-                raise ProtocolError('带品质写入需要value和quality')
-            result = tag, (convert(number['value'], typed[1][0], plan), number['quality'])
-            encode_data(*result)
-            return result
-        if tag == D_NULL:
-            return wire_value(number, tag)
-        if isinstance(plan, str):
-            meta = metadata.get(plan)
-            if isinstance(meta, Exception):
-                raise meta
-            if not meta or meta[0] != 0x59:
-                raise ProtocolError(f'{oad}缺少Scaler_Unit {plan}')
-            plan = meta[1][0]
-        if tag in (D_Array, D_Struct):
-            children = typed[1]
-            if len(number) != len(children):
-                raise ProtocolError(f'{oad}写入字段数量不符')
-            plans = plan if isinstance(plan, tuple) else [plan] * len(children)
-            if len(plans) != len(children):
-                raise ProtocolError(f'{oad}写入倍率数量不符')
-            return tag, [convert(v, child, p) for v, child, p in zip(number, children, plans)]
-        return wire_value(number, tag, plan)
-    return convert(value, template, conversion_plan(oad) if scale is None else scale)
 
 
 def engineering_value(item, metadata=None, scale=None):

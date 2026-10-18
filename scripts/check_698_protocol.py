@@ -16,12 +16,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 import machine
 import project
+from application import operations as app_ops, meter as app_clocks, energy as app_energy, freezes as app_freezes, meter as app_rates, modules as app_modules, objects as app_objects
+from application import services as app_flows
+from application import objects as _objects698
+from meterlib import ble as _ble_transport
 from meterlib import p698 as p
 from application.meter import Meter
 from meterlib.session import chip_addr
 from meterlib.session import Session
 from application.freezes import configured_records, trigger_instant
-from application.mixed import energy, program
+from application.services_debug import energy, program
 
 STAMP = '2026-09-30 19:00:00'
 DATE = bytes.fromhex('07EA091E031300000000')
@@ -87,18 +91,275 @@ def response_frame(result, address=None):
     return p.encode_frame(p.encode_response(result), address or chip_addr(), 0xC3)
 
 
+def comparison_meter(overrides=None):
+    """2个启用费率、总槽非零尾数；拒绝未定义对象，禁止隐式写入。"""
+    fields = {'400C0204': (17, 2), '00100201': (21, 123),
+              '00100401': (21, 12345), '00100601': (17, 75),
+              '00100801': (21, 1234575), '00100300': (89, (-2, 33)),
+              '00100500': (89, (-4, 33)), '00100900': (89, (-6, 33))}
+    fields.update({f'0010{attr:02X}{index:02X}': (21, 0)
+                   for attr in (2, 4, 6) for index in (2, 3)})
+    fields.update(overrides or {})
+
+    def respond(_, frame):
+        req = p.decode_request(frame['apdu'])
+        if req['operation'] not in ('read', 'read_batch'):
+            raise AssertionError(f'读取函数发送了{req["operation"]}')
+        keys = [req['oad']] if req['operation'] == 'read' else req['oads']
+        return [response_frame(dict(service_code=0x85, kind=req['kind'], piid=req['piid'],
+            values={key: fields.get(key, p.ReadError('未定义', 4)) for key in keys}), frame['address'])]
+
+    return session(respond)
+
+
+class EnergyComparison(unittest.TestCase):
+    def test_enabled_slots_decimal_composition_and_source_evidence(self):
+        meter = comparison_meter()
+        result = app_energy.read_energy_comparison(meter, ['0010'], quiet=True)
+        total, t1, t2 = result['data']
+        self.assertEqual([row['slot_name'] for row in result['data']], ['总槽', 'T1', 'T2'])
+        self.assertEqual(total['energy_2'], Decimal('1.23'))
+        self.assertEqual(total['energy_4'], Decimal('1.2345'))
+        self.assertEqual(total['tail_raw'], 75)
+        self.assertEqual(total['energy_6_composed'], Decimal('1.234575'))
+        self.assertEqual(total['metering_energy_6'], Decimal('1.234575'))
+        self.assertEqual(total['difference'], Decimal('0'))
+        for fee in (t1, t2):
+            self.assertEqual(fee['energy_6_composed'], Decimal('0'))
+            self.assertIsNone(fee['metering_energy_6'])
+            self.assertIsNone(fee['difference'])
+            self.assertNotIn('metering_energy_6', fee['sources'])
+        source = total['sources']['metering_energy_6']
+        self.assertEqual(source['item']['raw'], (21, 1234575))
+        for step in source['operations']:
+            self.assertIn(step, result['steps'])
+            self.assertEqual(step['chip'], '计量芯')
+            self.assertTrue(step['tx_frames'] and step['rx_frames'])
+            self.assertTrue(step['requested_at'] and step['answered_at'])
+            self.assertTrue(step['transaction']['transaction_id'])
+        self.assertFalse(any(key in result for key in ('pass', 'passed', 'verdict')))
+
+    def test_fee_only_never_reads_metering_chip(self):
+        meter = comparison_meter()
+        result = app_energy.read_energy_comparison(meter, ['0010'], slots=(2, 3), quiet=True)
+        self.assertTrue(all(step['chip'] == '管理芯' for step in result['steps']))
+        self.assertTrue(all(row['metering_energy_6'] is None for row in result['data']))
+
+    def test_null_and_dar_never_become_composed_zero(self):
+        for key, raw in (('00100601', (0, None)), ('00100601', p.ReadError('拒绝', 20)),
+                         ('00100401', p.ReadError('拒绝', 20)), ('00100801', (0, None)),
+                         ('00100801', p.ReadError('拒绝', 20))):
+            with self.subTest(key=key, raw=raw):
+                result = app_energy.read_energy_comparison(comparison_meter({key: raw}),
+                                                          ['0010'], slots=(1,), quiet=True)
+                row = result['data'][0]
+                field = {'06': 'tail_raw', '04': 'energy_4', '08': 'metering_energy_6'}[key[4:6]]
+                item = row['sources'][field]['item']
+                self.assertIsNone(row['difference'])
+                if key[4:6] != '08':
+                    self.assertIsNone(row['energy_6_composed'])
+                if isinstance(raw, p.ReadError):
+                    self.assertEqual(item['raw'].dar, 20)
+                    self.assertEqual(item['diagnostics'][0]['dar'], 20)
+                else:
+                    self.assertEqual(item['raw'], (0, None))
+                    self.assertEqual(item['diagnostics'], [])
+
+    def test_signed_difference_and_missing_rate_count(self):
+        result = app_energy.read_energy_comparison(comparison_meter({'00100801': (21, 1234576)}),
+                                                   ['0010'], slots=(1,), quiet=True)
+        self.assertEqual(result['data'][0]['difference'], Decimal('-0.000001'))
+        result = app_energy.read_energy_comparison(comparison_meter({'400C0204': (0, None)}),
+                                                   ['0010'], quiet=True)
+        self.assertTrue(result['stopped'])
+        self.assertEqual(len(result['steps']), 1)
+        self.assertIsNone(result['data'])
+
+
+class SerialTransport(unittest.TestCase):
+    def setUp(self):
+        from meterlib import transport
+        self.t = transport
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.object(transport, '_LIVE', {}))
+        self.stack.enter_context(patch.object(transport.time, 'sleep'))
+        self.stack.enter_context(patch.object(transport.faultlog, 'record'))
+        self.stack.enter_context(patch.object(transport, '_bridge_fingerprint', return_value={}))
+        self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_explicit_port_uses_defaults_without_machine(self):
+        import serial
+        with patch.object(serial, 'Serial') as opened, patch.object(self.t, 'candidates') as candidates:
+            link = self.t.open_com('COM9', probe=False)
+            self.assertIs(link, opened.return_value)
+            opened.assert_called_once_with('COM9', baudrate=9600, bytesize=8, parity='E',
+                                           stopbits=1, timeout=.05, write_timeout=2)
+            candidates.assert_not_called()
+            self.assertFalse(self.t.live_proof()['probe'])
+
+    def test_session_passes_all_line_settings(self):
+        with patch.object(self.t, 'open_com', return_value=Serial(lambda _: None)) as opened:
+            with Meter(port='COM9', baud=19200, bytesize=7, parity='O', stopbits=2,
+                       match={'serial': 'bridge'}, probe=False) as meter:
+                self.assertIs(meter.ser, opened.return_value)
+            opened.assert_called_once_with('COM9', 19200, raw=False, probe=False,
+                                           bytesize=7, parity='O', stopbits=2, match={'serial': 'bridge'})
+
+    def test_probe_and_final_open_use_same_line_settings(self):
+        import serial
+        opened_links = []
+        def make_link(port, **settings):
+            from types import SimpleNamespace
+            link = SimpleNamespace(port=port, **settings, close=lambda: None)
+            opened_links.append(link)
+            return link
+        def probe(link):
+            self.assertEqual((link.baudrate, link.bytesize, link.parity, link.stopbits),
+                             (19200, 7, 'O', 2))
+            return True, 'clock replied'
+        with patch.object(serial, 'Serial', side_effect=make_link), \
+             patch.object(self.t, '_require_probe', return_value=probe):
+            link = self.t.open_com('COM9', 19200, bytesize=7, parity='o', stopbits=2)
+        self.assertEqual(len(opened_links), 2)
+        self.assertIs(link, opened_links[-1])
+        self.assertTrue(self.t.live_proof()['probe'])
+
+    def test_invalid_settings_fail_before_open(self):
+        bad = ({'baud': None}, {'baud': 0}, {'baud': True}, {'bytesize': 9},
+               {'parity': 'bad'}, {'stopbits': 3}, {'match': {'serial_number': 'x'}})
+        with patch.object(self.t, '_open_port') as opened, patch.object(self.t, 'candidates') as candidates:
+            for options in bad:
+                with self.subTest(options=options), self.assertRaises((ValueError, self.t.PortselError)):
+                    self.t.open_com('COM9', probe=False, **options)
+            opened.assert_not_called()
+            candidates.assert_not_called()
+
+    def test_automatic_probe_requires_unique_response(self):
+        hits = [dict(device='COM8'), dict(device='COM9')]
+        with patch.object(self.t, 'candidates', return_value=hits) as candidates, \
+             patch.object(self.t, '_probe_port', side_effect=[(False, 'timeout'), (True, 'clock')]), \
+             patch.object(self.t, '_open_port') as opened:
+            self.t.open_com(match={'vid': 0x10C4}, baud=19200)
+            candidates.assert_called_once_with({'vid': 0x10C4})
+            self.assertEqual(opened.call_args.args[0], 'COM9')
+            self.assertEqual(opened.call_args.args[1]['baudrate'], 19200)
+
+    def test_ambiguous_or_missing_ports_never_open_final_link(self):
+        scenarios = [([], []), ([dict(device='COM8')], [(False, 'timeout')]),
+                     ([dict(device='COM8'), dict(device='COM9')], [(True, 'clock'), (True, 'clock')])]
+        for hits, results in scenarios:
+            with self.subTest(hits=hits), patch.object(self.t, 'candidates', return_value=hits), \
+                 patch.object(self.t, '_probe_port', side_effect=results), \
+                 patch.object(self.t, '_open_port') as opened, self.assertRaises(self.t.PortselError):
+                self.t.open_com()
+            opened.assert_not_called()
+
+    def test_no_probe_automatic_selection_requires_unique_candidate(self):
+        with patch.object(self.t, '_probe_port') as probe, patch.object(self.t, '_open_port'), \
+             patch.object(self.t, 'candidates', return_value=[dict(device='COM8')]):
+            self.t.open_com(probe=False)
+            probe.assert_not_called()
+        with patch.object(self.t, 'candidates', return_value=[dict(device='COM8'), dict(device='COM9')]), \
+             self.assertRaises(self.t.PortselError):
+            self.t.open_com(probe=False)
+
+    def test_reopen_enumerates_again_and_clears_failed_open_proof(self):
+        with patch.object(self.t, '_open_port') as opened, \
+             patch.object(self.t, 'candidates', side_effect=[[dict(device='COM8')], [dict(device='COM9')], []]):
+            self.t.open_com(probe=False)
+            self.t.open_com(probe=False)
+            self.assertEqual([call.args[0] for call in opened.call_args_list], ['COM8', 'COM9'])
+            with self.assertRaises(self.t.PortselError):
+                self.t.open_com(probe=False)
+            self.assertIsNone(self.t.live_proof())
+
+    def test_final_open_failure_has_no_live_proof(self):
+        with patch.object(self.t, '_probe_port', return_value=(True, 'clock')), \
+             patch.object(self.t, '_open_port', side_effect=OSError('busy')), self.assertRaises(OSError):
+            self.t.open_com('COM9')
+        self.assertIsNone(self.t.live_proof())
+
+    def test_explicit_raw_uses_same_settings_for_probe_and_final_open(self):
+        import serial
+        with patch.object(self.t, 'RawCom') as raw, patch.object(serial, 'Serial') as normal, \
+             patch.object(self.t, '_require_probe', return_value=lambda _: (True, 'clock')):
+            link = self.t.open_com('COM9', 19200, raw=True, bytesize=7, parity='O', stopbits=2)
+            self.assertIs(link, raw.return_value)
+            self.assertEqual(raw.call_count, 2)
+            for call in raw.call_args_list:
+                self.assertEqual(call.args, ('COM9', 19200))
+                self.assertEqual(call.kwargs, dict(bytesize=7, parity='O', stopbits=2))
+            raw.return_value.close.assert_called_once()
+            normal.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows备用串口')
+    def test_windows_fallback_preserves_settings_and_original_error(self):
+        import serial
+        initial = serial.SerialException('driver rejected configuration')
+        with patch.object(serial, 'Serial', side_effect=initial), patch.object(self.t, 'RawCom') as raw:
+            link = self.t.open_com('COM9', 19200, probe=False, bytesize=7, parity='O', stopbits=2)
+            self.assertIs(link, raw.return_value)
+            raw.assert_called_once_with('COM9', 19200, bytesize=7, parity='O', stopbits=2)
+            raw.side_effect = OSError('fallback failed')
+            with self.assertRaises(OSError) as error:
+                self.t.open_com('COM9', probe=False)
+            self.assertIs(error.exception.__cause__, initial)
+            self.assertIsNone(self.t.live_proof())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Win32 DCB')
+    def test_rawcom_sets_and_verifies_dcb_and_closes_on_error(self):
+        import ctypes
+        from serial import win32 as w
+        dcb = w.DCB()
+        def get_state(handle, pointer):
+            ctypes.memmove(pointer, ctypes.byref(dcb), ctypes.sizeof(dcb))
+            return True
+        def set_state(handle, pointer):
+            ctypes.memmove(ctypes.byref(dcb), pointer, ctypes.sizeof(dcb))
+            return True
+        with patch.object(w, 'CreateFile', return_value=123), \
+             patch.object(w, 'GetCommState', side_effect=get_state), \
+             patch.object(w, 'SetCommState', side_effect=set_state), \
+             patch.object(w, 'SetCommTimeouts', return_value=True) as timeouts, \
+             patch.object(w, 'CloseHandle', return_value=True) as close, \
+             patch.object(ctypes, 'WinDLL') as dll:
+            dll.return_value.FlushFileBuffers.return_value = True
+            link = self.t.RawCom('COM9', 19200, bytesize=7, parity='O', stopbits=2)
+            self.assertEqual((dcb.BaudRate, dcb.ByteSize, dcb.Parity, dcb.StopBits, dcb.fParity),
+                             (19200, 7, w.ODDPARITY, w.TWOSTOPBITS, 1))
+            self.assertEqual((link.baudrate, link.bytesize, link.parity, link.stopbits), (19200, 7, 'O', 2))
+            self.assertFalse(dcb.fOutxCtsFlow or dcb.fOutxDsrFlow or dcb.fInX or dcb.fOutX)
+            link.flush()
+            dll.return_value.FlushFileBuffers.assert_called_once_with(123)
+            link.close()
+            link.close()
+            close.assert_called_once_with(123)
+            with self.assertRaises(OSError):
+                link.read()
+            close.reset_mock()
+            timeouts.return_value = False
+            with self.assertRaises(OSError):
+                self.t.RawCom('COM9')
+            close.assert_called_once_with(123)
+            timeouts.return_value = True
+            with patch.object(w, 'SetCommState', return_value=False), self.assertRaises(OSError):
+                self.t.RawCom('COM9')
+            self.assertEqual(close.call_count, 2)
+
+
 class Frames(unittest.TestCase):
     def test_serial_preamble_and_interframe_gap(self):
         meter = session(lambda *_:[])
         meter.ser.baudrate = 9600
         meter._last_wire_end = 1.0
         frame = p.encode_frame(b'abc', chip_addr())
-        with patch('meterlib.session.time.monotonic',side_effect=[1.001,1.005]), \
-             patch('meterlib.session.time.sleep') as sleep, \
+        with patch('meterlib.session.time') as clock, \
              patch('meterlib.session.transport.write_bytes') as write:
+            clock.monotonic.side_effect = [1.001, 1.005]
             meter._send_frame(frame,'管理芯',True)
-        sleep.assert_called_once()
-        self.assertAlmostEqual(sleep.call_args.args[0],33/9600-0.001)
+        clock.sleep.assert_called_once()
+        self.assertAlmostEqual(clock.sleep.call_args.args[0],33/9600-0.001)
         write.assert_called_once_with(meter.ser,b'\xFE'*4+frame,deadline=None)
         self.assertEqual(meter._last_wire_end,1.005)
 
@@ -160,7 +421,7 @@ class Data(unittest.TestCase):
         item = (97, ((21, 12345), 0))
         self.assertEqual(p.decode_data(raw), (item, len(raw)))
         self.assertEqual(p.encode_data(*item), raw)
-        self.assertEqual(p.convert_object('00101E01', item, {'00100300':(89,(-2,30))}),
+        self.assertEqual(app_ops.convert_object('00101E01', item, {'00100300':(89,(-2,30))}),
                          {'value':Decimal('123.45'), 'quality':0})
         with self.assertRaises(p.ProtocolError):p.decode_data(raw[:-2]+b'\x07\x00')
 
@@ -431,7 +692,7 @@ class Transactions(unittest.TestCase):
                              [1, 2] if paged else [1])
 
     def test_large_catalog_response_keeps_wire_frames(self):
-        from application.mixed import commands
+        from application.services_debug import commands
         columns = ['20230200','20210200', *[f'{oi:04X}0401' for oi in (0x10,0x20,0x30,0x40,0x50,0x60,0x70,0x80,0x110,0x120,0x210,0x220)]]
         csds = [(0,int(key,16)) for key in columns]
         def respond(ser,frame):
@@ -559,59 +820,72 @@ class Application(unittest.TestCase):
         self.meter=session(respond)
 
     def test_numerical_and_raw_reads(self):
-        self.assertEqual(self.meter.read_value(OAD,quiet=True),Decimal('1.2345'))
-        self.assertEqual(self.meter.read_energy('0010',quiet=True),Decimal('1.2345'))
-        self.assertEqual(self.meter.read_value('00100400',quiet=True),[Decimal('1.2345'),Decimal('9.8765')])
+        self.assertEqual(app_ops.scalar_value(app_ops.read_value(self.meter, OAD, quiet=True)),Decimal('1.2345'))
+        self.assertEqual(app_ops.scalar_value(app_energy.read_energy(self.meter, '0010', quiet=True)),Decimal('1.2345'))
+        self.assertEqual(app_ops.scalar_value(app_ops.read_value(self.meter, '00100400', quiet=True)),[Decimal('1.2345'),Decimal('9.8765')])
         self.assertEqual(self.meter.read(OAD,quiet=True),(21,12345))
-        self.assertEqual(self.meter.read_value('202C0200',quiet=True),[Decimal('1.25'),Decimal(3)])
-        self.assertEqual(self.meter.read_value(OAD,scale=-2,quiet=True),Decimal('123.45'))
-        result=self.meter.read_values([OAD,'00200401'],quiet=True)
+        self.assertEqual(app_ops.scalar_value(app_ops.read_value(self.meter, '202C0200', quiet=True)),[Decimal('1.25'),Decimal(3)])
+        self.assertEqual(app_ops.scalar_value(app_ops.read_value(self.meter, OAD, scale=-2, quiet=True)),Decimal('123.45'))
+        result=app_ops.value_map(app_ops.read_values(self.meter, [OAD,'00200401'], quiet=True))
         self.assertIsInstance(result['00200401'],p.ReadError)
         del self.fields['00100500']
-        with self.assertRaises(p.ReadError):self.meter.read_value(OAD,quiet=True)
+        with self.assertRaises(p.ReadError):app_ops.scalar_value(app_ops.read_value(self.meter, OAD, quiet=True))
 
     def test_session_values_follow_device_multiplier(self):
         for scale in (-6, -4, -2, 0, 2):
             self.fields['00100500'] = (89, (scale, 33))
-            self.assertEqual(self.meter.read_value(OAD, quiet=True),
+            self.assertEqual(app_ops.scalar_value(app_ops.read_value(self.meter, OAD, quiet=True)),
                              Decimal(12345).scaleb(scale))
         self.fields['40000200'] = (28, STAMP)
-        self.assertEqual(self.meter.read_value('40000200', quiet=True), STAMP)
+        self.assertEqual(app_ops.scalar_value(app_ops.read_value(self.meter, '40000200', quiet=True)), STAMP)
         del self.fields['00100500']
         with self.assertRaises(p.ReadError):
-            self.meter.read_value(OAD, quiet=True)
-        result = self.meter.read_values([OAD, '00200401'], quiet=True)
+            app_ops.scalar_value(app_ops.read_value(self.meter, OAD, quiet=True))
+        result = app_ops.value_map(app_ops.read_values(self.meter, [OAD, '00200401'], quiet=True))
         self.assertIsInstance(result[OAD], p.ReadError)
         self.assertIsInstance(result['00200401'], p.ReadError)
 
     def test_session_freeze_conversion_preserves_each_row(self):
         rows = [dict(seq=1, stamp=STAMP, values={OAD: (21, 9973)}),
                 dict(seq=2, stamp=STAMP, values={OAD: (21, 10000)})]
-        with patch.object(self.meter, 'read_record', return_value=rows):
-            converted = self.meter.read_record_values(2, [OAD], quiet=True)
+        step = dict(operation='read_record', decoded=rows, raw=[row['values'] for row in rows],
+                    diagnostics=[], error=None, response_choice='Data', dar=None)
+        with patch.object(app_freezes, 'read_record', return_value=step) as reader:
+            converted = app_ops.record_value_rows(app_freezes.read_record_values(self.meter, 2, [OAD], quiet=True))
+        reader.assert_called_once_with(self.meter, 2, [OAD], pos=1, stamp=None, compact=False,
+                                      chip='管理芯', timeout=3.0, quiet=True)
         self.assertEqual([row['values'][OAD] for row in converted],
                          [Decimal('0.9973'), Decimal('1.0000')])
         self.assertEqual([row['seq'] for row in converted], [1, 2])
         self.assertEqual([row['stamp'] for row in converted], [STAMP, STAMP])
-        with patch.object(self.meter, 'read_record', return_value=[]):
-            with self.assertRaisesRegex(p.ReadError, '未找到'):
-                self.meter.read_value(OAD, freeze=2, stamp=STAMP, quiet=True)
+        with patch.object(app_freezes, 'read_record', return_value=dict(step, decoded=[], raw=[])):
+            result = app_freezes.read_values(self.meter, 2, [OAD], stamp=STAMP, quiet=True)
+            self.assertIsInstance(app_ops.value_map(result)[OAD], p.ReadError)
+            self.assertIn('未找到', result['data']['items'][OAD]['diagnostics'][0]['message'])
 
     def test_inverse_writes_and_mixed_scales(self):
-        self.assertIsNone(p.convert_object('202C0200',(0,None)))
-        self.assertEqual(p.encode_object('202C0200',None,(0,None)),(0,None))
-        self.assertEqual(self.meter.write_value(OAD,Decimal('1.2345'),quiet=True),0)
+        self.assertIsNone(app_ops.convert_object('202C0200',(0,None)))
+        self.assertEqual(app_ops.encode_object('202C0200',None,(0,None)),(0,None))
+        result = app_ops.write_value(self.meter, OAD, Decimal('1.2345'), quiet=True)
+        self.assertFalse(result['stopped'])
+        self.assertEqual(result['data']['write']['dar'], 0)
         self.assertEqual(p.decode_request(self.meter.ser.tx[-1]['apdu'])['value'],(21,12345))
-        self.assertEqual(self.meter.write_value('202C0200',[Decimal('1.25'),3],type_tag=2,quiet=True),0)
+        result = app_ops.write_value(self.meter, '202C0200', [Decimal('1.25'),3], type_tag=2, quiet=True)
+        self.assertFalse(result['stopped'])
+        self.assertEqual(result['data']['write']['dar'], 0)
         self.assertEqual(p.decode_request(self.meter.ser.tx[-1]['apdu'])['value'],self.fields['202C0200'])
-        with self.assertRaises(p.ProtocolError):self.meter.write_value(OAD,Decimal('1.23456'),quiet=True)
+        result = app_ops.write_value(self.meter, OAD, Decimal('1.23456'), quiet=True)
+        self.assertTrue(result['stopped'])
+        with self.assertRaises(p.ProtocolError):
+            app_ops.require(result)
+        self.assertEqual([step['operation'] for step in result['steps']], ['read', 'read_batch'])
         template=(2,[(1,[(6,123)]),(1,[(6,4567)]),(1,[(2,[(17,99),(17,99),(17,99)])])])
-        converted=p.convert_object('401A0200',template)
+        converted=app_ops.convert_object('401A0200',template)
         self.assertEqual(converted[0],[Decimal('1.23')])
         self.assertEqual(converted[1],[Decimal('0.4567')])
         self.assertEqual(converted[2],[[99,99,99]])
-        self.assertEqual(p.encode_object('401A0200',converted,template),template)
-        self.assertEqual(p.convert_object('06100800',(2,[(6,12),(21,1234),(21,5678)])),
+        self.assertEqual(app_ops.encode_object('401A0200',converted,template),template)
+        self.assertEqual(app_ops.convert_object('06100800',(2,[(6,12),(21,1234),(21,5678)])),
                          [Decimal('.12'),Decimal('.1234'),Decimal('.5678')])
 
     def test_record_and_road_conversion(self):
@@ -625,10 +899,246 @@ class Application(unittest.TestCase):
                 return [response_frame(dict(service_code=0x85,kind=3,piid=req['piid'],**value))]
             return [response_frame(dict(service_code=0x85,kind=req['kind'],piid=req['piid'],values={'00100500':(89,(-4,33))}))]
         meter=session(respond)
-        self.assertEqual(meter.read_record_values(2,[OAD],quiet=True)[0]['values'][OAD],Decimal('1.2345'))
-        self.assertEqual(meter.read_record(2,[OAD],quiet=True)[0]['values'][OAD],(21,12345))
-        result=meter.read_records_values('50020200',rcsd=[(1,(int('50020200',16),[int(OAD,16)]))],quiet=True)
+        self.assertEqual(app_ops.record_value_rows(app_freezes.read_record_values(meter, 2, [OAD], quiet=True))[0]['values'][OAD],Decimal('1.2345'))
+        self.assertEqual(app_ops.decoded(app_freezes.read_record(meter, 2, [OAD], quiet=True))[0]['values'][OAD],(21,12345))
+        result=app_ops.require(app_ops.read_record_values(meter, '50020200', rcsd=[(1,(int('50020200',16),[int(OAD,16)]))], quiet=True))["data"]
         self.assertEqual(result['rows'][0]['50020200'],{OAD:Decimal('1.2345')})
+
+    def test_operation_and_collection_retain_raw_null_dar_and_frames(self):
+        for raw in ((0, None), (1, []), (21, 2409029976457216), p.ReadError('拒绝', 20)):
+            with self.subTest(raw=raw):
+                self.fields[OAD] = raw
+                result = app_ops.operation(self.meter, 'read', OAD, quiet=True)
+                self.assertNotIn('steps', result)
+                self.assertEqual(result['operation'], 'read')
+                self.assertEqual(len(result['tx_frames']), 1)
+                self.assertEqual(len(result['rx_frames']), 1)
+                self.assertIsNotNone(result['response_apdu'])
+                self.assertEqual(result['transaction']['request_apdu'], result['request_apdu'])
+                if isinstance(raw, p.ReadError):
+                    self.assertEqual(result['response_choice'], 'DAR')
+                    self.assertEqual(result['dar'], 20)
+                    self.assertIsInstance(result['raw'], p.ReadError)
+                else:
+                    self.assertEqual(result['raw'], raw)
+                    self.assertEqual(result['response_choice'], 'Data')
+                values = app_ops.read_values(self.meter, [OAD], quiet=True)
+                self.assertNotIn('operation', values)
+                self.assertEqual(len(values['steps']), 2)
+                item = values['data']['items'][OAD]
+                if isinstance(raw, p.ReadError):
+                    self.assertEqual(item['raw'].dar, 20)
+                    self.assertEqual(item['diagnostics'][0]['dar'], 20)
+                    self.assertEqual(app_ops.value_map(values)[OAD].dar, 20)
+                else:
+                    self.assertEqual(item['raw'], raw)
+                    expected = None if raw[0] == 0 else [] if raw[0] == 1 else Decimal('240902997645.7216')
+                    self.assertEqual(item['value'], expected)
+
+    def test_scale_aliases_apply_to_metadata_conversion_and_reported_scale(self):
+        self.fields[OAD] = (21, 12345)
+        result = app_ops.read_values(self.meter, [bytes.fromhex(OAD)],
+            scales={int(OAD, 16): '202c0301'}, quiet=True)
+        item = result['data']['items'][OAD]
+        self.assertEqual(item['value'], Decimal('123.45'))
+        self.assertEqual(item['scale'], -2)
+        self.assertEqual(item['unit'], 41)
+        requests = [p.decode_request(frame['apdu']) for frame in self.meter.ser.tx]
+        self.assertEqual([req['oads'] for req in requests], [[OAD], ['202C0301']])
+        result = app_ops.read_values(self.meter, ['202c0200'],
+            scales={bytes.fromhex('202c0200'): ('202c0301', '202c0302')},
+            metadata={int('202c0301', 16): (89, (-2, 41)), bytes.fromhex('202c0302'): (89, (0, 255))}, quiet=True)
+        item = result['data']['items']['202C0200']
+        self.assertEqual(item['value'], [Decimal('1.25'), Decimal(3)])
+        self.assertEqual(item['scale'], (-2, 0))
+        self.assertEqual(item['unit'], (41, 255))
+        self.assertEqual(len(result['steps']), 1)
+
+    def test_write_value_stops_after_template_metadata_or_write_failure(self):
+        for failure in ('template_dar', 'template_null', 'template_timeout',
+                        'metadata_dar', 'metadata_null', 'metadata_bad_type', 'metadata_timeout', 'write_dar'):
+            with self.subTest(failure=failure):
+                requests = []
+                def respond(_, frame):
+                    req = p.decode_request(frame['apdu'])
+                    requests.append(req)
+                    if req['operation'] == 'write':
+                        return [response_frame(dict(service_code=0x86, kind=1, piid=req['piid'],
+                            oad=req['oad'], dar=20 if failure == 'write_dar' else 0))]
+                    template = req['operation'] == 'read'
+                    if failure == ('template_timeout' if template else 'metadata_timeout'):
+                        return []
+                    raw = ((21, 12345) if template else (89, (-4, 33)))
+                    if failure == ('template_dar' if template else 'metadata_dar'):
+                        raw = p.ReadError('拒绝', 20)
+                    if failure == ('template_null' if template else 'metadata_null'):
+                        raw = (0, None)
+                    if not template and failure == 'metadata_bad_type':
+                        raw = (17, 4)
+                    return [response_frame(normal(kind=req['kind'], piid=req['piid']) |
+                        {'values': {key: raw for key in req['oads']}})]
+                meter = session(respond)
+                result = app_ops.write_value(meter, OAD, Decimal('1.2345'), quiet=True, timeout=0.03)
+                self.assertTrue(result['stopped'])
+                self.assertTrue(result['reason'])
+                self.assertEqual(len(result['steps']), len(requests))
+                self.assertEqual(sum(req['operation'] == 'write' for req in requests), int(failure == 'write_dar'))
+                self.assertFalse(any('40000200' in req.get('oads', []) for req in requests))
+                if failure.endswith('_dar'):
+                    last = result['steps'][-1]
+                    if failure == 'metadata_dar':
+                        self.assertEqual(last['raw']['00100500'].dar, 20)
+                    else:
+                        self.assertEqual(last['dar'], 20)
+                if failure.endswith('_timeout'):
+                    self.assertIsNotNone(result['steps'][-1]['error'])
+                    self.assertEqual(len(result['steps'][-1]['tx_frames']), 1)
+
+    def test_write_value_has_only_explicit_timetag(self):
+        for tag in (None, (STAMP, (1, 1))):
+            result = app_ops.write_value(self.meter, OAD, Decimal('1.2345'), timetag=tag, quiet=True)
+            self.assertFalse(result['stopped'])
+            request = p.decode_request(result['data']['write']['request_apdu'])
+            self.assertEqual(request['time_tag'], tag)
+            self.assertEqual([step['operation'] for step in result['steps']], ['read', 'read_batch', 'write'])
+
+    def test_frozen_record_requires_exact_valid_timestamp_without_fallback(self):
+        for timestamp in (STAMP, '2026-09-30 19:00:01', None, '2026-02-30 19:00:00'):
+            with self.subTest(timestamp=timestamp):
+                requests = []
+                def respond(_, frame):
+                    req = p.decode_request(frame['apdu'])
+                    requests.append(req)
+                    value = record()
+                    value['rows'][0]['20210200'] = (0, None) if timestamp is None else (28, timestamp)
+                    return [response_frame(dict(service_code=0x85, kind=3, piid=req['piid'], **value))]
+                # 非法日历无法编码成协议应答；在解码边界模拟其实际原始字段。
+                if timestamp == '2026-02-30 19:00:00':
+                    step = dict(operation='read_record', response=record(), raw=None,
+                        diagnostics=[], error=None, response_choice='Data', dar=None)
+                    step['response']['rows'][0]['20210200'] = (28, timestamp)
+                    with patch.object(app_ops, 'read_records', return_value=step) as reader:
+                        result = app_freezes.read_record(self.meter, 2, [OAD], stamp=STAMP, quiet=True)
+                    reader.assert_called_once()
+                else:
+                    result = app_freezes.read_record(session(respond), 2, [OAD], stamp=STAMP, quiet=True)
+                    self.assertEqual(len(requests), 1)
+                    self.assertEqual(requests[0]['rsd'], (1, (int('20210200', 16), (28, STAMP))))
+                self.assertEqual(app_ops.failed(result), timestamp != STAMP)
+                if timestamp == STAMP:
+                    self.assertEqual(result['decoded'][0]['stamp'], STAMP)
+                else:
+                    self.assertIsNone(result['decoded'])
+                    self.assertIsNotNone(result['response'])
+        with patch.object(app_ops, 'read_records') as reader:
+            with self.assertRaises(ValueError):
+                app_freezes.read_record(self.meter, 2, [OAD], stamp='invalid')
+            reader.assert_not_called()
+
+    def test_energy_digits_are_keyword_only_and_six_digits_use_attr08(self):
+        with self.assertRaises(TypeError):
+            app_energy.read_energy(self.meter, '0010', 6)
+        self.fields['00100801'] = (21, 1234567)
+        self.fields['00100900'] = (89, (-6, 33))
+        result = app_energy.read_energy(self.meter, '0010', digits=6, quiet=True)
+        self.assertEqual(app_ops.scalar_value(result), Decimal('1.234567'))
+        self.assertEqual(result['data']['oad'], '00100801')
+        self.assertEqual([step['address'] for step in result['steps']], [['00100801'], ['00100900']])
+
+    def test_freeze_channel_and_plan_rejected_before_any_communication(self):
+        with patch.object(app_freezes, 'read_config') as reader, patch.object(app_ops, 'operation') as operation:
+            for channel in (-1, 8, True, '0', 1.5):
+                with self.subTest(channel=channel), self.assertRaises(ValueError):
+                    app_freezes.configure_freeze(self.meter, 0, period=0, depth=3, channel=channel)
+            for values in (dict(period=-1), dict(depth=65536)):
+                with self.assertRaises(ValueError):
+                    app_freezes.configure_freeze(self.meter, 0, **values)
+            reader.assert_not_called()
+            operation.assert_not_called()
+
+    def test_rate_services_never_read_clock_and_preserve_null_count(self):
+        self.fields[_objects698.OAD_RATE_COUNT] = (0, None)
+        result = app_rates.read_rate_count(self.meter, quiet=True)
+        self.assertEqual(result['raw'], (0, None))
+        self.assertIsNone(result['decoded'])
+        slots = app_energy.slot_indexes(self.meter, 'all', quiet=True)
+        self.assertTrue(slots['stopped'])
+        self.assertEqual(slots['steps'][0]['raw'], (0, None))
+        result = app_rates.write_rate_count(self.meter, 12, quiet=True)
+        self.assertEqual(result['dar'], 0)
+        self.assertEqual(p.decode_request(result['request_apdu'])['time_tag'], None)
+        tag = (STAMP, (1, 1))
+        result = app_rates.write_day_table(self.meter, 1, [(0, 0, 1), (12, 0, 12)],
+                                          timetag=tag, quiet=True)
+        self.assertEqual(result['dar'], 0)
+        self.assertEqual(p.decode_request(result['request_apdu'])['time_tag'], tag)
+        self.assertFalse(any('40000200' in p.decode_request(frame['apdu']).get('oads', [])
+                             for frame in self.meter.ser.tx))
+        before = len(self.meter.ser.tx)
+        with self.assertRaises(ValueError):
+            app_rates.write_day_table(self.meter, 1, [(12, 0, 1), (11, 0, 2)], quiet=True)
+        self.assertEqual(len(self.meter.ser.tx), before)
+
+    def test_configured_records_keep_null_field_dar_and_record_rejection(self):
+        for outcome in ('null', 'field_dar', 'record_dar', 'empty'):
+            with self.subTest(outcome=outcome):
+                def respond(_, frame):
+                    req = p.decode_request(frame['apdu'])
+                    if req['operation'] == 'read_record':
+                        value = record()
+                        if outcome == 'record_dar':
+                            value['dar'] = 6
+                        elif outcome == 'empty':
+                            value['rows'] = []
+                        else:
+                            value['rows'][0][OAD] = (0, None) if outcome == 'null' else p.ReadError('拒绝', 20)
+                        return [response_frame(dict(service_code=0x85, kind=3, piid=req['piid'], **value))]
+                    return [response_frame(normal(oad='00100500', value=(89, (-4, 33)),
+                                                 kind=req['kind'], piid=req['piid']))]
+                # 记录列携带Data；其中拒绝值由AXDR null区分，拒绝列在业务投影边界检查。
+                if outcome == 'field_dar':
+                    raw = p.ReadError('拒绝', 20)
+                    item = dict(oad=OAD, raw=raw, value=None,
+                        diagnostics=[dict(kind='conversion', message='拒绝', dar=20)])
+                    step = dict(operation='read_record', response_choice='Data', dar=None, diagnostics=[],
+                        error=None, raw={OAD: raw}, decoded=None)
+                    rows = app_ops.collection([dict(items={OAD: item})], [step])
+                    with patch.object(app_freezes, 'read_record_values', return_value=rows):
+                        result = configured_records(self.meter, 2, [(1, OAD, 3)], STAMP)
+                else:
+                    result = configured_records(session(respond), 2, [(1, OAD, 3)], STAMP)
+                self.assertIn('data', result)
+                self.assertTrue(result['steps'])
+                value = result['data'][OAD]
+                if outcome.endswith('dar'):
+                    self.assertIsInstance(value, p.ReadError)
+                    self.assertEqual(value.dar, 20 if outcome == 'field_dar' else 6)
+                else:
+                    self.assertIsNone(value)
+                if outcome == 'null':
+                    self.assertEqual(result['steps'][0]['response']['rows'][0][OAD], (0, None))
+
+    def test_factory_invalid_reply_keeps_wire_and_error_evidence(self):
+        from meterlib import transport
+        meter = session(lambda *_: [])
+        reply = b'invalid-645-response'
+        with patch.object(transport, 'exchange_bytes', return_value=reply):
+            result = meter.enter_factory(timeout=0.1)
+        self.assertEqual(result['operation'], 'enter_factory')
+        self.assertEqual(result['rx_frames'], [reply])
+        self.assertEqual(len(result['tx_frames']), 1)
+        self.assertIsNone(result['decoded'])
+        self.assertEqual(result['error']['type'], 'ProtocolError')
+        self.assertTrue(result['diagnostics'])
+        with self.assertRaises(p.ProtocolError):
+            app_ops.decoded(result)
+        with patch.object(transport, 'exchange_bytes', side_effect=TimeoutError('factory timeout')):
+            result = meter.exit_factory(timeout=0.1)
+        self.assertEqual(result['error']['type'], 'TimeoutError')
+        self.assertEqual(len(result['tx_frames']), 1)
+        self.assertEqual(result['rx_frames'], [])
+        with self.assertRaises(p.ProtocolError):
+            app_ops.require(result)
 
 
 class Extended(unittest.TestCase):
@@ -760,10 +1270,16 @@ class Extended(unittest.TestCase):
                 reply=dict(service_code=0x85,kind=3,piid=req['piid'],**record())
             return [response_frame(reply)]
         meter=session(respond)
-        self.assertEqual(meter.read_value(OAD,compact=True,quiet=True),Decimal('1.2345'))
-        self.assertEqual(meter.write_value(OAD,Decimal('1.2345'),compact=True,quiet=True),0)
+        self.assertEqual(app_ops.scalar_value(app_ops.read_value(meter, OAD, compact=True, quiet=True)),Decimal('1.2345'))
+        written=app_ops.write_value(meter,OAD,Decimal('1.2345'),compact=True,quiet=True)
+        self.assertFalse(written['stopped'])
+        self.assertEqual(written['data']['write']['dar'],0)
+        self.assertEqual(written['data']['encoded'],(21,12345))
+        request=p.decode_request(meter.ser.tx[-1]['apdu'])
+        self.assertEqual(request['service_code'],0x46)
+        self.assertEqual(request['items'],[dict(oad=OAD,value=(21,12345))])
         self.assertEqual(meter.write_batch([(OAD,(21,7))],compact=True,quiet=True)['results'][0]['dar'],0)
-        rows=meter.read_record_values(2,[OAD],compact=True,quiet=True)
+        rows=app_ops.record_value_rows(app_freezes.read_record_values(meter, 2, [OAD], compact=True, quiet=True))
         self.assertEqual(rows[0]['values'][OAD],Decimal('1.2345'))
         self.assertEqual(meter.read_records('50020200',compact=True,quiet=True)['rows'][0][OAD],(21,12345))
 
@@ -893,7 +1409,7 @@ class Security(unittest.TestCase):
         meter=session(respond)
         previous=(meter.security,meter._owned_security,meter.connection,meter._send_limit,meter._remote_apdu_limit)
         with patch.object(p,'Hsm',return_value=Bad()):
-            with self.assertRaises(p.SecurityError) as caught:program.authenticate(meter,'unused.dll',quiet=True)
+            with self.assertRaises(p.SecurityError) as caught:meter.authenticate('unused.dll',quiet=True)
         self.assertEqual(caught.exception.status,99)
         self.assertIn('关闭失败',caught.exception.__notes__[0])
         self.assertEqual((meter.security,meter._owned_security,meter.connection,meter._send_limit,meter._remote_apdu_limit),previous)
@@ -941,12 +1457,17 @@ class Security(unittest.TestCase):
             return [response_frame(dict(service_code=0x82,piid=req['piid'],factory=b'x'*32,
                 connection={},result=0,authentication=(b'server',b'sign')))]
         meter=session(respond)
-        self.assertEqual(program.authenticate(meter,provider=provider,quiet=True)['result'],0)
+        authenticated=meter.authenticate(provider=provider,quiet=True)
+        self.assertTrue(authenticated['data']['authenticated'])
+        self.assertEqual(authenticated['data']['connection']['result'],0)
+        self.assertEqual(authenticated['steps'][-1]['operation'],'connect')
+        self.assertTrue(authenticated['steps'][-1]['tx_frames'])
+        self.assertTrue(authenticated['steps'][-1]['rx_frames'])
         self.assertTrue(meter.security.authenticated)
         previous=meter.security
         class Bad(TestSecurityProvider):
             def connect_response(self,response):raise p.SecurityError('拒绝认证',99)
-        with self.assertRaises(p.SecurityError) as caught:program.authenticate(meter,provider=Bad(),quiet=True)
+        with self.assertRaises(p.SecurityError) as caught:meter.authenticate(provider=Bad(),quiet=True)
         self.assertEqual(caught.exception.status,99)
         self.assertIs(meter.security,previous)
         self.assertTrue(previous.authenticated)
@@ -963,7 +1484,7 @@ class Security(unittest.TestCase):
         fake=TestSecurityProvider();fake.close=lambda:None
         with patch.object(p,'Hsm',return_value=fake) as create:
             meter=session(respond)
-            program.authenticate(meter,'test.dll',authentication='signature',quiet=True,
+            meter.authenticate('test.dll',authentication='signature',quiet=True,
                                  endpoint=('127.0.0.1', 9000, 5))
             args=create.call_args
             self.assertEqual(args.args,('test.dll',b'12345678'))
@@ -1136,7 +1657,7 @@ class ProtocolBoundary(unittest.TestCase):
 
     def test_numeric_composition_allows_unknown_objects(self):
         self.assertEqual(p.compose_oad(0xFE01, 2, 255), 'FE0102FF')
-        self.assertEqual(p.energy_oad(0x0220, 6, 1), '02200601')
+        self.assertEqual(p.compose_oad(0x0220, 6, 1), '02200601')
         for args in ((-1,2,0), (65536,2,0), (1,256,0), (1,2,True)):
             with self.assertRaises(ValueError):
                 p.compose_oad(*args)
@@ -1145,14 +1666,14 @@ class ProtocolBoundary(unittest.TestCase):
 class LibraryLayout(unittest.TestCase):
     def test_numeric_objects_preserve_known_addresses(self):
         from application import objects
-        self.assertEqual(p.energy_oad(0x0220, 2, 1), '02200201')
-        self.assertEqual(p.energy_oad(0x0220, 4, 5), '02200405')
-        self.assertEqual(p.energy_oad(0x0010, 6, 1), '00100601')
-        self.assertEqual(p.energy_oad(0x0010, 8, 1), '00100801')
+        self.assertEqual(p.compose_oad(0x0220, 2, 1), '02200201')
+        self.assertEqual(p.compose_oad(0x0220, 4, 5), '02200405')
+        self.assertEqual(p.compose_oad(0x0010, 6, 1), '00100601')
+        self.assertEqual(p.compose_oad(0x0010, 8, 1), '00100801')
         self.assertEqual(objects.day_table_oad(8, backup=True), '40170208')
-        self.assertEqual(p.OMD_METER_CLEAR, '43000300')
-        self.assertEqual(p.OMD_EVENT_CLEAR_ALL, '43000500')
-        self.assertEqual(objects.event_clear_omd(p.EVENT_CODE_PROGRAMMING), '30120100')
+        self.assertEqual(_objects698.OMD_METER_CLEAR, '43000300')
+        self.assertEqual(_objects698.OMD_EVENT_CLEAR_ALL, '43000500')
+        self.assertEqual(objects.event_clear_omd(_objects698.EVENT_CODE_PROGRAMMING), '30120100')
         with self.assertRaises(ValueError):
             objects.event_code('过流')
 
@@ -1160,7 +1681,7 @@ class LibraryLayout(unittest.TestCase):
         from common import profile
         from meterlib import p645
         from types import SimpleNamespace
-        from application.mixed import commands, plc_relay
+        from application.services_debug import commands, plc_relay
         original = profile.current()
         try:
             for af, tail, table in ((5, '111111111111A1', '111111111111'),
@@ -1169,11 +1690,11 @@ class LibraryLayout(unittest.TestCase):
                     SERVER_TAIL=bytes.fromhex(tail), TABLE_ADDR=bytes.fromhex(table)))
                 address = bytes([af]) + bytes.fromhex(tail)
                 self.assertEqual(p.decode_frame(p.encode_frame(b'abc'))['address'], address)
-                self.assertEqual(p.ADDR_698, address)
+                self.assertEqual(p.default_address(), address)
                 self.assertEqual(chip_addr('计量芯'), bytes([af | 0x10]) + bytes.fromhex(tail))
-                self.assertEqual(p645.TABLE_ADDR, bytes.fromhex(table))
-                self.assertEqual(commands.TABLE_ADDR, bytes.fromhex(table))
-                self.assertEqual(commands.ADDR_698, address)
+                self.assertEqual(p645.table_address(), bytes.fromhex(table))
+                self.assertEqual(p645.table_address(), bytes.fromhex(table))
+                self.assertEqual(p.default_address(), address)
                 self.assertEqual(commands._relay_frame('合')[5:11], bytes.fromhex(table))
                 self.assertEqual(plc_relay.relay_645_frame()[5:11], bytes.fromhex(table))
                 self.assertEqual(p645.read_aa80_645(1, 0, 4)[5:11], bytes.fromhex(table))
@@ -1190,11 +1711,11 @@ profile.set_default_source(None)
 profile.clear()
 from meterlib import p698,p645
 assert 'project' not in sys.modules
-assert p698.ADDR_698 is None and p645.TABLE_ADDR is None
+assert p698.default_address() is None and p645.table_address() is None
 address=bytes.fromhex('05111111111111A1')
 frame=p698.encode_frame(p698.encode_request('read',1,'00100401'),address)
 assert p698.decode_request(p698.decode_frame(frame)['apdu'])['oad']=='00100401'
-assert p698.energy_oad(0x0010,6)=='00100601'
+assert p698.compose_oad(0x0010,6,1)=='00100601'
 '''
         result = subprocess.run([sys.executable, '-c', code], cwd=ROOT,
                                 capture_output=True, text=True, encoding='utf-8', timeout=20)
@@ -1233,16 +1754,22 @@ assert p698.energy_oad(0x0010,6)=='00100601'
         meter = Meter()
         config = [(1, OAD, 3)]
         raw_rows = [{'seq': 1, 'stamp': STAMP, 'values': {OAD: (21, 12345)}}]
-        with patch.object(meter, 'read_record', return_value=raw_rows) as raw, \
-             patch.object(meter, 'read_values', return_value={OAD: Decimal('1.2345')}) as values, \
+        step = dict(operation='read_record', decoded=raw_rows, raw=[row['values'] for row in raw_rows],
+                    diagnostics=[], error=None, response_choice='Data', dar=None)
+        converted = app_ops.collection([dict(seq=1, stamp=STAMP, items={OAD: dict(
+            raw=(21, 12345), value=Decimal('1.2345'), diagnostics=[])})], [step])
+        with patch.object(app_freezes, 'read_record', return_value=step) as raw, \
+             patch.object(app_freezes, 'read_record_values', return_value=converted) as values, \
              contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(configured_records(meter, '管理芯', 2, config, STAMP, raw=True),
-                             {OAD: (21, 12345)})
+            result = configured_records(meter, 2, config, STAMP, raw=True, chip='管理芯')
+            self.assertEqual(result['data'], {OAD: (21, 12345)})
+            self.assertEqual(result['steps'], [step])
             values.assert_not_called()
-            raw.assert_called_once_with(2, [OAD], chip='管理芯', stamp=STAMP)
-            self.assertEqual(configured_records(meter, '管理芯', 2, config, STAMP),
-                             {OAD: Decimal('1.2345')})
-            values.assert_called_once_with([OAD], chip='管理芯', freeze=2, stamp=STAMP)
+            raw.assert_called_once_with(meter, 2, [OAD], stamp=STAMP, chip='管理芯', timeout=3.0, quiet=False)
+            result = configured_records(meter, 2, config, STAMP, chip='管理芯')
+            self.assertEqual(result['data'], {OAD: Decimal('1.2345')})
+            self.assertEqual(result['steps'], [step])
+            values.assert_called_once_with(meter, 2, [OAD], stamp=STAMP, chip='管理芯', timeout=3.0, quiet=False)
 
     def test_instant_trigger_preserves_wire_and_device_dar(self):
         for dar in (0, 6):
@@ -1257,7 +1784,13 @@ assert p698.energy_oad(0x0010,6)=='00100601'
                                  bytes.fromhex('07 01 03 50 00 03 00 12 00 00 00'))
                 return [response_frame(dict(service_code=0x87, kind=1, piid=req['piid'],
                                             omd=req['oad'], dar=dar))]
-            self.assertEqual(trigger_instant(session(respond), quiet=True), dar)
+            result = trigger_instant(session(respond), quiet=True)
+            self.assertEqual(result['dar'], dar)
+            self.assertEqual(result['operation'], 'action')
+            self.assertEqual(result['response_choice'], 'DAR')
+            self.assertEqual(app_ops.failed(result), dar != 0)
+            self.assertEqual(len(result['tx_frames']), 1)
+            self.assertEqual(len(result['rx_frames']), 1)
 
     def test_all_slots_reads_actual_rate_count_current_and_frozen(self):
         keys = ['001004' + f'{index:02X}' for index in range(1, 14)]
@@ -1276,9 +1809,9 @@ assert p698.energy_oad(0x0010,6)=='00100601'
                                    {'values': {key: fields[key] for key in req['oads']}})]
         meter = session(respond)
         expected = {key: Decimal(index) for index, key in enumerate(keys, 1)}
-        self.assertEqual(meter.read_values([OAD], slots='all', quiet=True), expected)
+        self.assertEqual(app_ops.value_map(app_energy.read_slots(meter, [OAD], slots='all', quiet=True)), expected)
         requests.clear()
-        self.assertEqual(meter.read_values([OAD], slots='all', freeze=2, stamp=STAMP, quiet=True), expected)
+        self.assertEqual(app_ops.value_map(app_freezes.read_values(meter, 2, [OAD], slots='all', stamp=STAMP, quiet=True)), expected)
         self.assertIn('400C0204', requests[0]['oads'])
         record_requests = [req for req in requests if req['operation'] == 'read_record']
         self.assertEqual(len(record_requests), 3)
@@ -1295,7 +1828,7 @@ assert p698.energy_oad(0x0010,6)=='00100601'
                                    {'values': {key: fields[key] for key in req['oads']}})]
         meter = session(respond)
         self.assertEqual(meter.read('02200401', quiet=True), (21, abnormal))
-        values = meter.read_values(['02200401', '02100401'], quiet=True)
+        values = app_ops.value_map(app_ops.read_values(meter, ['02200401', '02100401'], quiet=True))
         self.assertEqual(values['02200401'], Decimal('240902997645.7216'))
         self.assertEqual(values['02100401'].dar, 6)
 
@@ -1308,7 +1841,7 @@ root=Path.cwd();sys.path[:0]=[str(root),str(root/'src')]
 from meterlib import transport
 with patch.object(transport,'open_com',side_effect=AssertionError('import opened hardware')):
     runpy.run_path(sys.argv[1],run_name='_offline_script')
-bad=[key for key in sys.modules if key=='common.judge' or key=='swdbg' or key.startswith(('swdbg.','application.mixed'))]
+bad=[key for key in sys.modules if key=='common.judge' or key=='swdbg' or key.startswith(('swdbg.','application.services_debug'))]
 assert not bad,bad
 '''
         paths = sorted((ROOT / 'project/tests_com').glob('_test_*.py'))
@@ -1329,6 +1862,8 @@ class EventTools(unittest.TestCase):
     def setUp(self):
         from application import events
         self.events = events
+        self.timetag = (STAMP, (1, 1))
+        self.record_fields = None
         self.fields = {'30050501': (5, 600000), '30050502': (17, 60),
                        '30050200': (1, [(81, int(OAD, 16))]),
                        '30050B00': (22, 1), '30050C00': (3, True),
@@ -1336,6 +1871,7 @@ class EventTools(unittest.TestCase):
                        '40000200': (28, STAMP), '00100500': (89, (-4, 33))}
         self.reject = 0
         self.timeout_write = False
+        self.timeout_action = False
         self.mismatch = False
         def respond(ser, frame):
             req = p.decode_request(frame['apdu'])
@@ -1353,11 +1889,15 @@ class EventTools(unittest.TestCase):
                 return [response_frame(dict(service_code=0x86, kind=1, piid=req['piid'],
                     oad=req['oad'], dar=self.reject), frame['address'])]
             if operation == 'action':
+                if self.timeout_action:
+                    return []
                 return [response_frame(dict(service_code=0x87, kind=1, piid=req['piid'],
                     omd=req['oad'], dar=self.reject), frame['address'])]
             if operation == 'read_record':
                 csds = req['rcsd'] or [(0, int(OAD, 16))]
-                rows = [{OAD: (21, 12345)}] if req['rsd'][1] == 1 else []
+                fields = self.record_fields or {OAD: (21, 12345)}
+                rows = [{f'{column:08X}': fields.get(f'{column:08X}', (0, None))
+                         for kind, column in csds if kind == 0}] if req['rsd'][1] == 1 else []
                 return [response_frame(dict(service_code=0x85, kind=3, piid=req['piid'],
                     oad=req['oad'], csds=csds, rows=rows), frame['address'])]
             raise AssertionError(req)
@@ -1367,37 +1907,66 @@ class EventTools(unittest.TestCase):
         return [req for frame in self.meter.ser.tx
                 if (req := p.decode_request(frame['apdu']))['operation'] == operation]
 
+    def assert_operation(self, result, service, address):
+        self.assertEqual(result['operation'], service)
+        self.assertEqual(result['address'], address)
+        self.assertNotIn('steps', result)
+        self.assertTrue(result['request_apdu'])
+        self.assertTrue(result['tx_frames'])
+        self.assertIsNotNone(result['requested_at'])
+        self.assertIsNotNone(result['answered_at'])
+
+    def assert_collection(self, result):
+        self.assertIsInstance(result['steps'], list)
+        self.assertIn('data', result)
+        self.assertIsInstance(result['stopped'], bool)
+        self.assertIn('reason', result)
+        for step in result['steps']:
+            self.assertIn('request_apdu', step)
+            self.assertIn('response_choice', step)
+
+    def assert_no_clock_io(self):
+        reads = self.requests('read') + self.requests('read_batch')
+        self.assertFalse(any('40000200' in ([r['oad']] if r['operation'] == 'read'
+                                          else r['oads']) for r in reads))
+
     def test_configuration_scaling_and_existing_reader(self):
-        from application.configs import read_config
         result = self.events.read_event_config(self.meter, 0x5, quiet=True)
-        self.assertEqual(result['raw']['30050501'], (5, 600000))
-        self.assertEqual(result['values']['30050501'], Decimal('60.0000'))
-        self.assertEqual(result['units']['30050501'], 'A')
-        self.assertEqual(result['values']['30050502'], 60)
-        self.assertEqual(read_config(self.meter, 'event', '30050501', quiet=True),
-                         {'30050501': Decimal('60.0000')})
-        self.assertEqual(self.events.read_overcurrent_config(self.meter, quiet=True),
+        self.assert_collection(result)
+        items = result['data']['items']
+        self.assertEqual(items['30050501']['raw'], (5, 600000))
+        self.assertEqual(items['30050501']['value'], Decimal('60.0000'))
+        self.assertEqual(items['30050501']['unit'], 'A')
+        self.assertEqual(items['30050502']['value'], 60)
+        self.assertEqual(app_ops.value_map(self.events.read_event_config(
+            self.meter, 5, ('30050501',), quiet=True)), {'30050501': Decimal('60.0000')})
+        self.assertEqual(app_ops.value_map(self.events.read_event_config(
+            self.meter, 5, ('current_lower', 'delay'), quiet=True)),
                          {'30050501': Decimal('60.0000'), '30050502': 60})
+        self.assert_no_clock_io()
 
     def test_configuration_write_wire_and_readback(self):
-        result = self.events.write_event_config(self.meter, 0x3005,
-            {'current_lower': Decimal('12.3456'), 'delay': 5}, quiet=True)
+        result = self.events.configure_event(self.meter, 0x3005,
+            {'current_lower': Decimal('12.3456'), 'delay': 5}, timetag=self.timetag, quiet=True)
+        self.assert_collection(result)
         writes = self.requests('write')
         self.assertEqual([r['value'] for r in writes], [(5, 123456), (17, 5)])
-        self.assertEqual(writes[0]['time_tag'], (STAMP, (1, 1)))
-        self.assertTrue(all(row['matches'] for row in result['writes']))
-        self.assertTrue(all(row['operation']['data']['request_frame'] for row in result['writes']))
+        self.assertTrue(all(r['time_tag'] == self.timetag for r in writes))
+        self.assertTrue(all(row['matches'] for row in result['data']['writes']))
+        self.assertTrue(all(row['operation']['tx_frames'] for row in result['data']['writes']))
+        self.assert_no_clock_io()
 
     def test_configuration_controls_and_raw(self):
-        result = self.events.write_event_config(self.meter, 5,
+        result = self.events.configure_event(self.meter, 5,
             {'associated': [int('00200401', 16)], 'enabled': False, 'report': 2}, quiet=True)
-        self.assertTrue(all(row['matches'] for row in result['writes']))
+        self.assertTrue(all(row['matches'] for row in result['data']['writes']))
         self.assertEqual(self.requests('write')[0]['value'], (1, [(81, int('00200401', 16))]))
         self.assertEqual(self.requests('write')[1]['value'], (3, False))
-        result = self.events.write_event_config(self.meter, 5,
-            {'30050502': (17, 8)}, raw=True, timetag=False, quiet=True)
-        self.assertTrue(result['writes'][0]['matches'])
+        result = self.events.configure_event(self.meter, 5,
+            {'30050502': (17, 8)}, raw=True, timetag=None, quiet=True)
+        self.assertTrue(result['data']['writes'][0]['matches'])
         self.assertIsNone(self.requests('write')[-1]['time_tag'])
+        self.assert_no_clock_io()
 
     def test_configuration_prevalidation(self):
         for values in ({'current_lower': 12, 'delay': 256},
@@ -1412,45 +1981,57 @@ class EventTools(unittest.TestCase):
         self.reject = 20
         result = self.events.write_event_config(self.meter, 5,
             {'current_lower': 12, 'delay': 5}, quiet=True)
-        self.assertEqual(result['writes'][0]['operation']['data']['dar'], 20)
-        self.assertIsNone(result['writes'][1]['operation'])
+        self.assertEqual(result['data']['writes'][0]['operation']['dar'], 20)
+        self.assertIsNone(result['data']['writes'][1]['operation'])
+        self.assertTrue(result['stopped'])
         self.reject, self.timeout_write = 0, True
         result = self.events.write_event_config(self.meter, 5, {'delay': 5},
             timeout=0.05, quiet=True)
-        self.assertFalse(result['writes'][0]['operation']['ok'])
+        self.assertTrue(app_ops.failed(result['data']['writes'][0]['operation']))
+        self.assertIsNotNone(result['data']['writes'][0]['operation']['error'])
+        self.assertTrue(result['stopped'])
         self.assertEqual(len(self.requests('write')), 2)
         self.timeout_write, self.mismatch = False, True
-        result = self.events.write_event_config(self.meter, 5,
+        result = self.events.configure_event(self.meter, 5,
             {'current_lower': 12, 'delay': 5}, quiet=True)
-        self.assertFalse(result['writes'][0]['matches'])
-        self.assertIsNone(result['writes'][1]['operation'])
+        self.assertFalse(result['data']['writes'][0]['matches'])
+        self.assertFalse(result['data']['writes'][1]['matches'])
+        self.assertTrue(result['stopped'])
+        self.assertIn('回读', result['reason'])
+        self.assert_no_clock_io()
 
     def test_definition_counts_and_rejections(self):
         self.assertEqual(len(self.events.event_codes()), 60)
         self.assertNotIn(0x0C, self.events.event_codes())
-        self.assertEqual(self.events.event_definition(0x3B)['record_oad'], '303B0600')
-        copied = self.events.event_definition(5)
+        self.assertEqual(_objects698.event_definition(0x3B)['record_oad'], '303B0600')
+        copied = _objects698.event_definition(5)
         copied['config']['delay']['oad'] = 'bad'
-        self.assertEqual(self.events.event_definition(5)['config']['delay']['oad'], '30050502')
-        self.assertEqual(self.events.read_event_count(self.meter, 0x13, quiet=True)['data'], (6, 7))
+        self.assertEqual(_objects698.event_definition(5)['config']['delay']['oad'], '30050502')
+        self.assertEqual(self.events.read_event_count(self.meter, 0x13, quiet=True)['raw'], (6, 7))
         phase = self.events.read_event_count(self.meter, 5, quiet=True)
-        self.assertEqual(phase['oad'], '30050300')
-        self.assertEqual(phase['value'], [3, 0, 0])
+        self.assert_operation(phase, 'read', '30050300')
+        self.assertEqual(phase['decoded'], [3, 0, 0])
         rejected = self.events.read_event_count(self.meter, 0x30, quiet=True)
-        self.assertFalse(rejected['ok'])
+        self.assertTrue(app_ops.failed(rejected))
         self.assertEqual(rejected['dar'], 4)
+        self.assertEqual(rejected['response_choice'], 'DAR')
 
     def test_records_raw_retained_and_snapshot(self):
-        result = self.events.read_event_records(self.meter, 5, quiet=True)
-        self.assertEqual(len(result), 2)
-        self.assertEqual(result[0]['data']['rows'][0][OAD], (21, 12345))
-        self.assertEqual(result[0]['converted']['data']['rows'][0][OAD], Decimal('1.2345'))
+        result = self.events.read_event_records(self.meter, 5, columns=(OAD,),
+                                               stop_on_empty=True, quiet=True)
+        self.assert_collection(result)
+        self.assertEqual(len(result['data']), 2)
+        self.assertEqual(result['data'][0]['operation']['response']['rows'][0][OAD], (21, 12345))
+        self.assertEqual(result['data'][0]['converted']['rows'][0][OAD], Decimal('1.2345'))
         self.assertEqual(self.requests('read_record')[0]['oad'], '30050700')
-        snapshot = self.events.read_event_snapshot(self.meter, 5, positions=1)
-        self.assertEqual(snapshot['records'][0]['data']['rows'][0][OAD], (21, 12345))
-        self.assertNotIn('converted', snapshot['records'][0])
+        snapshot = self.events.read_event_snapshot(self.meter, 5, positions=1, columns=(OAD,), quiet=True)
+        self.assert_collection(snapshot)
+        row = snapshot['data']['records']['data'][0]
+        self.assertEqual(row['operation']['response']['rows'][0][OAD], (21, 12345))
+        self.assertIsNone(row['converted'])
         self.assertEqual(len(self.events.read_event_records(self.meter, 5, positions=2,
-            start=2, convert=False, stop_on_empty=False, quiet=True)), 2)
+            start=2, convert=False, stop_on_empty=False, quiet=True)['data']), 2)
+        self.assert_no_clock_io()
 
     def test_road_null_errors_and_raw_preserved(self):
         from copy import deepcopy
@@ -1462,7 +2043,7 @@ class EventTools(unittest.TestCase):
                 {'30050700': (0, None)},
                 {'20220200': (6, 4), '30050700': p.ReadError('拒绝读取', 20)}])
         original = deepcopy(response)
-        result = self.meter.convert_record_values(response, quiet=True)
+        result = app_ops.convert_record_values(response, metadata={'00100500': (89, (-4, 33))})
         self.assertEqual(response['csds'], original['csds'])
         self.assertEqual(response['rows'][:4], original['rows'][:4])
         self.assertIs(response['rows'][4]['30050700'], result['rows'][4]['30050700'])
@@ -1473,22 +2054,26 @@ class EventTools(unittest.TestCase):
         self.assertIsInstance(result['rows'][3]['20220200'], p.ProtocolError)
         self.assertEqual(result['rows'][4]['30050700'].dar, 20)
 
-    def test_overcurrent_wrapper_keeps_existing_rows(self):
+    def test_overcurrent_generic_reader_keeps_existing_rows(self):
+        columns = ('20220200', '201E0200', '20200200', '00102201', '00202201',
+                   '00302201', '00402201', '00108201', '00208201', '00308201', '00408201')
         fields = {'20220200': (6, 2), '201E0200': (28, STAMP),
                   '20200200': (0, None)}
-        fields.update({key: (21, 12345) for key in self.events.OVER_CURRENT_COLUMNS[3:]})
-        response = dict(csds=[(0, int(key, 16)) for key in fields], rows=[dict(fields)])
-        self.fields.update({p.metadata_oad(key): (89, (-4, 33))
-                            for key in self.events.OVER_CURRENT_COLUMNS[3:]})
-        with patch.object(self.meter, 'read_records', return_value=response):
-            rows = self.events.read_overcurrent_records(self.meter, positions=1, quiet=True)
-        self.assertEqual(rows[0]['raw'], fields)
-        self.assertEqual(rows[0]['seq'], (6, 2))
-        self.assertEqual(rows[0]['occur'], (28, STAMP))
-        self.assertEqual(rows[0]['end'], (0, None))
-        self.assertIsNone(rows[0]['values']['20200200'])
-        self.assertEqual(rows[0]['values']['00102201'], Decimal('1.2345'))
-        self.assertEqual(response['rows'][0], fields)
+        fields.update({key: (21, 12345) for key in columns[3:]})
+        self.record_fields = fields
+        self.fields.update({_objects698.metadata_oad(key): (89, (-4, 33))
+                            for key in columns[3:]})
+        result = self.events.read_event_records(self.meter, 5, positions=1, columns=columns, quiet=True)
+        raw = result['data'][0]['operation']['response']['rows'][0]
+        values = result['data'][0]['converted']['rows'][0]
+        self.assertEqual(raw, fields)
+        self.assertEqual(raw['20220200'], (6, 2))
+        self.assertEqual(raw['201E0200'], (28, STAMP))
+        self.assertEqual(raw['20200200'], (0, None))
+        self.assertIsNone(values['20200200'])
+        self.assertEqual(values['00102201'], Decimal('1.2345'))
+        self.assertEqual(self.record_fields, fields)
+        self.assertEqual(self.requests('read_record')[0]['rcsd'], [(0, int(key, 16)) for key in columns])
 
     def test_existing_event_scripts_import_without_hardware(self):
         code = '''
@@ -1508,21 +2093,159 @@ with patch.object(transport,'open_com',side_effect=AssertionError('import opened
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_clear_commands_shared_sender_and_no_retry(self):
-        from application.clearing import clear_meter_698
+        from application import meter as clearing
         self.reject = 20
         with self.assertRaises(ValueError):
-            self.events.clear_all_events_698(self.meter)
+            self.events.clear_all_events(self.meter)
         with self.assertRaises(p.SecurityError):
-            clear_meter_698(self.meter, execute=True)
+            clearing.clear_meter(self.meter, execute=True)
         self.assertEqual(self.requests('action'), [])
-        result = self.events.clear_all_events_698(self.meter, execute=True)
+        result = self.events.clear_all_events(self.meter, execute=True, timetag=self.timetag, quiet=True)
+        self.assert_operation(result, 'action', '43000500')
         self.assertEqual(result['dar'], 20)
-        self.events.clear_event_698(self.meter, 0x13, execute=True, timetag=False)
+        self.events.clear_event(self.meter, 0x13, execute=True, timetag=None, quiet=True)
         requests = self.requests('action')
         self.assertEqual([(r['oad'], r['value']) for r in requests],
                          [('43000500', (0, None)), ('30130100', (15, 0))])
         self.assertEqual(requests[0]['time_tag'], (STAMP, (1, 1)))
         self.assertIsNone(requests[1]['time_tag'])
+        self.assert_no_clock_io()
+
+    def test_single_actions_have_no_implicit_io(self):
+        calls = (
+            ('43000500', lambda tag: self.events.clear_all_events(
+                self.meter, execute=True, timetag=tag, quiet=True)),
+            ('30130100', lambda tag: self.events.clear_event(
+                self.meter, 0x13, execute=True, timetag=tag, quiet=True)),
+            ('30150100', lambda tag: self.events.clear_event(
+                self.meter, 0x15, execute=True, timetag=tag, quiet=True)),
+            ('80008100', lambda tag: app_clocks.operate_relay(
+                self.meter, False, timetag=tag, quiet=True)),
+            ('80008200', lambda tag: app_clocks.operate_relay(
+                self.meter, True, timetag=tag, quiet=True)),
+        )
+        for address, call in calls:
+            for tag in (None, self.timetag):
+                with self.subTest(address=address, timetag=tag):
+                    before = len(self.meter.ser.tx)
+                    result = call(tag)
+                    self.assert_operation(result, 'action', address)
+                    self.assertEqual(len(self.meter.ser.tx), before + 1)
+                    self.assertEqual(result['dar'], 0)
+                    self.assertEqual(p.decode_request(self.meter.ser.tx[-1]['apdu'])['time_tag'], tag)
+        self.assertEqual(len(self.requests('action')), 10)
+        self.assertEqual(self.requests('read'), [])
+        self.assertEqual(self.requests('read_batch'), [])
+        self.assert_no_clock_io()
+
+    def test_action_guards_do_not_communicate(self):
+        from application import meter as clearing
+        for call in (
+                lambda: self.events.clear_all_events(self.meter),
+                lambda: self.events.clear_event(self.meter, 5),
+                lambda: clearing.clear_meter(self.meter),
+                lambda: app_clocks.operate_relay(self.meter, 1),
+                lambda: app_clocks.operate_relay(self.meter, 'on')):
+            with self.subTest(call=call), self.assertRaises(ValueError):
+                call()
+        with self.assertRaises(p.SecurityError):
+            clearing.clear_meter(self.meter, execute=True, timetag=self.timetag)
+        self.assertEqual(self.meter.ser.tx, [])
+
+    def test_authenticated_meter_clear_is_one_service_with_explicit_tag(self):
+        from application import meter as clearing
+        from types import SimpleNamespace
+        response = dict(service_code=0x87, kind=1, piid=1, omd='43000300', dar=0)
+        for tag in (None, self.timetag):
+            with self.subTest(timetag=tag), patch.object(self.meter, 'security',
+                    SimpleNamespace(authenticated=True)), patch.object(
+                    self.meter, 'exchange', return_value=response) as exchange:
+                result = clearing.clear_meter(self.meter, execute=True, timetag=tag,
+                                              chip='管理芯', timeout=0.1, quiet=True)
+                exchange.assert_called_once()
+                req = p.decode_request(exchange.call_args.args[0])
+                self.assertEqual((req['operation'], req['oad'], req['value']),
+                                 ('action', '43000300', (0, None)))
+                self.assertEqual(req['time_tag'], tag)
+                self.assertEqual(exchange.call_args.kwargs,
+                                 dict(chip='管理芯', timeout=0.1, quiet=True))
+                self.assertEqual(result['operation'], 'action')
+                self.assertEqual(result['address'], '43000300')
+                self.assertEqual(result['dar'], 0)
+                self.assertNotIn('steps', result)
+        self.assertEqual(self.meter.ser.tx, [])
+
+    def test_raw_configuration_write_has_no_implicit_reads_or_readback(self):
+        for tag in (None, self.timetag):
+            with self.subTest(timetag=tag):
+                before = len(self.meter.ser.tx)
+                result = self.events.write_event_config(self.meter, 5,
+                    {'delay': (17, 8)}, raw=True, timetag=tag, quiet=True)
+                self.assert_collection(result)
+                self.assertEqual(len(result['steps']), 1)
+                self.assertEqual(len(self.meter.ser.tx), before + 1)
+                self.assertNotIn('readback', result['data'])
+                write = result['data']['writes'][0]['operation']
+                self.assert_operation(write, 'write', '30050502')
+                self.assertEqual(p.decode_request(write['request_apdu'])['time_tag'], tag)
+        self.assertEqual(self.requests('read'), [])
+        self.assertEqual(self.requests('read_batch'), [])
+
+    def test_clear_timeout_preserves_error_evidence_without_retry(self):
+        self.timeout_action = True
+        result = self.events.clear_event(self.meter, 5, execute=True,
+            timetag=self.timetag, timeout=0.05, quiet=True)
+        self.assert_operation(result, 'action', '30050100')
+        self.assertTrue(app_ops.failed(result))
+        self.assertIsNotNone(result['error'])
+        self.assertTrue(result['diagnostics'])
+        self.assertIsNone(result['dar'])
+        self.assertEqual(len(self.requests('action')), 1)
+        self.assertEqual(len(self.meter.ser.tx), 1)
+
+    def test_null_and_rejected_counts_are_kept_distinct(self):
+        self.fields['30050300'] = (0, None)
+        null = self.events.read_event_count(self.meter, 5, quiet=True)
+        self.assertEqual(null['raw'], (0, None))
+        self.assertIsNone(null['decoded'])
+        self.assertEqual(null['response_choice'], 'Data')
+        self.assertIsNone(null['dar'])
+        self.assertFalse(app_ops.failed(null))
+        self.fields['30050300'] = p.ReadError('拒绝读取', 20)
+        rejected = self.events.read_event_count(self.meter, 5, quiet=True)
+        self.assertIsInstance(rejected['raw'], p.ReadError)
+        self.assertEqual(rejected['dar'], 20)
+        self.assertEqual(rejected['response_choice'], 'DAR')
+        self.assertTrue(app_ops.failed(rejected))
+        self.assert_no_clock_io()
+
+    def test_record_positions_are_validated_before_io(self):
+        for positions, start in ((0, 1), (-1, 1), (11, 1), (2, 10),
+                                 (1, 0), (True, 1), (1, True)):
+            with self.subTest(positions=positions, start=start), self.assertRaises(ValueError):
+                self.events.read_event_records(self.meter, 5, positions=positions,
+                                               start=start, quiet=True)
+        self.assertEqual(self.meter.ser.tx, [])
+
+    def test_snapshot_collection_and_difference_use_raw_contents(self):
+        before = self.events.read_event_snapshots(self.meter, (5, 0x13), positions=1, quiet=True)
+        after = self.events.read_event_snapshots(self.meter, (5, 0x13), positions=1, quiet=True)
+        self.assert_collection(before)
+        self.assertEqual(list(before['data']), ['05', '13'])
+        self.assertEqual(len(before['steps']), 4)
+        self.assertEqual([row['changed'] for row in self.events.event_difference(before, after)],
+                         [False, False])
+        self.fields['30050300'] = (1, [(6, 4), (6, 0), (6, 0)])
+        changed = self.events.read_event_snapshots(self.meter, (5, 0x13), positions=1, quiet=True)
+        self.assertEqual([row['changed'] for row in self.events.event_difference(after, changed)],
+                         [True, False])
+        self.fields['30050300'] = p.ReadError('拒绝读取', 20)
+        rejected = self.events.read_event_snapshots(self.meter, (5, 0x13), positions=1, quiet=True)
+        difference = self.events.event_difference(changed, rejected)
+        self.assertIsNone(difference[0]['changed'])
+        self.assertFalse(difference[1]['changed'])
+        self.assertEqual(rejected['data']['05']['data']['count']['dar'], 20)
+        self.assert_no_clock_io()
 
 
 class PlcTools(unittest.TestCase):
@@ -1658,7 +2381,9 @@ class PlcTools(unittest.TestCase):
         self.meter.ser.apply_settings = apply
         result = self.plc.negotiate_baud(self.meter, p.COMDCB_BAUD_115200, self.current,
                                         local_link=self.meter.ser, quiet=True)
-        self.assertEqual(result['dar'], 0)
+        self.assertEqual(result['steps'], [result['data']['response']])
+        result = result['data']
+        self.assertEqual(result['response']['dar'], 0)
         self.assertIsNone(result['local_error'])
         self.assertEqual(result['local_change']['before'], before)
         self.assertEqual(self.settings, dict(before, baudrate=115200))
@@ -1669,7 +2394,9 @@ class PlcTools(unittest.TestCase):
 
     def test_no_implicit_pc_switch_for_external_module(self):
         result = self.plc.negotiate_baud(self.meter, p.COMDCB_BAUD_115200, self.current, quiet=True)
-        self.assertEqual(result['dar'], 0)
+        self.assertEqual(result['steps'], [result['data']['response']])
+        result = result['data']
+        self.assertEqual(result['response']['dar'], 0)
         self.assertIsNone(result['local_change'])
         self.assertEqual(self.settings['baudrate'], 9600)
         self.assertFalse(any(event[0] == 'apply' for event in self.events))
@@ -1681,18 +2408,20 @@ class PlcTools(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = self.plc.negotiate_baud(self.meter, p.COMDCB_BAUD_115200, self.current,
                                                 local_link=self.meter.ser, quiet=True, timeout=0.03)
+                self.assertEqual(result['steps'], [result['data']['response']])
+                result = result['data']
                 self.assertEqual(len(self.requests), 1)
                 self.assertEqual(self.settings['baudrate'], 9600)
                 self.assertIsNone(result['local_change'])
                 if mode == 'normal':
-                    self.assertEqual(result['dar'], 16)
-                    self.assertIsNone(result['error'])
+                    self.assertEqual(result['response']['dar'], 16)
+                    self.assertIsNone(result['response']['error'])
                 else:
-                    self.assertIsNone(result['dar'])
-                    self.assertIsNotNone(result['error'])
-                    self.assertTrue(result['tx_frames'])
+                    self.assertIsNone(result['response']['dar'])
+                    self.assertIsNotNone(result['response']['error'])
+                    self.assertTrue(result['response']['tx_frames'])
                     if mode == 'crc':
-                        self.assertTrue(result['transaction']['validation_errors'])
+                        self.assertTrue(result['response']['transaction']['validation_errors'])
 
     def test_local_failure_keeps_remote_success_and_actual_settings(self):
         def fail(settings):
@@ -1700,8 +2429,10 @@ class PlcTools(unittest.TestCase):
         self.meter.ser.apply_settings = fail
         result = self.plc.negotiate_baud(self.meter, p.COMDCB_BAUD_115200, self.current,
                                         local_link=self.meter.ser, quiet=True)
-        self.assertEqual(result['dar'], 0)
-        self.assertIsNone(result['error'])
+        self.assertEqual(result['steps'], [result['data']['response']])
+        result = result['data']
+        self.assertEqual(result['response']['dar'], 0)
+        self.assertIsNone(result['response']['error'])
         self.assertEqual(result['local_error']['type'], 'OSError')
         self.assertEqual(result['local_change']['after']['baudrate'], 9600)
         self.assertEqual(len(self.requests), 1)
@@ -1768,6 +2499,59 @@ class PlcTools(unittest.TestCase):
 class BluetoothTools(unittest.TestCase):
     """标准参数报文、WinRT采集和模拟GATT，禁止连接真实设备。"""
 
+    def test_io_chip_is_keyword_only_and_forwarded_once(self):
+        import inspect
+        from unittest.mock import Mock
+        bt = self.bt
+        cases = [(bt.read_modules, ()), (bt.read_slaves, ()),
+            (bt.read_connections, ()), (bt.read_parameters, ()), (bt.read_locks, ()),
+            (bt.write_slaves, ([],)), (bt.write_locks, ([],)), (bt.write_parameters, ([],)),
+            (bt.set_enabled, (True,)), (bt.reset_port, ()),
+            (bt.update_password, ('123456',)),
+            (bt.configure_calibration, (0, bytes(6), [2402])),
+            (bt.configure_port, ('meter', bytes(6)))]
+        for function, args in cases:
+            with self.subTest(function=function.__name__):
+                self.assertEqual(inspect.signature(function).parameters['chip'].kind,
+                                 inspect.Parameter.KEYWORD_ONLY)
+                meter = Mock()
+                meter.exchange.return_value = dict(service_code=p.C_ErrorResponse, dar=20)
+                result = function(meter, *args, chip='计量芯', quiet=True)
+                self.assertEqual(result['chip'], '计量芯')
+                self.assertEqual(result['dar'], 20)
+                meter.exchange.assert_called_once()
+                self.assertEqual(meter.exchange.call_args.kwargs['chip'], '计量芯')
+
+    def test_config_preflight_blocks_all_writes_if_later_original_is_missing(self):
+        import copy
+        import runpy
+        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'),
+                               run_name='_offline_script')
+        snapshot = self.bt.snapshot_config(self.meter, quiet=True)
+        self.assertEqual(snapshot['steps'], list(snapshot['data']['entries'].values()))
+        for plan in (None, dict(slaves=[], parameters=[])):
+            for bad in (dict(raw=(p.D_NULL, None), decoded=None),
+                        dict(response_choice='DAR', dar=6, decoded=None),
+                        dict(diagnostics=[dict(kind='range')])):
+                with self.subTest(plan=plan, bad=bad):
+                    saved = copy.deepcopy(snapshot)
+                    saved['data']['entries'][_objects698.OAD_BLE_PARAMETERS].update(bad)
+                    evidence = {}
+                    self.requests.clear()
+                    with patch.object(self.bt, 'snapshot_config', return_value=saved):
+                        with self.assertRaisesRegex(RuntimeError, '停止配置修改'):
+                            script['apply_configuration'](self.meter, evidence, plan, 1)
+                    self.assertEqual(self.requests, [])
+                    self.assertEqual(evidence['config_writes'], [])
+                    self.assertEqual(evidence['config_readbacks'], [])
+                    self.assertEqual(evidence['config_skips'][0]['address'],
+                                     _objects698.OAD_BLE_PARAMETERS)
+        self.apply_writes = True
+        self.requests.clear()
+        script['apply_configuration'](self.meter, evidence, dict(slaves=[]), 1)
+        self.assertEqual(evidence['config_skips'], [])
+        self.assertEqual([row['operation'] for row in self.requests], ['read'] * 3 + ['write', 'read'])
+
     def setUp(self):
         from application import bluetooth
         self.bt = bluetooth
@@ -1800,15 +2584,15 @@ class BluetoothTools(unittest.TestCase):
         bt.set_enabled(self.meter, False)
         self.assertEqual(self.requests[-1]['value'], (2, [(17, 1), (17, 0)]))
         bt.reset_port(self.meter)
-        self.assertEqual(self.requests[-1]['value'], (81, int(p.OAD_BLE_PORT, 16)))
+        self.assertEqual(self.requests[-1]['value'], (81, int(_objects698.OAD_BLE_PORT, 16)))
         bt.update_password(self.meter, '123456')
         self.assertEqual(self.requests[-1]['apdu'][3:].hex().upper(), 'F20B8100020251F20B02010A0631323334353600')
-        for pulse in (p.BLE_PULSE_ACTIVE, p.BLE_PULSE_EXIT):
+        for pulse in (_objects698.BLE_PULSE_ACTIVE, _objects698.BLE_PULSE_EXIT):
             bt.configure_calibration(self.meter, pulse, bytes.fromhex('123456789999'), [2402, 2426, 2480])
             value = self.requests[-1]['value']
             self.assertEqual(len(value[1]), 6)
-            self.assertEqual(value[1], [(81, int(p.OAD_BLE_PORT, 16)), (22, pulse), (17, 2),
-                (17, p.BLE_POWER_0_DBM), (9, bytes.fromhex('123456789999')),
+            self.assertEqual(value[1], [(81, int(_objects698.OAD_BLE_PORT, 16)), (22, pulse), (17, 2),
+                (17, _objects698.BLE_POWER_0_DBM), (9, bytes.fromhex('123456789999')),
                 (1, [(18, 2402), (18, 2426), (18, 2480)])])
 
     def test_configure_port_golden_payload_and_action_optional_data(self):
@@ -1934,9 +2718,9 @@ class BluetoothTools(unittest.TestCase):
                                          dict(mac=self.bt.SLAVE_UNUSED, asset=b'B')])
         self.assertEqual(self.requests[-1]['value'], (1, [(2, [(9, b'\xFF'*6), (9, b'A')]),
             (2, [(9, self.bt.SLAVE_UNUSED), (9, b'B')])]))
-        self.bt.write_parameters(self.meter, [dict(port=p.OAD_BLE_PORT, power=0,
+        self.bt.write_parameters(self.meter, [dict(port=_objects698.OAD_BLE_PORT, power=0,
                                                    advertising_ms=40, scanning_ms=100)])
-        self.assertEqual(self.requests[-1]['value'], (1, [(2, [(81, int(p.OAD_BLE_PORT, 16)),
+        self.assertEqual(self.requests[-1]['value'], (1, [(2, [(81, int(_objects698.OAD_BLE_PORT, 16)),
             (17, 0), (18, 40), (18, 100)])]))
 
     def test_bad_parameters_never_send(self):
@@ -1946,7 +2730,7 @@ class BluetoothTools(unittest.TestCase):
             lambda: bt.set_enabled(self.meter, True, index=2),
             lambda: bt.update_password(self.meter, '12345'),
             lambda: bt.write_locks(self.meter, [dict(mac='010203040506', asset=b'a')]),
-            lambda: bt.write_parameters(self.meter, [dict(port=p.OAD_BLE_PORT, power=1,
+            lambda: bt.write_parameters(self.meter, [dict(port=_objects698.OAD_BLE_PORT, power=1,
                                                           advertising_ms=41, scanning_ms=100)]),
             lambda: bt.configure_calibration(self.meter, 7, bytes(6), [2402]),
             lambda: bt.configure_calibration(self.meter, 6, bytes(6), []),
@@ -1976,7 +2760,7 @@ class BluetoothTools(unittest.TestCase):
         self.value=(p.D_Array,[])
         self.assertEqual(self.bt.read_modules(self.meter,quiet=True)['decoded'],[])
         self.value=(1,[(2,[(17,1),(2,[(10,'meter'),(9,bytes.fromhex('C11CBE991DEF'))]),
-                          (10,'123456'),(22,p.BLE_PAIR_JUST_WORKS),(9,bytes(20))])])
+                          (10,'123456'),(22,_ble_transport.BLE_PAIR_JUST_WORKS),(9,bytes(20))])])
         valid=self.bt.read_modules(self.meter,quiet=True)
         self.assertEqual(valid['decoded'][0]['pairing_mode'],1)
         self.assertEqual(valid['diagnostics'],[])
@@ -2016,7 +2800,7 @@ class BluetoothTools(unittest.TestCase):
     def test_restore_sends_only_selected_writes(self):
         snapshot=self.bt.snapshot_config(self.meter,quiet=True)
         self.requests.clear()
-        rows=self.bt.restore_config(self.meter,snapshot,quiet=True)
+        rows=self.bt.restore_config(self.meter,snapshot,quiet=True)['data']
         self.assertEqual(len(rows),3)
         self.assertTrue(all(row['response']['dar']==0 for row in rows))
         self.assertEqual([v['operation'] for v in self.requests],['write']*3)
@@ -2035,14 +2819,14 @@ class BluetoothTools(unittest.TestCase):
         self.value = (0, None)
         snapshot = self.bt.snapshot_config(self.meter)
         self.assertEqual(len(self.requests), 3)
-        self.assertIsNone(snapshot['enable_state'])
+        self.assertIsNone(snapshot['data']['enable_state'])
         self.bt.restore_config(self.meter, snapshot)
         self.assertEqual(len(self.requests), 3)
         self.value = (1, [])
         snapshot = self.bt.snapshot_config(self.meter)
-        snapshot['entries'][p.OAD_BLE_PARAMETERS]['raw'] = (0, None)
+        snapshot['data']['entries'][_objects698.OAD_BLE_PARAMETERS]['raw'] = (0, None)
         self.dar = 20
-        rows = self.bt.restore_config(self.meter, snapshot)
+        rows = self.bt.restore_config(self.meter, snapshot)['data']
         self.assertEqual(len(self.requests), 8)
         self.assertEqual([row['response']['dar'] for row in rows if row['response'] is not None],[20,20])
         self.assertEqual(rows[0]['response']['dar'], 20)
@@ -2235,7 +3019,7 @@ class BluetoothTools(unittest.TestCase):
                 async def run():
                     return await asyncio.wait_for(ble._windows_pair('C1:1C:BE:99:1D:EF', '654321',
                         lambda event, **fields: records.append(dict(event=event, **fields)),
-                        pairing_mode=p.BLE_PAIR_PASSKEY_ENTRY), .05)
+                        pairing_mode=_ble_transport.BLE_PAIR_PASSKEY_ENTRY), .05)
                 with patch.object(ble, '_windows_device', AsyncMock(return_value=requester)), \
                      patch.object(ble, '_pairing_state', AsyncMock(side_effect=states)):
                     if mode == 'failed':
@@ -2266,7 +3050,7 @@ class BluetoothTools(unittest.TestCase):
         with patch.object(ble, '_bleak', return_value=(client, None)), \
              patch.object(ble, '_windows_pair', failed):
             with self.assertRaises(ble.BleConnectionError) as error:
-                ble.open_link(N(address='C1:1C:BE:99:1D:EF'), pin='654321', pairing_mode=p.BLE_PAIR_PASSKEY_ENTRY, pair_timeout=.1)
+                ble.open_link(N(address='C1:1C:BE:99:1D:EF'), pin='654321', pairing_mode=_ble_transport.BLE_PAIR_PASSKEY_ENTRY, pair_timeout=.1)
         client.assert_not_called()
         self.assertEqual(error.exception.ble_stage, '配对')
         self.assertIn('pair_result', [r['event'] for r in error.exception.ble_records])
@@ -2274,7 +3058,7 @@ class BluetoothTools(unittest.TestCase):
         with patch.object(ble, '_bleak', return_value=(client, None)):
             for pin in ('１２３４５６', '12345', 123456):
                 with self.assertRaises(ValueError):
-                    ble.open_link(N(address='C1:1C:BE:99:1D:EF'),pin=pin,pairing_mode=p.BLE_PAIR_PASSKEY_ENTRY)
+                    ble.open_link(N(address='C1:1C:BE:99:1D:EF'),pin=pin,pairing_mode=_ble_transport.BLE_PAIR_PASSKEY_ENTRY)
 
     def test_pin_pairing_precedes_connect_and_has_own_timeout_budget(self):
         import asyncio
@@ -2299,7 +3083,7 @@ class BluetoothTools(unittest.TestCase):
             return dict(paired=True)
         with patch.object(ble, '_bleak', return_value=(Client, None)), patch.object(ble, '_windows_pair', paired):
             with self.assertRaises(ble.BleConnectionError) as error:
-                ble.open_link(N(address='C1:1C:BE:99:1D:EF'), pin='654321', pairing_mode=p.BLE_PAIR_PASSKEY_ENTRY, pair_timeout=.2, connect_timeout=.01)
+                ble.open_link(N(address='C1:1C:BE:99:1D:EF'), pin='654321', pairing_mode=_ble_transport.BLE_PAIR_PASSKEY_ENTRY, pair_timeout=.2, connect_timeout=.01)
         self.assertEqual(calls, ['pair', 'client', 'connect'])
         self.assertEqual(error.exception.ble_stage, '连接及服务发现')
         self.assertIn('pair_completed', [r['event'] for r in error.exception.ble_records])
@@ -2369,7 +3153,7 @@ class BluetoothTools(unittest.TestCase):
         self.assertEqual(evidence['config_writes'][0]['dar'],0)
         self.assertEqual(evidence['config_readbacks'][0]['response_choice'],'Data')
         restored = self.bt.restore_config(self.meter, evidence['config_snapshot'])
-        self.assertTrue(all(row['response']['dar']==0 for row in restored))
+        self.assertTrue(all(row['response']['dar']==0 for row in restored['data']))
         self.dar = 6
         self.requests.clear()
         with self.assertRaisesRegex(RuntimeError, '停止配置修改'):
@@ -2385,7 +3169,7 @@ class BluetoothTools(unittest.TestCase):
         script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
         evidence = dict(reads=[], transport=[], clock_reads=[])
         meter = Mock()
-        meter.exchange.return_value = dict(values={p.OAD_CLOCK: (p.D_NULL, None)})
+        meter.exchange.return_value = dict(values={_objects698.OAD_CLOCK: (p.D_NULL, None)})
         with contextlib.redirect_stdout(io.StringIO()):
             script['record_clock'](meter, evidence, '首次连接', 1)
         self.assertEqual(evidence['clock_reads'][0]['response'], (p.D_NULL, None))
@@ -2419,14 +3203,14 @@ class BluetoothTools(unittest.TestCase):
         import runpy
         script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
         for received in (True, False):
-            meter = session(lambda serial, frame: [response_frame(normal(p.OAD_CLOCK,
+            meter = session(lambda serial, frame: [response_frame(normal(_objects698.OAD_CLOCK,
                 (p.D_NULL, None), p.decode_request(frame['apdu'])['piid']), frame['address'])] if received else [])
             row = {}
             if received:
-                script['read_value'](meter, p.OAD_CLOCK, 0.03, row)
+                script['read_value'](meter, _objects698.OAD_CLOCK, 0.03, row)
             else:
                 with self.assertRaises(p.CommunicationError):
-                    script['read_value'](meter, p.OAD_CLOCK, 0.03, row)
+                    script['read_value'](meter, _objects698.OAD_CLOCK, 0.03, row)
             self.assertEqual(row['request_apdu'], meter.ser.tx[0]['apdu'])
             self.assertNotEqual(row['request_apdu'][2], 0)
 
@@ -2441,7 +3225,7 @@ class BluetoothTools(unittest.TestCase):
         meter.exchange.side_effect=None
         meter.exchange.return_value=dict(service_code=p.C_ErrorResponse,dar=20)
         self.assertEqual(self.bt.read_modules(meter)['response_choice'],'DAR')
-        self.value=(1,[(2,[(81,int(p.OAD_BLE_PORT,16)),(17,9),(18,41),(18,1)])])
+        self.value=(1,[(2,[(81,int(_objects698.OAD_BLE_PORT,16)),(17,9),(18,41),(18,1)])])
         result=self.bt.read_parameters(self.meter,quiet=True)
         self.assertEqual(result['decoded'][0]['power'],9)
         self.assertEqual(result['decoded'][0]['advertising_ms'],41)
@@ -2449,10 +3233,10 @@ class BluetoothTools(unittest.TestCase):
         self.value=(1,[])
         saved=self.bt.snapshot_config(self.meter,quiet=True)
         self.requests.clear()
-        rows=self.bt.restore_config(self.meter,dict(entries={p.OAD_BLE_SLAVES:saved['entries'][p.OAD_BLE_SLAVES]}),quiet=True)
+        rows=self.bt.restore_config(self.meter,app_ops.collection(dict(entries={_objects698.OAD_BLE_SLAVES:saved['data']['entries'][_objects698.OAD_BLE_SLAVES]})),quiet=True)['data']
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]['response']['dar'],0)
-        self.assertEqual([v['oad'] for v in self.requests],[p.OAD_BLE_SLAVES])
+        self.assertEqual([v['oad'] for v in self.requests],[_objects698.OAD_BLE_SLAVES])
 
 
     def test_complete_ad_name_unknown_bytes_and_truncation_are_preserved(self):
@@ -2488,7 +3272,7 @@ class BluetoothTools(unittest.TestCase):
         data = {}
         with patch.object(self.bt, 'configure_calibration', side_effect=[dict(dar=None), dict(dar=0)]) as configure:
             self.assertIsNone(script['calibration_request'](self.meter, plan, 1, data))
-            self.assertEqual([call.args[1] for call in configure.call_args_list], [6, p.BLE_PULSE_EXIT])
+            self.assertEqual([call.args[1] for call in configure.call_args_list], [6, _objects698.BLE_PULSE_EXIT])
         self.assertIsNone(data['calibration']['command']['dar'])
         self.assertEqual(data['calibration']['exit']['dar'], 0)
 
@@ -2538,18 +3322,18 @@ class BluetoothTools(unittest.TestCase):
             def exchange(self, request, **options):
                 oad = p.decode_request(request)['oad']
                 exchanges.append((self.index, oad))
-                if oad == p.OAD_CLOCK:
+                if oad == _objects698.OAD_CLOCK:
                     if self.index in (0, 2) and not self.health_attempted:
                         self.health_attempted = True
                         raise TimeoutError('first health check')
                     value = (p.D_DateTimeS, STAMP)
-                elif oad == p.OAD_CURRENT:
+                elif oad == _objects698.OAD_CURRENT:
                     value = (p.D_Array, [(p.D_DoubleLong, 0)])
                 elif oad == p.compose_oad(0x2000, 2):
                     value = (p.D_Array, [(p.D_LongUnsigned, 2300)])
-                elif oad == p.OAD_ENERGY_FORWARD_TOTAL_2:
+                elif oad == _objects698.OAD_ENERGY_FORWARD_ALL_2:
                     value = (p.D_Array, [(p.D_DoubleLongUn, 1)])
-                elif oad == p.OAD_ENERGY_FORWARD_TOTAL_4:
+                elif oad == _objects698.OAD_ENERGY_FORWARD_ALL_4:
                     value = (p.D_Array, [(p.D_Long64Un, 100)])
                 else:
                     value = (p.D_NULL, None)
@@ -2562,7 +3346,7 @@ class BluetoothTools(unittest.TestCase):
             with patch.object(ble, 'scan', return_value=[target]), \
                  patch.object(ble, 'open_link', side_effect=lambda *args, **kwargs: Link()), \
                  patch.object(Meter, 'attach', side_effect=lambda link: link), \
-                 patch.object(runlog, 'run', return_value=contextlib.nullcontext()), \
+                 patch.object(runlog, 'run', return_value=contextlib.nullcontext(Path(folder) / 'run.log')), \
                  patch.dict(g, save_report=save), \
                  patch.object(sys, 'argv', ['7-1', '--rounds', '1', '--idle-seconds', '0.01']), \
                  contextlib.redirect_stdout(io.StringIO()):
@@ -2575,7 +3359,7 @@ class BluetoothTools(unittest.TestCase):
             self.assertEqual({r['phase'] for r in evidence['configuration_reads']}, {'首次连接', '重新连接'})
             self.assertEqual(evidence['clock_reads'][0]['error_type'], 'TimeoutError')
             self.assertEqual(evidence['clock_reads'][1]['response'], (p.D_DateTimeS, STAMP))
-            self.assertTrue(any(index == 0 and oad == p.OAD_CURRENT for index, oad in exchanges))
+            self.assertTrue(any(index == 0 and oad == _objects698.OAD_CURRENT for index, oad in exchanges))
             stages = {r['name']: r for r in evidence['stages']}
             self.assertTrue(stages['首次连接']['completed'])
             self.assertTrue(stages['重新连接']['completed'])
@@ -2626,6 +3410,580 @@ class BluetoothTools(unittest.TestCase):
         self.assertFalse(script['collect_advertisements'](row)['observations'][1]['raw_ad_available'])
         observations[0]['ad_bytes'] = bytes.fromhex('16FF0102')
         self.assertTrue(script['collect_advertisements'](row)['observations'][0]['errors'])
+
+
+class CommunicationTools(unittest.TestCase):
+    """新增通信工具的线上编码和采集脚本编排，全部使用模拟串口。"""
+
+    def setUp(self):
+        self.requests = []
+        self.values = {}
+
+        def respond(serial, frame):
+            request = p.decode_request(frame['apdu'])
+            self.requests.append((frame, request))
+            if request['operation'].startswith('report_'):
+                return []
+            value = self.values.get(request['oad'], (p.D_NULL, None))
+            if value == 'timeout':
+                return []
+            if request['operation'] == 'action':
+                result = dict(service_code=p.C_ActionResponse, kind=1,
+                              piid=request['piid'], omd=request['oad'], dar=0)
+            else:
+                result = normal(request['oad'], value, request['piid'])
+            return [response_frame(result, frame['address'])]
+
+        self.meter = session(respond)
+
+    @staticmethod
+    def factory_operation(value):
+        """模拟厂内操作的Operation；保留未确认结果以验证脚本停止后续I/O。"""
+        return dict(operation='factory', address='040004FF', chip='计量芯',
+            requested_at=None, answered_at=None, elapsed=0, request_apdu=b'',
+            tx_frames=[], rx_frames=[], response_apdu=None, response={},
+            response_choice='Data', dar=None, raw=value, decoded=value,
+            diagnostics=[], error=None, transaction=None)
+
+    def test_module_logical_address_routes_and_preserves_physical_address(self):
+        base = p.encode_address('123456789012', client=0x24)
+        for logic in (0, 1, 2, 255):
+            result = app_modules.read_modules(self.meter, logic, base=base, quiet=True)
+            parts = p.decode_address(self.requests[-1][0]['address'])
+            self.assertEqual(parts['logic'], logic)
+            self.assertEqual(parts['client'], 0x24)
+            self.assertEqual(parts['server'], p.decode_address(base)['server'])
+            self.assertEqual(result['response_choice'], 'Data')
+            self.assertEqual(result['raw'], (p.D_NULL, None))
+            self.assertTrue(result['tx_frames'])
+            self.assertTrue(result['rx_frames'])
+        for logic in (-1, 256, True, '2'):
+            with self.assertRaises(ValueError):
+                self.meter.logical_address(logic)
+
+    def test_modules_schema_optional_port_and_raw_diagnostic(self):
+        fields = [(p.D_VisibleString, 'type=communication;mfrs=demo'),
+                  (p.D_Unsigned, 2), (p.D_BitString, (16, b'\x00\x01')),
+                  (p.D_OctetString, b'12345678')]
+        for suffix in ([], [(p.D_OAD, 'F2010201')], [(p.D_NULL, None)]):
+            self.values[_objects698.OAD_MODULES] = (p.D_Array, [(p.D_Struct, fields + suffix)])
+            result = app_modules.read_modules(self.meter, quiet=True)
+            self.assertEqual(result['diagnostics'], [])
+            self.assertEqual(result['decoded'][0]['logic'], 2)
+            self.assertEqual(result['decoded'][0]['serial'], b'12345678')
+        self.values[_objects698.OAD_MODULES] = (p.D_Array, [(p.D_Struct, fields[:3])])
+        result = app_modules.read_modules(self.meter, quiet=True)
+        self.assertEqual(result['raw'][1][0][1], fields[:3])
+        self.assertTrue(result['diagnostics'])
+        self.assertIsNone(result['decoded'])
+
+    def test_rs485_method127_golden_wire_and_list_schema(self):
+        from application import rs485
+        result = rs485.write_port(self.meter, 1, (6, 2, 8, 1, 0),
+                                         _objects698.RS485_FUNCTION_NORMAL, quiet=True)
+        apdu = self.requests[-1][0]['apdu']
+        self.assertEqual(apdu[3:].hex(), 'f2017f00020351f20102015f0602080100160000')
+        self.assertEqual(result['dar'], 0)
+        fields = [(p.D_VisibleString, 'RS485'), (p.D_COMDCB, bytes.fromhex('0602080100')),
+                  (p.D_Enum, 0)]
+        self.values[_objects698.OAD_RS485_PORTS] = (p.D_Array, [(p.D_Struct, fields)])
+        result = rs485.read_ports(self.meter, quiet=True)
+        self.assertEqual(result['decoded'][0]['function'], 0)
+        self.assertEqual(bytes(result['decoded'][0]['comdcb']), fields[1][1])
+        self.assertEqual(result['diagnostics'], [])
+
+    def test_result_null_refusal_timeout_and_json_evidence(self):
+        import tempfile
+        from application.operations import operation
+        from application.result import save
+        result = operation(self.meter, 'read', OAD, quiet=True)
+        self.assertEqual(result['raw'], (p.D_NULL, None))
+        self.assertEqual(result['response_choice'], 'Data')
+        self.values[OAD] = p.ReadError('denied', 20)
+        refusal = operation(self.meter, 'read', OAD, quiet=True)
+        self.assertEqual(refusal['response_choice'], 'DAR')
+        self.assertEqual(refusal['dar'], 20)
+        self.values[OAD] = 'timeout'
+        timeout = operation(self.meter, 'read', OAD, timeout=0.01, quiet=True)
+        self.assertEqual(timeout['error']['type'], 'CommunicationError')
+        self.assertTrue(timeout['tx_frames'])
+        self.assertEqual(len(self.requests), 3)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'evidence.json'
+            save(path, dict(read=result, refusal=refusal, timeout=timeout,
+                            number=Decimal('0.0013'), error=ValueError('bad')))
+            data = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(data['read']['raw'], [0, None])
+            self.assertEqual(data['number'], '0.0013')
+            self.assertEqual(data['error']['error'], 'ValueError')
+            self.assertIn('hex', data['timeout']['tx_frames'][0])
+
+    def test_formal_communication_scripts_continue_collecting_without_verdicts(self):
+        import runpy
+        import tempfile
+        self.values[_objects698.OAD_PLC_PORTS] = p.ReadError('denied', 20)
+        self.values[_objects698.OAD_RS485_PORTS] = p.ReadError('denied', 20)
+        self.values[_objects698.OAD_CLOCK] = 'timeout'
+        self.values[_objects698.OAD_ENERGY_FORWARD_ALL_4] = (p.D_Long64, 123)
+        for name, options in (
+            ('7_2_plc', ['--rounds', '2']),
+            ('7_3_rs485', ['--rounds', '2', '--read-only', '--wiring', 'current']),
+            ('7_4_modules', ['--logic', '0', '1', '2', '--rounds', '1', '--report-seconds', '0'])):
+            with self.subTest(script=name), tempfile.TemporaryDirectory() as folder:
+                script = runpy.run_path(str(ROOT / f'project/tests_com/_test_{name}.py'),
+                                       run_name='_offline_communication')
+                path = Path(folder) / 'sample.json'
+                self.requests.clear()
+                with patch.object(Meter, 'open', return_value=None), \
+                     patch.object(Meter, 'close', return_value=None) as close, \
+                     patch.object(Meter, 'enter_factory', return_value=self.factory_operation(True)), \
+                     patch.object(Meter, 'exit_factory', return_value=self.factory_operation(True)), \
+                     patch.dict(script['main'].__globals__, Meter=lambda **kw: self.meter), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    code = script['main'](['--port', 'OFFLINE', '--timeout', '0.01',
+                                           '--output', str(path), *options])
+                self.assertEqual(code, 0)
+                close.assert_called_once()
+                data = json.loads(path.read_text(encoding='utf-8'))
+                self.assertNotIn('error', data)
+                self.assertTrue(all(req['operation'] == 'read' for _, req in self.requests))
+                if name == '7_4_modules':
+                    self.assertEqual([row['logic'] for row in data['modules']], [0, 1, 2])
+                    self.assertEqual(len(self.requests), 17)
+                else:
+                    rows = data['stages'][0]['reads'] if name == '7_3_rs485' else data['reads']
+                    self.assertEqual(len(rows), 2)
+                    if name == '7_2_plc':
+                        self.assertEqual(rows[0]['ports']['dar'], 20)
+                        self.assertEqual(rows[0]['clock']['error']['type'], 'CommunicationError')
+                        self.assertEqual(rows[-1]['energy']['raw'], [p.D_Long64, 123])
+                    else:
+                        self.assertEqual(data['ports']['dar'], 20)
+                        self.assertEqual(rows[0]['values'][0]['error']['type'], 'CommunicationError')
+                        self.assertEqual(rows[-1]['values'][-1]['raw'], [p.D_Long64, 123])
+                def keys(value):
+                    if isinstance(value, dict):
+                        for key, item in value.items():
+                            yield key
+                            yield from keys(item)
+                    elif isinstance(value, list):
+                        for item in value:
+                            yield from keys(item)
+                self.assertFalse({'verdict', 'checks', 'status'} & set(keys(data)))
+
+
+class ModulesScript(unittest.TestCase):
+    """7-4正式编排的模拟串口证据；不接触实表。"""
+
+    def setUp(self):
+        helper = CommunicationTools()
+        helper.setUp()
+        self.meter, self.values, self.requests = helper.meter, helper.values, helper.requests
+
+    @staticmethod
+    def listing(*logics):
+        return (p.D_Array, [(p.D_Struct, [
+            (p.D_VisibleString, 'type=load'), (p.D_Unsigned, logic),
+            (p.D_BitString, (16, b'\x80\x00')), (p.D_OctetString, b'12345678')])
+            for logic in logics])
+
+    def run_script(self, options=(), *, enter=True, exit=True, receiver=None, interrupt=False):
+        import runpy
+        import tempfile
+        from types import SimpleNamespace
+        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_4_modules.py'))
+        ticks = [0.0]
+
+        def receive(**kw):
+            if receiver is not None:
+                result = receiver(**kw)
+                if result is not None:
+                    return result
+            ticks[0] += kw['timeout']
+            raise TimeoutError('offline observation timeout')
+
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(Meter, 'open', return_value=None))
+            close = stack.enter_context(patch.object(Meter, 'close', return_value=None))
+            entered = stack.enter_context(patch.object(Meter, 'enter_factory',
+                **({'side_effect': enter} if isinstance(enter, BaseException) else {'return_value': CommunicationTools.factory_operation(enter)})))
+            exited = stack.enter_context(patch.object(Meter, 'exit_factory',
+                **({'side_effect': exit} if isinstance(exit, BaseException) else {'return_value': CommunicationTools.factory_operation(exit)})))
+            stack.enter_context(patch.object(self.meter, 'receive_report', side_effect=receive))
+            if interrupt:
+                stack.enter_context(patch.object(app_modules, 'read_modules', side_effect=KeyboardInterrupt))
+            stack.enter_context(patch.dict(script['main'].__globals__,
+                Meter=lambda **kw: self.meter, time=SimpleNamespace(monotonic=lambda: ticks[0])))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            path = Path(folder) / 'modules.json'
+            code = script['main'](['--port', 'OFFLINE', '--timeout', '0.01',
+                                   '--output', str(path), *options])
+            data = json.loads(path.read_text(encoding='utf-8'))
+            close.assert_called_once()
+            return code, data, entered, exited
+
+    def test_versions_schema_duplicate_rows_lengths_and_malformed_evidence(self):
+        fields = [(p.D_Unsigned, 200)] + [(p.D_VisibleString, s) for s in
+            ('ABCD', 'V1.2.3', '261016', 'V2.0.0', '261001', 'os')]
+        self.values[_objects698.OAD_MODULE_VERSIONS] = (p.D_Array, [(p.D_Struct, fields)] * 2)
+        row = app_modules.read_module_versions(self.meter, 200, quiet=True)
+        self.assertEqual([x['logic'] for x in row['decoded']], [200, 200])
+        self.assertEqual(row['decoded'][0]['software'], 'V1.2.3')
+        self.assertEqual(row['diagnostics'], [])
+        fields[1] = (p.D_VisibleString, 'X')
+        row = app_modules.read_module_versions(self.meter, quiet=True)
+        self.assertTrue(row['diagnostics'])
+        self.assertEqual(row['decoded'][0]['manufacturer'], 'X')
+        fields.pop()
+        row = app_modules.read_module_versions(self.meter, quiet=True)
+        self.assertIsNone(row['decoded'])
+        self.assertEqual(len(row['raw'][1][0][1]), 6)
+        self.assertTrue(row['diagnostics'])
+
+    def test_object_permissions_preserve_unknown_access_and_malformed_data(self):
+        permissions = (p.D_Struct, [
+            (p.D_Array, [(p.D_Struct, [(p.D_Unsigned, 2), (p.D_Enum, 1)]),
+                         (p.D_Struct, [(p.D_Unsigned, 3), (p.D_Enum, 255)])]),
+            (p.D_Array, [(p.D_Struct, [(p.D_Unsigned, 1), (p.D_Bool, False)])])])
+        value = (p.D_Array, [(p.D_Struct, [(p.D_OI, 0x4031), permissions])])
+        self.values[_objects698.OAD_MODULE_OBJECTS] = value
+        row = app_modules.read_module_objects(self.meter, 2, quiet=True)
+        self.assertEqual(row['decoded'], [dict(oi=0x4031,
+            attributes=[dict(id=2, access=1), dict(id=3, access=255)],
+            methods=[dict(id=1, access=False)])])
+        self.assertEqual(row['diagnostics'][0]['kind'], 'enum')
+        self.values[_objects698.OAD_MODULE_OBJECTS] = (p.D_Array, [(p.D_Unsigned, 2)])
+        row = app_modules.read_module_objects(self.meter, 2, quiet=True)
+        self.assertIsNone(row['decoded'])
+        self.assertEqual(row['raw'], (p.D_Array, [(p.D_Unsigned, 2)]))
+        self.assertTrue(row['diagnostics'])
+
+    def test_default_rounds_discovery_physical_address_and_report_window(self):
+        self.values[_objects698.OAD_MODULES] = self.listing(2, 200, 200)
+        self.values[_objects698.OAD_COMMUNICATION_ADDRESS] = (p.D_OctetString, bytes.fromhex('123456789012'))
+        original = self.meter.ser.respond
+
+        def respond(serial, frame):
+            frames = original(serial, frame)
+            return [p.encode_frame(p.decode_frame(raw)['apdu'],
+                p.encode_address('123456789012', logic=p.decode_address(frame['address'])['logic'],
+                                 client=0x24), 0xC3) for raw in frames]
+
+        self.meter.ser.respond = respond
+        wildcard = p.encode_address('AAAAAAAAAAAA', client=0x24, address_type=p.ADR_xAA)
+        with patch.object(p, 'default_address', return_value=wildcard):
+            code, data, _, exited = self.run_script(['--timeout', '3'])
+        self.assertEqual(code, 0)
+        exited.assert_called_once()
+        self.assertEqual(data['arguments']['rounds'], 3)
+        self.assertEqual(data['report_window']['seconds'], 30.0)
+        self.assertEqual(data['targets'], [0, 1, 2, 200])
+        self.assertEqual(len(data['modules']), 12)
+        self.assertEqual(len(data['initial_modules']['decoded']), 3)
+        self.assertEqual(sum(x['result']['message'] == 'offline observation timeout'
+                             for x in data['report_waits']), 10)
+        for frame, request in self.requests[1:]:
+            parts = p.decode_address(frame['address'])
+            self.assertEqual(parts['server'], bytes.fromhex('123456789012')[::-1])
+            self.assertEqual(parts['client'], 0x24)
+            self.assertEqual(parts['address_type'], p.ADR_ABS)
+        self.assertTrue(all(row['executed'] is False for row in data['scope'].values() if isinstance(row, dict)))
+        self.assertIn('final_modules', data)
+
+    def test_null_refusals_and_timeout_continue_with_fixed_targets(self):
+        self.values[_objects698.OAD_MODULES] = p.ReadError('denied', 20)
+        self.values[_objects698.OAD_MODULE_VERSIONS] = p.ReadError('denied', 4)
+        self.values[_objects698.OAD_CLOCK] = 'timeout'
+        code, data, _, _ = self.run_script(['--rounds', '1', '--report-seconds', '0'])
+        self.assertEqual(code, 0)
+        self.assertEqual(data['targets'], [0, 1])
+        self.assertFalse(data['discovery']['list_available'])
+        self.assertEqual(data['modules'][0]['versions']['dar'], 4)
+        self.assertEqual(data['modules'][0]['objects']['raw'], [p.D_NULL, None])
+        self.assertEqual(data['modules'][1]['routing'][0]['error']['type'], 'CommunicationError')
+        self.assertTrue(data['final_modules']['tx_frames'])
+
+    def test_entry_timeout_false_and_interrupt_always_exit_and_close(self):
+        for enter, interrupt, expected in ((TimeoutError('lost factory reply'), False, 1),
+                                           (False, False, 1), (True, True, 130)):
+            with self.subTest(enter=enter, interrupt=interrupt):
+                self.requests.clear()
+                code, data, entered, exited = self.run_script(
+                    ['--report-seconds', '0'], enter=enter, interrupt=interrupt)
+                self.assertEqual(code, expected)
+                entered.assert_called_once()
+                exited.assert_called_once()
+                self.assertTrue(data['close']['ok'])
+                self.assertIn('finished', data)
+                self.assertEqual(data['modules'], [])
+                if not interrupt:
+                    self.assertEqual(self.requests, [])
+
+    def test_exit_failure_recorded_without_losing_collection(self):
+        for reply in (TimeoutError('lost exit reply'), False):
+            with self.subTest(reply=reply):
+                code, data, _, _ = self.run_script(
+                    ['--rounds', '1', '--report-seconds', '0'], exit=reply)
+                self.assertEqual(code, 1)
+                self.assertIn('final_modules', data)
+                self.assertEqual(data['error']['message'], '退出厂内模式未得到确认')
+
+    def test_interleaved_change_report_ack_address_and_followup_discovery(self):
+        self.values[_objects698.OAD_MODULES] = self.listing(2)
+        original = self.meter.ser.respond
+        injected = [False]
+        source = self.meter.logical_address(2)
+        notification = p.encode_frame(p.encode_response(dict(service_code=p.C_ReportNotification,
+            kind=1, piid=0x85, values={_objects698.OAD_PENDING_EVENTS:
+                (p.D_Array, [(p.D_OAD, '30300200')])})), source, 0x83)
+
+        def respond(serial, frame):
+            frames = original(serial, frame)
+            request = p.decode_request(frame['apdu'])
+            if request['operation'] == 'report_ack':
+                self.values[_objects698.OAD_MODULES] = self.listing(2, 255)
+            if not injected[0]:
+                injected[0] = True
+                return [notification, *frames]
+            return frames
+
+        self.meter.ser.respond = respond
+        receive = self.meter.receive_report
+        delivered = [False]
+
+        def receiver(**kw):
+            if not delivered[0]:
+                delivered[0] = True
+                return receive(**kw)
+            return None
+
+        code, data, _, _ = self.run_script(
+            ['--rounds', '1', '--report-seconds', '0.02'], receiver=receiver)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(data['reports']), 1)
+        report = data['reports'][0]
+        self.assertEqual(report['source']['logic'], 2)
+        self.assertEqual(report['piid'], 0x85)
+        self.assertEqual(report['targets'], [0, 1, 2, 255])
+        ack = p.decode_frame(bytes.fromhex(report['ack']['data']['tx_frames'][0]['hex']))
+        self.assertEqual(ack['address'], source)
+        self.assertEqual(p.decode_request(ack['apdu'])['piid_raw'], 0x85)
+        self.assertEqual(p.decode_request(ack['apdu'])['oads'], [_objects698.OAD_PENDING_EVENTS])
+        self.assertEqual([row['logic'] for row in data['modules'] if row['phase'] == '模块变更通知后'],
+                         [0, 1, 2, 255])
+        self.assertEqual(report['result']['data']['frame']['raw']['hex'], notification.hex().upper())
+
+    def test_record_change_and_unrelated_typed_data_detection(self):
+        import runpy
+        detect = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_4_modules.py'))['module_change']
+        self.assertTrue(detect(dict(records=[dict(oad='30300200')])))
+        self.assertFalse(detect(dict(values={OAD: (p.D_OAD, '30300200')})))
+        self.assertFalse(detect(dict(values={_objects698.OAD_PENDING_EVENTS: (p.D_NULL, None)})))
+        self.assertFalse(detect(dict(values={_objects698.OAD_PENDING_EVENTS: p.ReadError('denied', 20)})))
+
+
+class RS485Script(unittest.TestCase):
+    """用真实组帧、解析及可变速模拟串口验证7-3编排，不接实表。"""
+
+    def setUp(self):
+        import runpy
+        self.script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_3_rs485.py'),
+                                    run_name='_offline_rs485')
+        self.config = bytes((p.COMDCB_BAUD_9600, p.COMDCB_PARITY_EVEN, 8, 1, 0))
+        self.function = _objects698.RS485_FUNCTION_UPLINK
+        self.initial = self.config
+        self.requests = []
+        self.actions = []
+        self.refuse = False
+        self.lose_ack = False
+        self.ignore_write = False
+        self.interrupt_baud = None
+        self.factory_active = False
+        self.factory_calls = []
+        self.enter_error = None
+        self.exit_error = None
+
+        class Line(Serial):
+            is_open = True
+            port = 'OFFLINE'
+            baudrate = 9600
+
+            def get_settings(line):
+                return dict(baudrate=line.baudrate, bytesize=8, parity='E', stopbits=1,
+                            xonxoff=False, rtscts=False, dsrdtr=False)
+
+            def apply_settings(line, settings):
+                line.baudrate = settings['baudrate']
+
+        def respond(line, frame):
+            request = p.decode_request(frame['apdu'])
+            self.requests.append((line.baudrate, request))
+            if line.baudrate != p.COMDCB_BAUD_RATES[self.config[0]]:
+                return []
+            if request['operation'] == 'action':
+                self.actions.append(request)
+                fields = request['value'][1]
+                if not self.refuse and not self.ignore_write:
+                    self.config = bytes(fields[1][1])
+                    self.function = fields[2][1]
+                if self.lose_ack:
+                    return []
+                result = dict(service_code=p.C_ActionResponse, kind=1, piid=request['piid'],
+                              omd=request['oad'], dar=20 if self.refuse else 0)
+            else:
+                if request['oad'] == _objects698.OAD_CURRENT and self.config[0] == self.interrupt_baud:
+                    self.interrupt_baud = None
+                    raise KeyboardInterrupt()
+                port = (p.D_Struct, [(p.D_VisibleString, 'RS485'),
+                        (p.D_COMDCB, self.config), (p.D_Enum, self.function)])
+                value = { _objects698.OAD_RS485_PORTS: (p.D_Array, [port]),
+                          _objects698.OAD_RS485_PORT: port,
+                          _objects698.OAD_CLOCK: (p.D_DateTimeS, STAMP),
+                          _objects698.OAD_CURRENT: ((p.D_NULL, None) if self.factory_active
+                                                   else p.ReadError('denied', 20)),
+                          _objects698.OAD_ENERGY_FORWARD_ALL_4: (p.D_Long64, 123)}[request['oad']]
+                result = normal(request['oad'], value, request['piid'])
+            return [response_frame(result, frame['address'])]
+
+        self.meter = Meter(probe=False)
+        self.line = self.meter.ser = Line(respond)
+
+    def enter_factory(self, **kwargs):
+        self.factory_calls.append(('enter', len(self.requests), self.line.baudrate, self.config))
+        self.factory_active = True
+        if self.enter_error:
+            raise self.enter_error
+        return CommunicationTools.factory_operation(True)
+
+    def exit_factory(self, **kwargs):
+        self.factory_calls.append(('exit', len(self.requests), self.line.baudrate, self.config))
+        if self.exit_error:
+            raise self.exit_error
+        self.factory_active = False
+        return CommunicationTools.factory_operation(True)
+
+    def run_script(self, *args, on_input=None):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample.json'
+            with patch.dict(self.script['main'].__globals__, Meter=lambda **kw: self.meter), \
+                 patch.object(Meter, 'open', return_value=None), \
+                 patch.object(Meter, 'close', return_value=None) as close, \
+                 patch.object(Meter, 'enter_factory', side_effect=self.enter_factory), \
+                 patch.object(Meter, 'exit_factory', side_effect=self.exit_factory), \
+                 patch('builtins.input', side_effect=on_input or AssertionError('不应等待输入')), \
+                 contextlib.redirect_stdout(io.StringIO()) as console:
+                code = self.script['main'](['--port', 'OFFLINE', '--rounds', '1',
+                    '--timeout', '0.15', '--output', str(path), *args])
+            close.assert_called_once()
+            return code, json.loads(path.read_text(encoding='utf-8')), console.getvalue()
+
+    def test_five_rates_keep_fields_restore_and_wait_before_reverse(self):
+        def resume(prompt):
+            self.assertIn('等待切换为反接', prompt)
+            self.assertEqual(self.config, self.initial)
+            self.assertEqual(self.line.baudrate, 9600)
+            self.assertTrue(self.factory_active)
+            self.at_wait = len(self.requests)
+            return ''
+        code, data, console = self.run_script(on_input=resume)
+        self.assertEqual(code, 0)
+        fields = [request['value'][1] for request in self.actions]
+        self.assertEqual([row[1][1][0] for row in fields], [2, 3, 4, 6, 7, 6])
+        self.assertTrue(all(bytes(row[1][1])[1:] == self.initial[1:] for row in fields))
+        self.assertTrue(all(row[2][1] == self.function for row in fields))
+        self.assertEqual([row['phase'] for row in data['stages']],
+                         ['正接', '请求1200bps后', '请求2400bps后', '请求4800bps后',
+                          '请求9600bps后', '请求19200bps后', '反接'])
+        self.assertEqual([row['serial']['data']['baudrate'] for row in data['stages']],
+                         [9600, 1200, 2400, 4800, 9600, 19200, 9600])
+        self.assertEqual(len(self.requests) - self.at_wait, 4)
+        self.assertTrue(data['wiring_wait']['resumed'])
+        self.assertNotIn('PASS', console)
+        self.assertEqual(data['stages'][-1]['reads'][0]['values'][1]['raw'], [p.D_NULL, None])
+        self.assertFalse(data['scope']['power_on']['executed'])
+        self.assertEqual([row[0] for row in self.factory_calls], ['enter', 'exit'])
+        self.assertEqual(self.factory_calls[0][1], 0)
+        self.assertEqual(self.factory_calls[-1][1:], (len(self.requests), 9600, self.initial))
+        self.assertTrue(data['factory_enter']['ok'])
+        self.assertTrue(data['factory_exit']['ok'])
+        self.assertFalse(self.factory_active)
+
+    def test_refusal_preserves_local_rate_and_records_each_dar(self):
+        self.refuse = True
+        code, data, _ = self.run_script('--wiring', 'current')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.actions), 5)
+        self.assertTrue(all(row['write']['dar'] == 20 for row in data['changes']))
+        self.assertTrue(all(baud == 9600 for baud, _ in self.requests))
+        self.assertEqual(self.config, self.initial)
+        self.assertFalse(data['restore']['executed'])
+
+    def test_lost_ack_reads_actual_rate_without_duplicate_configuration(self):
+        self.lose_ack = True
+        code, data, _ = self.run_script('--wiring', 'current')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.actions), 6)
+        self.assertTrue(all(row['write']['error'] for row in data['changes']))
+        self.assertEqual([row['observed_baudrate'] for row in data['changes']],
+                         [1200, 2400, 4800, 9600, 19200, 9600])
+        self.assertEqual(self.config, self.initial)
+
+    def test_ack_without_effect_records_old_rate_and_does_not_invent_switch(self):
+        self.ignore_write = True
+        code, data, _ = self.run_script('--wiring', 'current')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.actions), 5)
+        self.assertTrue(all(row['observed_baudrate'] == 9600 for row in data['changes']))
+        self.assertTrue(all(stage['serial']['data']['baudrate'] == 9600 for stage in data['stages']))
+        self.assertEqual([stage['requested_baudrate'] for stage in data['stages'][1:]],
+                         [1200, 2400, 4800, 9600, 19200])
+        self.assertEqual(self.config, self.initial)
+
+    def test_interrupt_during_collection_still_restores_original(self):
+        self.interrupt_baud = p.COMDCB_BAUD_1200
+        code, data, _ = self.run_script('--wiring', 'current')
+        self.assertEqual(code, 130)
+        self.assertEqual(data['error']['type'], 'KeyboardInterrupt')
+        self.assertEqual(self.config, self.initial)
+        self.assertEqual(self.line.baudrate, 9600)
+        self.assertEqual(len(self.actions), 2)
+        self.assertFalse(self.factory_active)
+        self.assertEqual(self.factory_calls[-1][2:], (9600, self.initial))
+
+    def test_eof_or_cancel_at_prompt_does_not_send_reverse_requests(self):
+        for exception, expected in ((EOFError(), 1), (KeyboardInterrupt(), 130)):
+            with self.subTest(error=type(exception).__name__):
+                count = len(self.requests)
+                code, data, _ = self.run_script('--read-only', on_input=exception)
+                self.assertEqual(code, expected)
+                self.assertEqual(len(self.requests) - count, 5)
+                self.assertEqual([row['phase'] for row in data['stages']], ['正接'])
+                self.assertFalse(data['wiring_wait']['resumed'])
+                self.assertEqual(data['wiring_wait']['error']['type'], type(exception).__name__)
+                self.assertTrue(data['factory_exit']['ok'])
+                self.assertFalse(self.factory_active)
+
+    def test_unconfirmed_factory_entry_stops_reads_and_still_exits(self):
+        self.enter_error = p.CommunicationError('厂内应答丢失')
+        code, data, _ = self.run_script('--wiring', 'current')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(data['stages'], [])
+        self.assertFalse(data['factory_enter']['ok'])
+        self.assertEqual(data['factory_enter']['error'], 'CommunicationError')
+        self.assertTrue(data['factory_exit']['ok'])
+        self.assertFalse(self.factory_active)
+
+    def test_factory_exit_error_is_saved_and_does_not_skip_close(self):
+        self.exit_error = p.CommunicationError('退厂应答丢失')
+        code, data, _ = self.run_script('--read-only', '--wiring', 'current')
+        self.assertEqual(code, 1)
+        self.assertTrue(data['factory_enter']['ok'])
+        self.assertFalse(data['factory_exit']['ok'])
+        self.assertEqual(data['factory_exit']['error'], 'CommunicationError')
+        self.assertTrue(data['close']['ok'])
+        self.assertIn('退出厂内', data['error']['message'])
 
 
 if __name__ == '__main__':

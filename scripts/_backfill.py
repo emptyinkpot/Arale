@@ -51,7 +51,7 @@ def _read_log(path):
     out = {"name": None, "ts": None, "title": None, "range": None, "saved": None,
            "verdict": None, "crit_line": None, "summary": [], "abnormal": None,
            # 这三样**不在本函数里读** —— 见循环之后那段。
-           "serial": None, "legacy_serial": None, "real_run": None}
+           "serial": None, "real_run": None}
 
     for ln in lines:
         m = re.match(r"^==== RUN (\S+) @ (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", ln)
@@ -76,7 +76,7 @@ def _read_log(path):
     #   同一天 `common.runlog` 里也犯了一次同形的错(被它自己的自检当场红住)才认出这是同一个
     #   形状。各留一份的下场不是"多几行", 而是**把干跑当实测回填 = 伪造一条实测记录**。
     _sc = scan(path)
-    out["serial"], out["legacy_serial"] = _sc["serial"], _sc["legacy_serial"]
+    out["serial"] = _sc["serial"]
     out["real_run"] = _sc["real_run"]
 
     # 判据汇总块: 标题行(带「本次范围」) 起, 到 END/空行为止。
@@ -240,7 +240,7 @@ def main(argv):
               "本工具认不出它的时间/项/结论。**不猜**, 请人工回填。")
         return 2
     # **实测记录的检查**: 没有"开的是真串口"那一行的日志, 一律不当实测记录。
-    # 依据是 `trial._serial_note` 写下的那一行(真串口报口名; 替身自报"不是一次实测记录"),
+    # 依据是 `application.execution._serial_note` 写下的串口凭据，必须包含成功探活。
     # 不是"我记得那轮没干跑" —— 干跑的日志与真跑的从内容上分不开(对端不答时都是 RX(0)),
     # 2026-09-16 真漏过 9 份进 `log/`。老的(加这一行之前的)日志没有这行 ⇒ 也**拒收**, 请人工核。
     # ⚠ **判据不在本文件里** —— 它在 `common.runlog.real_run_of`, 而且是**三态**
@@ -249,14 +249,10 @@ def main(argv):
     #   替身那行 `串口: **SilentSerial** —— 这不是真串口…` 里**含着同样四个字** ⇒ 干跑会被这道
     #   本该拒收它的检查**放行**。同一天 `common.runlog` 里也犯了一次同形的错(被它自己的自检
     #   当场红住)才认出是同一个形状 —— 于是收成一个函数, 两处都 import 它。
-    # 凭据的**成色**要报出来: 强 = 桥指纹 + 探活那帧表答了(`meterlib.transport` 当场读的);
-    # 弱 = 2026-09-22 之前那种只有"真串口"三个字的自述。弱不等于假, 但读的人有权知道手上是哪种。
+    # 强凭据要求桥指纹和成功探活；只有串口自述的日志拒绝回填。
     _lvl = proof_level(info["serial"])
     if _lvl:
         print("凭据成色: %s —— %s" % (_lvl, info["serial"]))
-    if info["real_run"] is True and info["serial"] is None and info["legacy_serial"]:
-        # 老日志: 选口那两句在 ⇒ 那一轮真开了硬件。把**凭据出处**写上, 免得后面的人以为读到了口名。
-        info["serial"] = "%s(老日志: 凭 [串口] 选口那行认)" % info["legacy_serial"]
     if info["real_run"] is not True:
         # `False`(有凭据说不是真跑)与 `None`(凭据一条都没读到)在这里**处置相同**(都拒收),
         # 但话要说清是哪种 —— 前者是"这份日志自报干跑", 后者是"判不出来, 要人看"。

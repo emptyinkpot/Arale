@@ -1,3 +1,4 @@
+from application import operations as app_ops
 # -*- coding: utf-8 -*-
 """在证什么: 费率参数(时区表 / 时段表 / 费率数)被管理芯**读对、用对** —— ④a 费率数上限 12 生效且 13 被
   645 与 698 两条写入口各自拒; ② 逐段拨钟逼一次重算后, 全局镜像 `g_RateNo`/`g_SoltNo`/`g_ListNo`
@@ -11,7 +12,13 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=9; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from application import execution
+from meterlib import watch
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.rate
 
 # ---- 子项参数(纯数据) ----
 # ②③ 拨钟只在这**一天**里挪时刻(段中点都是当天), 故 ③ 的假日条目也写这天的 (日,月,年)。
@@ -76,7 +83,7 @@ def _mirror8(ser, tag="", wait=WAIT):
     return None if v is None else v[:8]
 
 
-def _ee8(ser, ee=application.mixed.rate.RATE_PARA_EE, tag="", wait=WAIT):
+def _ee8(ser, ee=application.services_debug.rate.RATE_PARA_EE, tag="", wait=WAIT):
     """AA80 直读**外部 EEPROM** 里的费率参数 8 字节块(区号/偏移/长度见 `CB.RATE_PARA_EE`) → bytes|None。
 
     ⚠ **这条读法的区内偏移在本台未经验证**: 仓里只实测过区 1(RAM, 基址 0x20000000)的偏移换算;
@@ -103,7 +110,7 @@ def part_rate(ctx):
 
     ⚠ 次序是承重的: 风险① 必须排在 风险② 之前(见下)。
     """
-    Meter.attach(ctx.ser).enter_factory()                     # 0x14 受控写的前提(费率参量全走 0x14)
+    app_ops.decoded(Meter.attach(ctx.ser).enter_factory())                     # 0x14 受控写的前提(费率参量全走 0x14)
 
     # ---- 开后调试会话(断点观测)。台面没接 J-Link → None, 后面自动降级(并大声说明) ----
     ctx.session()
@@ -185,7 +192,7 @@ def part_rate(ctx):
         return
 
     # ---- ④a: 费率数上限 12 生效(做完即把费率数写回原值) ----
-    r4, l4 = application.mixed.rate.rate_num_limit_evidence(ctx.ser, orig["rate"], wait=WAIT)
+    r4, l4 = application.services_debug.rate.rate_num_limit_evidence(ctx.ser, orig["rate"], wait=WAIT)
     ctx.take(r4)
     for _line in l4:
         _why("【④a】%s" % _line)
@@ -193,7 +200,7 @@ def part_rate(ctx):
     # ---- ②: 逐段拨钟 → 强制重算 → 读全局镜像, 比 rate/solt/list ----
     # `read_trace=_trace` = 把 AA80 读原语交给库: ② 的 8 拍与 ③ 的三条路径, 每次读都从**本脚本**这一行
     # 发出去(裸 `watch.watch_vars`), 库只拿回来的字节去解码与判读。
-    r2, l2 = application.mixed.rate.rate_attribution_evidence(
+    r2, l2 = application.services_debug.rate.rate_attribution_evidence(
         ctx.ser, entries, list_exp, DATE, rate_n, settle=SETTLE, wait=WAIT,
         trig=ctx.trig(), bp=bp, read_trace=_trace)
     ctx.take(r2)
@@ -202,7 +209,7 @@ def part_rate(ctx):
         _why(_line)
 
     # ---- ③: 三条取表路径(节假日/周休日/普通日), 自带还原 ----
-    r3, l3 = application.mixed.rate.date_type_evidence(
+    r3, l3 = application.services_debug.rate.date_type_evidence(
         ctx.ser, "%s 10:00:00" % DATE, rate_n, list_exp, settle=SETTLE, wait=WAIT, read_trace=_trace)
     ctx.take(r3)
     _why("【③】")
@@ -212,7 +219,7 @@ def part_rate(ctx):
     # ---- ④b: 注入观测(帧路造不出那个状态 ⇒ 换触发通道) ----
     # `inj` 的两种台面: 有会话 = `ctx.inject()`(打 trig=注入 标记); 没会话 = None
     # ⇒ 库返回空证据并**说明 ④b 未做**(不记 FAIL —— "台面没接"与"固件不对"不是一回事)。
-    r4b, l4b = application.mixed.rate.rate_fallback_evidence(
+    r4b, l4b = application.services_debug.rate.rate_fallback_evidence(
         ctx.ser, inj=ctx.inject(), at=inj_at, watch=("prev", "Calculate_RateNo", "Fetch_CRC", 1), mirror=("g_RatePara[0]", "g_RatePara[1]", "g_RatePara[2]", "g_RatePara[3]",           "g_RatePara[4]", "g_RatePara[5]", "g_RatePara[6]", "g_RatePara[7]"), read_mirror=_mirror8)
     ctx.take(r4b)
     for line in l4b:
@@ -224,13 +231,13 @@ def part_rate(ctx):
     # ⇒ 顺序错了不是"脏一点", 是两支的读数都不可信。
     # ---- 风险①: 越界参数被静默回默认(免注入, 真故障) ----
     # 两条读都从本脚本发: EEPROM 块走 `_ee8`(裸 `watch.read_mem_aa80`), 内存镜像走 `_mirror8`。
-    ctx.hold(*application.mixed.rate.rate_silent_default_evidence(
+    ctx.hold(*application.services_debug.rate.rate_silent_default_evidence(
         ctx.ser, read_ee=_ee8, read_mirror=_mirror8), "①(判据⑤)")
 
     # ---- 风险②: 写入口读底稿失败 ⇒ 拿厂默认当底稿整块写回(注入造故障) + 698 对照 ----
     # `inj` 没会话 = None ⇒ 库返回空证据并说明"未做"(不记 FAIL)。
     # 三个断点全是纯数据: 两处注入点 `(inj_ee["at"], inj_ee["watch"])` + 两条写入口各自的汇合点行。
-    ctx.hold(*application.mixed.rate.rate_write_fallback_evidence(
+    ctx.hold(*application.services_debug.rate.rate_write_fallback_evidence(
         ctx.ser, inj=ctx.inject(),
         at=(inj_ee or {}).get("at"), watch=(inj_ee or {}).get("watch"),
         gate645=GATE_645, gate698=GATE_698, rate_n=RATE_N, read_ee=_ee8), "②(判据⑥a/⑥b)")
@@ -243,8 +250,8 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
-        "3-1 最多12费率", application.mixed.rate.rate_para_criteria,
+    raise SystemExit(execution.run_subitem(
+        "3-1 最多12费率", application.services_debug.rate.rate_para_criteria,
         name="3_1_rate_num", parts=[("3-1 费率段", part_rate)],
         gdb=breakpoint, banner=_banner(),
         # ⚠ `inject_allow` 必须在**会话构造时**点名 —— 白名单精确匹配符号名, 事后补不了。

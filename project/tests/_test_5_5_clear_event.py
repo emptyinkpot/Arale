@@ -1,13 +1,22 @@
+from application import operations as app_ops, meter as app_clocks
+from meterlib import p645
 # -*- coding: utf-8 -*-
 from meterlib.transport import exchange_bytes
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from common import judge
+from application import execution
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.clear_event
+import application.services_debug.event_rows
 
 # ---- 子项参数(纯数据) ----
-EVENT_PRG = application.mixed.clear_event.CLR_EV_ID_PRG      # 0x12 『编程』—— ③a 的要读的那一条(前置写入)
-EVENT_CLR = application.mixed.clear_event.CLR_EV_ID_CLR      # 0x15 『事件清零』—— ③b / ④b 的永久记录
+EVENT_PRG = application.services_debug.clear_event.CLR_EV_ID_PRG      # 0x12 『编程』—— ③a 的要读的那一条(前置写入)
+EVENT_CLR = application.services_debug.clear_event.CLR_EV_ID_CLR      # 0x15 『事件清零』—— ③b / ④b 的永久记录
 EVENT_METER = "电表清零"                 # 0x13 —— 第 1 步抄条数时多带一块(它是永久记录, 全清不该动它)
-PART_DIS = application.mixed.clear_event.CLR_EV_DIS_PART     # 0x033000FF 部分标识样本(⑤ 的探针; 本台应被 :3321 拒)
+PART_DIS = application.services_debug.clear_event.CLR_EV_DIS_PART     # 0x033000FF 部分标识样本(⑤ 的探针; 本台应被 :3321 拒)
 EVENT_DMD = 0x14                        # 『需量清零』事件编码(698 记录对象 30140B0A) —— 第 5 步的观测点
 DMD_CMD = 0x19                          # 645 清最大需量的命令字; 应答命令字 = 0x99
 DMD_DATA = bytes.fromhex("02 00 00 00 00 00 00 00")
@@ -48,7 +57,7 @@ def _tri(halves):
 
 def _ev_counts(ser):
     """各事件块**条数**(698 读记录区) → {事件名: 条数|None}。第 1 步的基线就是它。"""
-    return dict((nm, application.mixed.event_rows.event_area_count(ser, code))
+    return dict((nm, application.services_debug.event_rows.event_area_count(ser, code))
                 for nm, code in (("编程", EVENT_PRG), ("事件清零", EVENT_CLR), ("电表清零", EVENT_METER)))
 
 
@@ -60,12 +69,12 @@ def _count_why(counts):
 def part_clear(ctx):
     """5-5 事件清零: 抄各事件块条数 → 编程态全清并停在写库位置 → 回读比对 → 退厂内再发被拒 → 发 645 0x19 看落不落记录。"""
     # ---- 阶段一(第 1 步): 进厂内 + 抄各事件块条数, 再写一个参数落一条编程记录 ----
-    Meter.attach(ctx.ser).enter_factory()
+    app_ops.decoded(Meter.attach(ctx.ser).enter_factory())
     counts0 = _ev_counts(ctx.ser)
     # 预置基准值: 645 0x14 写结算日再写回(自带恢复 ⇒ 表无净变, 但固件必落一条『编程』记录) ——
     #   这一条就是 ③a 要观察"被全清抹掉"的那个。
     planted, _d0 = commands.billday_rw_roundtrip(ctx.ser)
-    t0 = Meter.attach(ctx.ser).read_clock(chip='管理芯', quiet=True)                      # 判"记录是不是本次落的"下界
+    t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ctx.ser), chip='管理芯', quiet=True))                      # 判"记录是不是本次落的"下界
     pre_prg = commands.read_event_row(ctx.ser, EVENT_PRG, 1)           # ③a 的要读的那一条
     pre_ev = commands.read_event_row(ctx.ser, EVENT_CLR, 1)            # ③b / ④b
     # crit=None: 判据表 5-5 的条目是 ①②③a③b④a④b⑤ —— "各事件块条数"没有对应条目, 只进日志。
@@ -85,9 +94,9 @@ def part_clear(ctx):
     # `_vars`/`_drop`/`timeout` 是给 with_trigger 的控制参数(没会话时被 trigger 摘净, 不会漏给 fn)。
     # `drop=True`: 命中与没命中都必撤(**不只是腾 4 个硬件槽** —— 留在槽里的断点会自己命中把核撂停,
     # 后面串口全哑)。
-    r1 = ctx.trigger()(("prev", "CMD_ClearEvent", "Recd_ClrEvent", 1), application.mixed.clear_event.clr_event_send, ctx.ser, timeout=WAIT_BP,
+    r1 = ctx.trigger()(("prev", "CMD_ClearEvent", "Recd_ClrEvent", 1), application.services_debug.clear_event.clr_event_send, ctx.ser, timeout=WAIT_BP,
                        _vars=("pFrame[18]", "pFrame[19]", "pFrame[20]", "pFrame[21]"), _drop=True)
-    ctx.take([application.mixed.clear_event.clr_event_accept_evidence(r1), application.mixed.clear_event.clr_event_id_evidence(r1)])
+    ctx.take([application.services_debug.clear_event.clr_event_accept_evidence(r1), application.services_debug.clear_event.clr_event_id_evidence(r1)])
 
     # ---- 阶段三(第 3 步): 698 清后回读, 与第 1 步记下的数比 ----
     post_prg = commands.read_event_row(ctx.ser, EVENT_PRG, 1)          # 期望: 没了
@@ -95,8 +104,8 @@ def part_clear(ctx):
     counts1 = _ev_counts(ctx.ser)
     ctx.J.add("各事件块条数(清后)", None, _count_why(counts1), crit=None,
               falsify="清前后条数一字未动 ⇒ 全清没抹掉事件块")
-    ctx.take([application.mixed.clear_event.clr_event_block_evidence(pre_prg, post_prg),
-              application.mixed.clear_event.clr_event_keep_evidence(pre_ev, post_ev, t0)])
+    ctx.take([application.services_debug.clear_event.clr_event_block_evidence(pre_prg, post_prg),
+              application.services_debug.clear_event.clr_event_keep_evidence(pre_ev, post_ev, t0)])
     if not planted:
         ctx.J.note("5-5: 前置预置基准值(结算日读写闭环)没成功 ⇒ ③a 的要读的那一条可能没写进去, 该条会记未证")
 
@@ -106,19 +115,19 @@ def part_clear(ctx):
     # ⚠ 旁证是 `crit=None`(不认领条目) ⇒ `judge.render` **不会**把它印进汇总
     #   (它只印"认领了条目却没有 falsify"的那种弱证据)。所以这里显式 `note` 出来 ——
     #   不然"旁证取到了没有"这件事在输出里彻底看不见, 只能去翻 log。
-    _probe = application.mixed.clear_event.clr_event_partial_probe(ctx.ser, dis=PART_DIS)
+    _probe = application.services_debug.clear_event.clr_event_partial_probe(ctx.ser, dis=PART_DIS)
     ctx.take([_probe])
     ctx.J.note("旁证(不认领条目) %s: %s" % (_probe["name"], _probe["detail"]))
 
-    Meter.attach(ctx.ser).exit_factory()                                     # 退厂内 → 非编程态
-    r2 = ctx.trigger()(("line", "DLT645App.c", 3317), application.mixed.clear_event.clr_event_send, ctx.ser, timeout=WAIT_GATE,
+    app_ops.decoded(Meter.attach(ctx.ser).exit_factory())                                     # 退厂内 → 非编程态
+    r2 = ctx.trigger()(("line", "DLT645App.c", 3317), application.services_debug.clear_event.clr_event_send, ctx.ser, timeout=WAIT_GATE,
                        _vars=("pFrame[9]", "pFrame[10]"), _drop=True)
-    _gate = application.mixed.clear_event.clr_event_gate_evidence(r2)                       # 旁证(crit=None)
+    _gate = application.services_debug.clear_event.clr_event_gate_evidence(r2)                       # 旁证(crit=None)
     ctx.take([_gate])
     ctx.J.note("旁证(不认领条目) %s: %s" % (_gate["name"], _gate["detail"]))
-    Meter.attach(ctx.ser).enter_factory()                                    # 回厂内: 记录读回要在这儿做
+    app_ops.decoded(Meter.attach(ctx.ser).enter_factory())                                    # 回厂内: 记录读回要在这儿做
     post_ev2 = commands.read_event_row(ctx.ser, EVENT_CLR, 1)
-    ctx.take(application.mixed.clear_event.clr_event_reject_evidence((r2 or {}).get("result"), post_ev, post_ev2))
+    ctx.take(application.services_debug.clear_event.clr_event_reject_evidence((r2 or {}).get("result"), post_ev, post_ev2))
 
     # ---- 阶段五(第 5 步): 645 0x19 清最大需量 —— 按规范判, 不按固件现状判 ----
     # **尺子是规范, 不是这份固件的反汇编**:
@@ -130,15 +139,15 @@ def part_clear(ctx):
     #   30140B0A 容量 NUM_ClrDemand=0u(RecdData.h:127)。所以这两条**期望就是 FAIL**。
     #   把固件的"没做"抄成判据的"应当如此", 等于给缺陷发合格证 —— 判据的任务是把它报出来。
     def send_dmd():
-        f = commands.frame_645(DMD_CMD, DMD_DATA, addr=commands.TABLE_ADDR)
+        f = commands.frame_645(DMD_CMD, DMD_DATA, addr=p645.table_address())
         rx = exchange_bytes(ctx.ser, f, wait=WAIT_DMD, tag='clr_dmd', peer='管理芯', what='0x19 清最大需量')
         return commands.decode_645_reply(rx)
 
     dmd0 = commands.read_param_di(ctx.ser, DMD_DI, quiet=True)
-    n_dmd0 = application.mixed.event_rows.event_area_count(ctx.ser, EVENT_DMD)
+    n_dmd0 = application.services_debug.event_rows.event_area_count(ctx.ser, EVENT_DMD)
     r5 = ctx.trigger()(("line", "DLT645App.c", 3132), send_dmd, timeout=WAIT_DMD, _vars=("pFrame[9]", "pFrame[10]"), _drop=True)
     dmd1 = commands.read_param_di(ctx.ser, DMD_DI, quiet=True)
-    n_dmd1 = application.mixed.event_rows.event_area_count(ctx.ser, EVENT_DMD)
+    n_dmd1 = application.services_debug.event_rows.event_area_count(ctx.ser, EVENT_DMD)
 
     _res5 = (r5 or {}).get("result")
     _cmd5 = _res5[0] if isinstance(_res5, tuple) else None
@@ -194,9 +203,9 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "5-5 事件清零(全清抹事件块, 永久记录保留且新增, 非编程态被拒)",
-        application.mixed.clear_event.clear_event_criteria,
+        application.services_debug.clear_event.clear_event_criteria,
         name="5_5_clear_event",
         parts=[("5-5 全清段", part_clear)],
         gdb=breakpoint, banner=_banner(),

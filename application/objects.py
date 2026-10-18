@@ -2,10 +2,147 @@
 from copy import deepcopy
 from meterlib import p698
 
+OAD_CLOCK = '40000200'  # 电表日期时间值
+OAD_COMMUNICATION_ADDRESS = '40010200'  # DL/T 698.45：电能表通信地址，octet-string
+OAD_RATE_COUNT = '400C0204'  # 启用的费率数量
+OAD_DAY_PERIOD_COUNT = '400C0203'  # 每张日时段表的时段数量
+OAD_TIME_SWITCH_DATE = '40090200'  # 备用时段表约定切换时间
+OAD_ZONE_SWITCH_DATE = '40080200'  # 备用年时区表约定切换时间，date_time_s
+OAD_ZONE_COUNT = '400C0201'  # 年时区数量，unsigned
+OAD_DAY_TABLE_COUNT = '400C0202'  # 日时段表数量，unsigned
+OAD_HOLIDAY_COUNT = '400C0205'  # 公共假日数量，unsigned；允许0
+OAD_HOLIDAYS = '40110200'  # 公共假日数组；写入使用末字节指定单项
+OAD_WEEKEND_MASK = '40120200'  # 周休日特征字，bit-string(8)；本固件位0表示周休日
+OAD_WEEKEND_TABLE = '40130200'  # 周休日采用的日时段表号，unsigned
+OAD_ZONE_CURRENT = '40140200'  # 当前年时区表，array(structure(月、日、日时段表号))
+OAD_ZONE_BACKUP = '40150200'  # 备用年时区表，结构同当前表
+OAD_CURRENT = '20010200'  # 电流瞬时值
+OAD_RS485_PORTS = 'F2010200'  # DL/T 698.45：RS485端口列表，只读
+OAD_RS485_PORT = 'F2010201'  # DL/T 698.45：第1个RS485端口，只读
+OMD_RS485_CONFIGURE_PORT = 'F2017F00'  # DL/T 698.45：方法127配置RS485端口
+RS485_FUNCTION_NORMAL = 0  # RS485端口功能：正常
+RS485_FUNCTION_UPLINK = 1  # RS485端口功能：上行
+RS485_FUNCTION_DOWNLINK = 2  # RS485端口功能：下行
+RS485_FUNCTION_DISABLED = 3  # RS485端口功能：停用
+OAD_MODULES = '40310200'  # Q/ND 10902 41-2023：电能表模组列表
+OAD_MODULE_VERSIONS = '40310300'  # Q/ND 10902 41-2023：模组版本信息列表
+OAD_MODULE_VERSION = '43000300'  # Q/ND 10902 41-2023：目标模组自身版本（GET属性3）
+OAD_MODULE_OBJECTS = '44000200'  # Q/ND 10902 41-2023：目标模组的对象及访问权限列表
+OI_MODULE_CHANGE = 0x3030  # Q/ND 10902 41-2023：模块变更事件
+OAD_PENDING_EVENTS = '33200200'  # Q/ND 10902 41-2023附录A：新增上报事件OAD列表
+OAD_PLC_PORTS = 'F2090200'  # 698载波/微功率无线接口：设备对象列表，只读
+OAD_PLC_PORT = 'F2090201'  # 698载波/微功率无线接口：第1个端口，只读
+OAD_PLC_NEGOTIATION = 'F20902FD'  # Q/ND 10902 41-2023 §4.1：当前通信口速率协商参数
+OMD_PLC_CONFIGURE_PORT = 'F2098000'  # Q/ND 10902 41-2023 §4.1/表28：配置端口参数
+OAD_BLE_MODULES = 'F20B0200'  # Q/ND 10902 41-2023 表28：蓝牙模块列表，只读
+OAD_BLE_PORT = 'F20B0201'  # Q/ND 10902 41-2023 表28：蓝牙端口1
+OAD_BLE_SLAVES = 'F20B0400'  # Q/ND 10902 41-2023 表28：从设备列表
+OAD_BLE_CONNECTIONS = 'F20B0500'  # Q/ND 10902 41-2023 表28：连接信息，只读
+OAD_BLE_PARAMETERS = 'F20B0600'  # Q/ND 10902 41-2023 表28：工作参数
+OAD_BLE_LOCKS = 'F20B0700'  # Q/ND 10902 41-2023 表28：锁具列表
+OMD_BLE_RESET = 'F20B0100'  # Q/ND 10902 41-2023 表28：端口复位
+OMD_BLE_ENABLE = 'F20B0300'  # Q/ND 10902 41-2023 表28：端口授权开启
+OMD_BLE_CONFIGURE_PORT = 'F20B7F00'  # Q/ND 10902 41-2023 表28：配置端口；电表暂不支持
+OMD_BLE_CALIBRATION = 'F20B8000'  # Q/ND 10902 41-2023 表28：误差检定
+OMD_BLE_PASSWORD = 'F20B8100'  # Q/ND 10902 41-2023 表28：更新配对密码
+BLE_ENABLE_UNLIMITED = 255  # Q/ND 10902 41-2023：无限时长开启；0关闭
+BLE_PULSE_SECOND = 0  # Q/ND 10902 41-2023：秒脉冲
+BLE_PULSE_DEMAND = 1  # Q/ND 10902 41-2023：需量周期
+BLE_PULSE_RATE_SWITCH = 2  # Q/ND 10902 41-2023：时段投切
+BLE_PULSE_FORWARD_HARMONIC = 3  # Q/ND 10902 41-2023：正向谐波脉冲
+BLE_PULSE_REVERSE_HARMONIC = 4  # Q/ND 10902 41-2023：反向谐波脉冲
+BLE_PULSE_REACTIVE = 5  # Q/ND 10902 41-2023：无功脉冲
+BLE_PULSE_ACTIVE = 6  # Q/ND 10902 41-2023：有功脉冲
+BLE_PULSE_EXIT = 255  # Q/ND 10902 41-2023：退出检定模式
+BLE_POWER_4_DBM = 0  # Q/ND 10902 41-2023：4dBm档
+BLE_POWER_0_DBM = 1  # Q/ND 10902 41-2023：0dBm档
+BLE_POWER_MINUS_4_DBM = 2  # Q/ND 10902 41-2023：-4dBm档
+BLE_POWER_MINUS_8_DBM = 3  # Q/ND 10902 41-2023：-8dBm档
+BLE_POWER_MINUS_20_DBM = 4  # Q/ND 10902 41-2023：-20dBm档
+OAD_ENERGY_FORWARD_ALL_2 = '00100200'  # 正向有功电量全部槽位，2位小数属性
+OAD_ENERGY_FORWARD_ALL_4 = '00100400'  # 正向有功电量全部槽位，4位小数属性
+OAD_ENERGY_REVERSE_ALL_2 = '00200200'  # 反向有功电量全部槽位，2位小数属性
+OAD_ENERGY_REVERSE_ALL_4 = '00200400'  # 反向有功电量全部槽位，4位小数属性
+OAD_ENERGY_FORWARD_HARMONIC_ALL_2 = '02100200'  # 正向谐波电量全部槽位，2位小数属性
+OAD_ENERGY_FORWARD_HARMONIC_ALL_4 = '02100400'  # 正向谐波电量全部槽位，4位小数属性
+OAD_ENERGY_REVERSE_HARMONIC_ALL_2 = '02200200'  # 反向谐波电量全部槽位，2位小数属性
+OAD_ENERGY_REVERSE_HARMONIC_ALL_4 = '02200400'  # 反向谐波电量全部槽位，4位小数属性
+OMD_METER_CLEAR = '43000300'  # 电表清零方法
+OMD_EVENT_CLEAR_ALL = '43000500'  # 事件总清方法
+OMD_IMMEDIATE_FREEZE = '50000300'  # 瞬时冻结方法
+OMD_RELAY_OFF = '80008100'  # 远程拉闸方法
+OMD_RELAY_ON = '80008200'  # 远程合闸方法
+EVENT_CODE_OVER_CURRENT = 5  # 过流事件编号（30xx的低字节）
+EVENT_CODE_OVERLOAD = 8  # 过载事件编号（30xx的低字节）
+EVENT_CODE_POWER_LOSS = 17  # 掉电事件编号（30xx的低字节）
+EVENT_CODE_METER_CLEAR = 19  # 电表清零事件编号（30xx的低字节）
+EVENT_CODE_EVENT_CLEAR = 21  # 事件清零事件编号（30xx的低字节）
+EVENT_CODE_PROGRAMMING = 18  # 编程事件编号（30xx的低字节）
+EVENT_CODE_METERING_CHIP_FAULT = 47  # 计量芯片故障事件编号（30xx的低字节）
+EVENT_CODE_CLOCK_ERROR = 46  # 时钟故障事件编号（30xx的低字节）
+EVENT_CODE_RELAY_OFF = 31  # 拉闸事件编号（30xx的低字节）
+EVENT_CODE_RELAY_ON = 32  # 合闸事件编号（30xx的低字节）
+EVENT_CODE_RELAY_MALFUNCTION = 43  # 负荷开关误动作事件编号（30xx的低字节）
+EVENT_CODE_NEUTRAL_CURRENT = 64  # 零线电流异常事件编号（30xx的低字节）
+FREEZE_SUBCLASS_IMMEDIATE = 0  # 瞬时冻结子类号
+FREEZE_SUBCLASS_MINUTE = 2  # 分钟冻结子类号
+FREEZE_SUBCLASS_HOUR = 3  # 小时冻结子类号
+FREEZE_SUBCLASS_DAY = 4  # 日冻结子类号
+FREEZE_SUBCLASS_SETTLEMENT = 5  # 结算日冻结子类号
+FREEZE_SUBCLASS_MONTH = 6  # 月冻结子类号
+FREEZE_SUBCLASS_LADDER_SETTLEMENT = 17  # 阶梯结算冻结子类号
+DEMAND_STATISTICS_OIS = (1552, 1568, 1616, 1632, 1648, 1664)  # 需量统计类倍率适用的OI集合
+MEASUREMENT_SCALER_OIS = frozenset({8192,
+           8193,
+           8196,
+           8197,
+           8198,
+           8199,
+           8200,
+           8201,
+           8202,
+           8207,
+           8208,
+           8209,
+           8210,
+           8211,
+           8218,
+           8219,
+           8220,
+           8236,
+           8237,
+           8238,
+           8241,
+           8242,
+           10252,
+           16640,
+           16641,
+           16642,
+           16649,
+           16650})  # 支持读取单位倍率的测量/参数OI集合
+FIXED_CONVERSION_RULES = (((16408, 16409), (2, 3), -4),
+ ((16410, 16411), (2, 3), (-2, -4, None)),
+ ((16414, 16415), (2, 3), -2),
+ ((16432,), (2, 3), -1))  # 固定倍率规则：(OI集合、属性集合、倍率)
+OI_ENERGY_FORWARD = 0x0010  # 电能量对象标识
+OI_ENERGY_REVERSE = 0x0020  # 电能量对象标识
+OI_ENERGY_QUADRANT_1 = 0x0050  # 电能量对象标识
+OI_ENERGY_QUADRANT_2 = 0x0060  # 电能量对象标识
+OI_ENERGY_QUADRANT_3 = 0x0070  # 电能量对象标识
+OI_ENERGY_QUADRANT_4 = 0x0080  # 电能量对象标识
+OI_ENERGY_FORWARD_FUNDAMENTAL = 0x0110  # 电能量对象标识
+OI_ENERGY_REVERSE_FUNDAMENTAL = 0x0120  # 电能量对象标识
+OI_ENERGY_FORWARD_HARMONIC = 0x0210  # 电能量对象标识
+OI_ENERGY_REVERSE_HARMONIC = 0x0220  # 电能量对象标识
+ATTR_ENERGY_2 = 2  # 2位小数属性
+ATTR_ENERGY_4 = 4  # 4位小数属性
+ATTR_ENERGY_REMAINDER = 6  # 尾数属性
+ATTR_ENERGY_6 = 8  # 完整6位小数属性
+
+
 FREEZE_RECORD_SEQ_OAD = '20230200'
 FREEZE_RECORD_TIME_OAD = '20210200'
 ENERGY_COMBINED_4DIGIT_OAD = '00000400'
-ENERGY_FORWARD_4DIGIT_OAD = '00100400'
 FREEZE_SUBCLASS_NAME = {0: '瞬时',
  2: '分钟',
  3: '小时',
@@ -26,17 +163,12 @@ SOFTWARE_FACTORY_OAD = 'FF300300'
 SOFTWARE_APPLICATION_OAD = 'FF300400'
 SOFTWARE_VERSION_OADS = (('FF300200', '整片'), ('FF300300', '出厂区'), ('FF300400', '应用区'))
 DISPLAY_HARMONIC_OI = '0220'
-EVENT_POWER_LOSS_CODE = 17
 POWER_LOSS_RECORD_COLUMNS = ('20220200', '201E0200', '20200200')
 POWER_LOSS_RECORD_COLUMNS_EXTENDED = ('20220200', '201E0200', '20200200', '20240200', '33000200', '00102201', '00202201')
 EVENT_RECORD_COLUMNS = ('20220200', '201E0200', '20200200')
-EVENT_OVERLOAD_CODE = 8
 OVERLOAD_RECORD_COLUMNS = ('20220200', '201E0200', '20200200')
-EVENT_REVERSE_POWER_CODE = 7
 REVERSE_POWER_RECORD_COLUMNS = ('20220200', '201E0200', '20200200')
-EVENT_RELAY_FAILURE_CODE = 43
 RELAY_FAILURE_RECORD_COLUMNS = ('20220200', '201E0200', '20200200')
-EVENT_CLOCK_ERROR_CODE = 46
 CLOCK_ERROR_RECORD_COLUMNS_END = b'\x02\x00 "\x02\x00\x00  \x02\x00'
 AUTO_REPORT_CLOCK_ERROR_OAD = 808321536
 MAX_RATE_COUNT = 12
@@ -1056,66 +1188,6 @@ EVENT_DEFINITIONS = {0: {'name': '失压',
        'config': {'associated': {'oad': '30870300', 'scale': 0, 'unit': None},
                   'report': {'oad': '30870800', 'scale': 0, 'unit': None},
                   'enabled': {'oad': '30870900', 'scale': 0, 'unit': None}}}}
-EVENT_DEFINITION_OADS = {0: '30000B0A',
- 1: '30010B0A',
- 2: '30020B0A',
- 3: '30030B0A',
- 4: '30040B0A',
- 5: '30050B0A',
- 6: '30060B0A',
- 7: '30070B0A',
- 8: '30080B0A',
- 9: '30090B0A',
- 10: '300A0B0A',
- 11: '300B0B0A',
- 13: '300D0B0A',
- 14: '300E0B0A',
- 15: '300F0B0A',
- 16: '30100B0A',
- 17: '30110B64',
- 18: '30120B0A',
- 19: '30130B0A',
- 20: '30140B0A',
- 21: '30150B0A',
- 22: '30160B0A',
- 23: '30170B0A',
- 24: '30180B0A',
- 25: '30190B0A',
- 26: '301A0B0A',
- 27: '301B0B0A',
- 28: '301C0B0A',
- 29: '301D0B0A',
- 30: '301E0B0A',
- 31: '301F0B0A',
- 32: '30200B0A',
- 33: '30210B0A',
- 34: '30220B0A',
- 35: '30230B0A',
- 36: '30240B0A',
- 37: '30250B0A',
- 38: '30260B0A',
- 39: '30271D0A',
- 40: '30280B0A',
- 41: '30290B0A',
- 42: '302A0B0A',
- 43: '302B0B0A',
- 44: '302C0B0A',
- 45: '302D0B0A',
- 46: '302E0B0A',
- 47: '302F0B0A',
- 54: '30360B0A',
- 59: '303B0B0A',
- 60: '303C0B64',
- 64: '30400B0A',
- 72: '30480B0A',
- 90: '305A0B0A',
- 91: '305B0B0A',
- 92: '305C0B0A',
- 93: '305D0B0A',
- 101: '30650B0A',
- 102: '30660B0A',
- 103: '30670B0A',
- 135: '30870B0A'}
 DISPLAY_DIGIT_ATTRIBUTES = (('02', '2位'), ('04', '4位'), ('06', '尾数'), ('08', '6位'))
 BASIC_ENERGY_OADS = ('00100400',
  '00200400',
@@ -1127,30 +1199,17 @@ BASIC_ENERGY_OADS = ('00100400',
  '01200400',
  '02100400',
  '02200400')
-FREEZE_SUBCLASSES = {'瞬时冻结': (0,),
- '分钟冻结': (2,),
- '小时冻结': (3,),
- '日冻结': (4,),
- '结算日冻结': (5,),
- '月冻结': (6,),
- '约定冻结': (8, 9, 10, 11),
- '阶梯结算冻结': (17,)}
+ENERGY_NAMES = dict(zip((key[:4] for key in BASIC_ENERGY_OADS),
+    ('正向有功', '反向有功', '第一象限无功', '第二象限无功', '第三象限无功', '第四象限无功',
+     '正向基波', '反向基波', '正向谐波', '反向谐波')))
+
+FREEZE_SUBCLASSES = (0, 2, 3, 4, 5, 6, 8, 9, 10, 11, 17)  # 冻结子类整数目录
 DAY_CURRENT = ('40160201', '40160202', '40160203', '40160204', '40160205', '40160206', '40160207', '40160208')
 DAY_BACKUP = ('40170201', '40170202', '40170203', '40170204', '40170205', '40170206', '40170207', '40170208')
-CLOCK_OAD = '40000200'
-IMMEDIATE_FREEZE_OMD = '50000300'
-FREEZE_SUB = {'immed': 0, 'min': 2, 'hour': 3}
 EVENT_OCCURRENCE_OAD = 538837504
 EVENT_END_OAD = 538968576
 FREEZE_RECORD_COLUMNS = b'\x02\x00 #\x02\x00\x00 !\x02\x00'
 EVENT_RECORD_COLUMN_SELECTOR = b'\x02\x00 "\x02\x00\x00 \x1e\x02\x00'
-KNOWN_READ_REQUEST_FRAME = b'h\x17\x00C\x05\x11\x11\x11\x11\x11\x11\xa1h\x92\x05\x01\x03 \n\x00\x00\x00\x8e\xdb\x16'
-IMMEDIATE_FREEZE_SUBCLASS = 0
-MINUTE_FREEZE_SUBCLASS = 2
-HOUR_FREEZE_SUBCLASS = 3
-DAY_FREEZE_SUBCLASS = 4
-SETTLEMENT_FREEZE_SUBCLASS = 5
-LADDER_SETTLEMENT_FREEZE_SUBCLASS = 17
 
 def event_code(event):
     if type(event) is int and 0x3000 <= event <= 0x30FF:
@@ -1182,4 +1241,52 @@ def day_table_oad(number, backup=False):
         raise ValueError('日时段表号应为1～8')
     return (DAY_BACKUP if backup else DAY_CURRENT)[number - 1]
 
+
+
+
+
+def metadata_oad(oad):
+    raw = p698.oad_bytes(oad)
+    oi, attr, index = int.from_bytes(raw[:2], 'big'), raw[2] & 31, raw[3]
+    if attr in (30, 31):
+        attr = (2 if attr == 30 else 4) if oi < 0x0300 else 2
+    if oi < 0x0300 and attr in (2, 4, 6, 8) or oi in DEMAND_STATISTICS_OIS and attr in (2, 4, 6):
+        return (raw[:2] + bytes([attr + 1, 0])).hex().upper()
+    if 0x1000 <= oi < 0x2000 and attr == 2:
+        return (raw[:2] + b'\x03\x00').hex().upper()
+    if oi in MEASUREMENT_SCALER_OIS and (attr == 2 or oi == 0x2001 and attr == 4):
+        return (raw[:2] + bytes([3, index if oi == 0x202C else 0])).hex().upper()
+    if oi == 0x2010 and attr == 4:
+        return (raw[:2] + b'\x05\x00').hex().upper()
+    return None
+
+def conversion_plan(oad):
+    raw = p698.oad_bytes(oad)
+    oi, attr, index = int.from_bytes(raw[:2], 'big'), raw[2] & 31, raw[3]
+    if oi == 0x202C and attr == 2 and index == 0:
+        return ('202C0301', '202C0302')
+    if oi in DEMAND_STATISTICS_OIS and attr == 8:
+        return (-2, -4, -4) if index == 0 else {1:-2, 2:-4, 3:-4}.get(index)
+    for objects, attributes, plan in FIXED_CONVERSION_RULES:
+        if oi in objects and attr in attributes:
+            if isinstance(plan, tuple):
+                return plan if index == 0 else (plan[index - 1] if 1 <= index <= len(plan) else None)
+            return plan
+    return metadata_oad(oad)
+
+
+
+EVENT_CODE_NAME = {code: item["name"] for code, item in EVENT_DEFINITIONS.items()}
+
+EVENT_CODE_REVERSE_POWER = 7  # 功率反向事件编码
+
+
+
+
+
+
+
+
+def event_request_attr(code):
+    return EVENT_REQUEST_ATTR.get(event_code(code), 0x02)
 

@@ -68,11 +68,6 @@
       "没喂到狗的那一轮"冒充证据。⚠ 它**只降 PASS**, 不动「失败」(有 FAIL 就是有 FAIL)与
       「不构成总结论」(本次范围之外的事, 见上)。
 
-    **观察期 / 生效期**(本仓判据升级的统一两段, 不这么走的一律算未完成):
-    `PHASE_OBSERVE` —— 降级照算、照印(`新=未定论`), **退出码先不动**; 人过一遍"由绿转灰"清单,
-    逐条确认是**真的没证据**、不是判据写错。`PHASE_ENFORCE` —— 摘掉旧值, 退出码按新结论走。
-    一次性切换的后果是一轮跑完大片由绿转灰, **人分不清"改对了"还是"改崩了"**。
-
 **不许打分/百分比/覆盖率/置信度。** 这类东西一旦出现, 下一步就是拿它凑数。能说的只有
 "哪几条满足、哪几条未证、未证的缺什么"。
 """
@@ -100,14 +95,10 @@ STATUS_FAIL = "失败"
 STATUS_TBD = "未定论"
 STATUS_NO_TOTAL = "不构成总结论"
 
-# 判过→退出码: 与 `application.mixed.commands.verdict_exit` 同一套口径(PASS*→0 / FAIL*→1 / 其余→2),
+# 判过→退出码: 与 `application.services_debug.commands.verdict_exit` 同一套口径(PASS*→0 / FAIL*→1 / 其余→2),
 # 只是这边的输入是记录而不是 verdict 字符串。"不构成总结论"→0: 本次范围之内做成了。
 EXIT = {STATUS_PASS: 0, STATUS_FAIL: 1, STATUS_TBD: 2, STATUS_NO_TOTAL: 0}
 
-# ---- 判据升级的两段(见模块头 四) ----
-PHASE_OBSERVE = "观察期"     # 新判据照算照印, **退出码先不动**
-PHASE_ENFORCE = "生效期"     # 退出码按新结论走
-PHASE_DEFAULT = PHASE_ENFORCE
 
 
 def degradation(what, detail=""):
@@ -128,7 +119,7 @@ def tri_eq(*pairs):
     **任一个"值"是 `None` ⇒ 整个回 `None`** —— 不是 `False`。
 
     **为什么要有这个函数**(2026-09-11 立, 因为同一个错犯了三次):
-    本仓"读不出来"一律回 `None`(见 `application.mixed.commands.rate_trace_decode` 的 "读不出回 None 而不是 0
+    本仓"读不出来"一律回 `None`(见 `application.services_debug.commands.rate_trace_decode` 的 "读不出回 None 而不是 0
     —— 免与『真值就是 0』混")。但拿 `None` 去 `==` 会**当场变 `False`**, 于是
     **一次读取失败被记成"固件的值不对"**, 报出来还带着编好的理由。三次现场:
       · `rate_fallback_evidence` 的 ④b 判读 —— 镜像读回 `None`, 记成"越界值被留下了(守卫没拦)",
@@ -334,17 +325,12 @@ def decide(criteria, records, obs, skipped=(), degradations=()):
     return (STATUS_TBD, "%s; 未证: %s" % (cnt, "、".join(c["no"] for c in tbd)), cs, ls)
 
 
-def render(title, criteria, records, obs, skipped=(), notes=(), degradations=(),
-           phase=PHASE_DEFAULT):
+def render(title, criteria, records, obs, skipped=(), notes=(), degradations=()):
     """→ 给人读的汇总行(list[str])。**"总"那行只在两种观测都在范围内时才出现**(用户 2026-09-10 定:
     只做一种观测时不报"总成功" —— 那种情况下根本没有"总"这个量)。
 
-    `phase=PHASE_OBSERVE` ⇒ 照印新结论, 但**多打一行**把"旧=X 新=Y"并列出来(见模块头 四)。
-    判据升级必须先"变红"再"变绿": 人要能一眼看出这一轮**哪些结论因为降级变了**, 而不是
-    等退出码突然从 0 变成 2 才发现。
     """
     status, reason, cs, ls = decide(criteria, records, obs, skipped, degradations)
-    legacy = decide(criteria, records, obs, skipped)[0] if degradations else status
     mark = {"满足": "[满足]", STATUS_FAIL: "[失败]", "未证": "[未证]"}
     out = ["== %s | 本次范围: %s ==" % (title, "+".join(obs) or "(无)")]
     for t in notes:
@@ -413,12 +399,7 @@ def render(title, criteria, records, obs, skipped=(), notes=(), degradations=(),
                    % len(degradations))
         for d in degradations:
             out.append("          · %s —— %s" % (d.get("what"), d.get("detail")))
-        if phase == PHASE_OBSERVE:
-            # 观察期: 结论照新算、照印, 退出码先不动。这行是人过"由绿转灰"清单的依据。
-            out.append("   [降级] **观察期**: 旧=%s 新=%s(退出码暂按旧值 %d; 生效期后为 %d)"
-                       % (legacy, status, EXIT[legacy], EXIT[status]))
-        else:
-            out.append("   [降级] 生效期: 有降级 ⇒ 不报「通过」(退出码 %d)" % EXIT[status])
+        out.append("   [降级] 有降级时不报通过，退出码 %d" % EXIT[status])
     if status == STATUS_NO_TOTAL:
         # **只做一种观测时没有"总成功"可言**(用户 2026-09-10 定) ⇒ 这里不打"总:"那行。
         out.append("   ── 本次不构成总结论(%s) —— **不代表本子项证完**" % reason)
@@ -438,7 +419,7 @@ class Judge:
         return J.exit_code()
     """
 
-    def __init__(self, title, criteria, obs=(SERIAL,), skipped=(), phase=PHASE_DEFAULT):
+    def __init__(self, title, criteria, obs=(SERIAL,), skipped=()):
         self.title = title
         self.criteria = dict(criteria)
         self.obs = tuple(obs)
@@ -446,7 +427,6 @@ class Judge:
         self.records = []
         self.notes = []
         self.degradations = []      # 会话层的降级(见模块头 四) —— **不是**证据, 不进 records
-        self.phase = phase
         self._verdict_sent = False  # 本次跑的 `verdict` 事件发过没有(见 `exit_code`: 一次跑只发一条)
 
     def note(self, text):
@@ -492,48 +472,19 @@ class Judge:
         return decide(self.criteria, self.records, self.obs, self.skipped,
                       self.degradations)[0]
 
-    def status_without_degradations(self):
-        """**不算降级**的结论 —— 观察期打"旧=X"那一栏要用它(见模块头 四)。"""
-        return decide(self.criteria, self.records, self.obs, self.skipped)[0]
-
     def exit_code(self):
-        """→ 0/1/2。观察期按**旧**结论给码(判据升级的两段, 见模块头 四)。
-
-        **本次跑唯一发 `verdict` 事件的地方**(见函数里那段注释)。
-        """
-        # 观察期按**旧**结论给码 ⇒ 那一路算的是"不带降级"的结论(见模块头 四)。这里自己把
-        # "喂给判定的是哪些降级"挑出来、**只算一次 `decide`**: 事件里那几个字段必须与返回的码
-        # **同源**。分两次算(先 `status()` 拿码、再 `decide()` 掏理由与计数)是同一个判定被实现两遍,
-        # 哪天优先级改了一处、另一处不响 —— 那正是本仓反复治理的那类错。
-        dgs = [] if (self.phase == PHASE_OBSERVE and self.degradations) else self.degradations
-        status, reason, cs, _ = decide(self.criteria, self.records, self.obs, self.skipped, dgs)
+        """按本次结论返回 0/1/2，并且只发送一次 verdict 事件。"""
+        status, reason, cs, _ = decide(self.criteria, self.records, self.obs,
+                                       self.skipped, self.degradations)
         code = EXIT[status]
-        # ---- `verdict` 事件: 结论**已经定下来、且只走一次**的那一处(第二路输出, 见 events 模块头) ----
-        # 为什么是这里而不是 `decide()`: `decide()` 是**纯函数**, 被 `status()` /
-        # `status_without_degradations()` / `render()` 反复调用, emit 放进它一次跑要发好几条 ——
-        # 而"一次跑恰好一条结论"正是这一路存在的理由。这里是脚本收尾取码的那一步: 到这儿
-        # `phase` 与降级的影响都已经算进去了, 发出来的就是**返回的那个码对应的那个结论**。
-        # ⚠ 为什么还要 `_verdict_sent` 兜一道(**别删**): `application.mixed.trial` 收尾**连调两次**
-        #   `exit_code()`(它先打"退出码: N"那一行、再 return 同一个码), 于是"emit 放在这个函数里"
-        #   并不等于"只走了一次"。这与本仓反复治理的"以为只走一次、实际走了两次"是同一类错,
-        #   故用实例上的标志钉死, 不指望调用方只调一次。
-        # 降级要报**两个**数, 不许只报一个(**2026-09-17 改的**, 原来只报参与判定的那个):
-        #   `degradations`         = 本次跑**真有几处**降级 —— 这是"这轮干不干净"的唯一答案。
-        #   `degradations_counted` = 其中喂进这次判定的条数(观察期按旧结论给码 ⇒ 0)。
-        #   早先只报后者, 于是**观察期**跑出 `degradations: 0`, 而同时人读日志的 `[降级]` 块里
-        #   明明躺着两条 —— 机器记录里出现一句平白的假话("这轮没降级"), 正是本次要治的那类病
-        #   (见 events 模块头: 记成"什么都没发生"比不记更坏)。两个数都不与 status/exit_code 冲突:
-        #   "码 0"的来历是 `phase` 这个字段说清的, 不是靠把降级条数抹成 0 来遮。
         if not self._verdict_sent:
             self._verdict_sent = True
-            events.emit("verdict", title=self.title, status=status, exit_code=code, reason=reason,
-                    phase=self.phase,
-                    degradations=len(self.degradations),
-                    degradations_counted=len(dgs),
-                    counts={k: sum(1 for c in cs if c["state"] == k)
-                            for k in ("满足", STATUS_FAIL, "未证")})
+            events.emit("verdict", title=self.title, status=status, exit_code=code,
+                        reason=reason, degradations=len(self.degradations),
+                        counts={k: sum(c["state"] == k for c in cs)
+                                for k in ("满足", STATUS_FAIL, "未证")})
         return code
 
     def summary(self):
         return render(self.title, self.criteria, self.records, self.obs, self.skipped, self.notes,
-                      self.degradations, self.phase)
+                      self.degradations)

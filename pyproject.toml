@@ -7,7 +7,7 @@
 #
 # 它跟 `machine/` 的分工(别混):
 #   本文件 = "这个**软件**依赖什么" —— 换谁开发、换哪台机器都一样, 进版本库。
-#   machine/ = "这**台**机器的条件" —— COM 口、J-Link SN、gdb 装在哪, 换机器要改。
+#   machine/ = "这**台**机器的条件" —— J-Link SN、gdb 装在哪, 换机器要改。
 # ⚠ 原先挂在 machine/win11_c07751.py 的 PY_PACKAGES 是把这两件事按错了轴: 那几个包每台机器都一样,
 #   从来不是"换机器要改的值"。2026-09-20 挪到这儿, machine 那边删掉。
 
@@ -52,7 +52,7 @@ install = ["zstandard"]        # 只有 scripts/_install_gdb.py 解 MSYS2 包时
 # 下面的显式映射就是把这七个一起装出来 —— 装完以后满仓那七十多处
 # `while not os.path.isdir(os.path.join(_p, "src"))` 的路径引导样板就能删了。
 [tool.setuptools]
-packages = ["common", "discover", "meterlib", "swdbg", "project", "machine", "application", "application.mixed"]
+packages = ["common", "discover", "meterlib", "swdbg", "project", "machine", "application", "application.meter", "application.services", "application.debug", "application.services_debug"]
 
 [tool.setuptools.package-dir]
 common      = "src/common"
@@ -62,7 +62,10 @@ swdbg       = "src/swdbg"
 project     = "project"
 machine     = "machine"
 application = "application"
-"application.mixed" = "application/mixed"
+"application.meter" = "application/meter"
+"application.services" = "application/services"
+"application.debug" = "application/debug"
+"application.services_debug" = "application/services_debug"
 
 # ⚠ scripts/ 有意**不装**: 那里全是"在仓里跑"的动作入口(_check_*.py / _init_meter.py /
 #   _probe_all.py / _restore_all.py / watch_runner.py), 不是库。装成包反而给了它一个

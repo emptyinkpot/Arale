@@ -31,7 +31,7 @@ import importlib
 # 名字 → 子模块。对外仍可 `from swdbg import Probe`, 但只有真用到才去 import 那个子模块。
 _LAZY = {
     "Probe": "probe", "ProbeError": "probe",
-    "SN": "probe", "DEVICE": "probe", "IFACE": "probe", "SPEED": "probe", "DHCSR": "probe",
+    "DEVICE": "probe", "IFACE": "probe", "SPEED": "probe", "DHCSR": "probe",
     # 二级通路: 断点级白盒(停核 + 读局部量 + 受控注入)。与 probe 并列, 不是替代 —— 能不停核
     # 解决的判据一律走 probe; 只在"要停在某文件:行才成立"时用它。见 breakpoint 文件头。
     "Session": "breakpoint", "Hit": "breakpoint", "GdbError": "breakpoint", "session": "breakpoint",

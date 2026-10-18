@@ -26,7 +26,7 @@ AA80 语义铁律
 
 依赖方向
 --------
-本文件只 import `common.*` 与 `meterlib.p645` —— **不 import `application.mixed.commands`**(那是它的使用者,
+本文件只 import `common.*` 与 `meterlib.p645` —— **不 import `application.services_debug.commands`**(那是它的使用者,
 不是它的下层)。反向 import 会成环: commands 要用本簇, 本簇又要用 commands。
 """
 from meterlib.transport import exchange_bytes
@@ -37,7 +37,6 @@ from swdbg import elf as elfsym
 from swdbg import resolve as varresolve
 from common.loglabel import opout
 
-from common.snapdiff import aa80_snap_diff
 from meterlib.p645 import read_aa80_645, decode_645_reply, abs_to_aa80, AA80_MAX_LEN
 
 P = profile.Proxy()
@@ -119,7 +118,7 @@ def watch_vars(ser, names, tag="vars", wait=2.0):
 
 
 def named_blocks(*names, clamp=None):
-    """变量名 → [(name, 绝对addr, size)] 供 aa80_ram_snapshots/aa80_snap_diff.
+    """变量名 → [(name, 绝对addr, size)] 供 aa80_ram_snapshots.
     地址/长度按名解析(见 _pvar_addr)。
     脚本只给变量名、不摸地址; 结算等"绝不能碰的稳定态"变量在画像里登记 role=stable,
     保证 bench 无 .out 也能定址校表。解析缺失 → 跳过并打印。纯解析, 不碰串口.

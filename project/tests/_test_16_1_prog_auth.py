@@ -1,3 +1,4 @@
+from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
 """在证什么: 厂外写第1结算日 == 被权限判定打回 —— 停在写参量的**拒绝点** `DLT645App.c:1548`
   (`return ER_PSWD`, 该行只有被拒那一支到得了), 且那一趟**没走到写库位置**、两条事件口都不新增;
@@ -13,7 +14,15 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=7; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
 from application.meter import Meter
-from application.mixed.test_imports import *    # 公共 import 表: 见 application/mixed/test_imports.py(库那侧调整只改那一处)
+from common import judge
+from application import execution
+from application.services_debug import commands
+from project import CURRENT
+from swdbg import breakpoint
+from swdbg import gdbinit
+import application.services_debug.energy
+import application.services_debug.program
+import application.services_debug.softver
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
 WAIT = 3.0                     # 每次记录读回 / 写参应答的单次等待
@@ -47,9 +56,9 @@ def _add(J, label, ok, why, crit, obs=judge.SERIAL, falsify=None, trig=None):
 
 def _stop_unproven(ctx, why):
     """半途中止的统一收场: 条目一次记全(`ok=None`) → 出声 → 停住(退 2, 不是失败)。"""
-    ctx.J.extend(application.mixed.energy.unproven_records(ENTRIES_ALL, why))
+    ctx.J.extend(application.services_debug.energy.unproven_records(ENTRIES_ALL, why))
     ctx.J.note("16-1 权限/记录段: 半途中止(这一次没做成) —— %s" % why)
-    raise trial.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
+    raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
 
 
 def part_auth(ctx):
@@ -88,16 +97,16 @@ def part_auth(ctx):
         _stop_unproven(ctx, "读第1结算日无应答(d0 不可得)⇒ 写参的载体都没确认住")
     d0 = bd[1]
     alt = d0 + 1 if d0 < 31 else d0 - 1
-    t0 = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
-    pre = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
-    pre_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
+    t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
+    pre = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT, 1, wait=WAIT)
+    pre_sub = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT_SUB, 1, wait=WAIT)
     print("   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
           % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")))
 
     w_free = {}
     try:
         # ============ 厂外那两趟(① ②a) ============
-        vf = Meter.attach(ser).exit_factory()
+        vf = app_ops.decoded(Meter.attach(ser).exit_factory())
         if vf is not True:
             _add(J, "厂外写参停在权限拒绝点 %s:%d" % ("DLT645App.c", 1548), None,
                  "645 0x1F 未受理(verdict=%s)⇒ 厂外那一趟没做成" % vf,
@@ -168,8 +177,8 @@ def part_auth(ctx):
         # ============ 回厂内读回: 两条口都不新增(②b) ============
         # ⚠ 必须**回厂内之后**才读(厂外读一律被 DAR=20 打回, 拿"没读到"当"没新增"是假通过)。
         ctx.enter_factory()
-        post = commands.read_event_row(ser, application.mixed.program.PROG_EVENT, 1, wait=WAIT)
-        post_sub = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
+        post = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT, 1, wait=WAIT)
+        post_sub = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT_SUB, 1, wait=WAIT)
         a1, y1 = commands.event_advanced(post, pre, t0)
         a2, y2 = commands.event_advanced(post_sub, pre_sub, t0)
         _add(J, "厂外写参之后两条事件口都不新增",
@@ -213,13 +222,13 @@ def part_auth(ctx):
                  ("写参本身没被受理(应答=%s)⇒ 触发没发生, 本条没做成" % w_res.get("v")),
                  crit="③", obs=judge.DEBUG,
                  falsify="写参被受理而固件不走 `Recd_Program`(或落库前 return)⇒ 不停在 %s:%d" % ("TaskRecord.c", 824))
-            nonnull = (all(application.mixed.program.nn(v) for v in _vals.values()) if _vals else None)
+            nonnull = (all(application.services_debug.program.nn(v) for v in _vals.values()) if _vals else None)
             _add(J, "Recd_Program 入参非空(pOper 操作者 / pDIs 参数项)", nonnull,
                  "读到 %s" % (_vals or "没停到, 入参没读到"), crit="④", obs=judge.DEBUG,
                  falsify="固件把空操作者/空参数项传进 Recd_Program(丢掉入参)⇒ 两个指针里出现 0")
 
         # ============ 厂内写之后『结算日编程』口 +1(⑤) ============
-        post_alt = commands.read_event_row(ser, application.mixed.program.PROG_EVENT_SUB, 1, wait=WAIT)
+        post_alt = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT_SUB, 1, wait=WAIT)
         trig_ok = (w_res.get("v") == "PASS")
         a3, y3 = commands.event_advanced(post_alt, post_sub, t0)
         _add(J, "『结算日编程』口 301A0B0A 厂内写之后序号 +1", a3 if trig_ok else None,
@@ -243,15 +252,15 @@ def part_auth(ctx):
                  % (w2, (v2[1] if v2 else None), alt), crit=None, obs=judge.SERIAL)
 
     # ---- 收尾: 把台面交回厂外态(本项起点也是厂外; 需要厂内的那几步已经做完) ----
-    Meter.attach(ser).exit_factory()
+    app_ops.decoded(Meter.attach(ser).exit_factory())
 
     # ============ 软件标识(⑥) ============
-    tsv = Meter.attach(ser).read_clock(chip='管理芯', timeout=WAIT, quiet=True)
-    sv = application.mixed.softver.sv_read_698_ver(ser, wait=WAIT)
+    tsv = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
+    sv = application.services_debug.softver.sv_read_698_ver(ser, wait=WAIT)
     _add(J, "698 读 0xFF3005(内部软件版本) 正文 == 本机发布标识",
-         None if sv is None else (sv == application.mixed.softver.SV_ID),
+         None if sv is None else (sv == application.services_debug.softver.SV_ID),
          ("读到「%s」, 本机发布标识「%s」%s"
-          % (sv, application.mixed.softver.SV_ID, "" if sv == application.mixed.softver.SV_ID else " —— **不等**"))
+          % (sv, application.services_debug.softver.SV_ID, "" if sv == application.services_debug.softver.SV_ID else " —— **不等**"))
          if sv is not None else "没读回(或形态对不上两种封装)⇒ 本条没做成",
          crit="⑥",
          falsify="固件返回的版本串与本机发布标识不一致(填错/截断/取自别的区)⇒ 逐字节不等")
@@ -266,9 +275,9 @@ def _banner():
 
 
 if __name__ == "__main__":
-    raise SystemExit(trial.run_subitem(
+    raise SystemExit(execution.run_subitem(
         "16-1 参数设置权限(厂外写被拒停拒绝点、厂外不落记录、厂内写落一条、入参、软件标识)",
-        application.mixed.program.prog_auth_criteria,
+        application.services_debug.program.prog_auth_criteria,
         name="16_1_prog_auth",
         parts=[("16-1 权限/记录段", part_auth)],
         gdb=breakpoint, banner=_banner(),

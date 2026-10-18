@@ -4,9 +4,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
-import machine
 from common import runlog
 from common.console import ensure_utf8_stdout
+from application import operations as app_ops
+from application import services as app_flows
 from application.meter import Meter
 
 
@@ -21,27 +22,32 @@ def main():
     with Meter() as meter:
         state = None
         try:
-            print('进入厂内：', meter.enter_factory(), flush=True)
-            state = meter.snapshot(chips=(), parameters=tuple(('管理芯', item[1]) for item in combinations))
+            entered = app_ops.decoded(app_flows.observe(meter.enter_factory())) is True
+            print('进入厂内：', entered, flush=True)
+            if not entered:
+                raise RuntimeError('未确认进入厂内模式，停止后续修改')
+            state = app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=(), parameters=tuple(('管理芯', item[1]) for item in combinations))))["data"]
             print('原组合规则：', state['parameters'], flush=True)
-            print('当前电量原始类型和值：', meter.read_batch([oi + '0401' for oi in base]), flush=True)
-            print('当前电量：', meter.read_values([oi + '0401' for oi in base]), flush=True)
+            print('当前电量原始类型和值：', app_flows.observe(app_ops.read_raw_values(meter, [oi + '0401' for oi in base]))['data'], flush=True)
+            print('当前电量：', app_ops.value_map(app_flows.observe(app_ops.read_values(meter, [oi + '0401' for oi in base]))), flush=True)
             for name, parameter, oi, sources, modes in combinations:
                 for mode in modes:
                     try:
                         target = (4, (8, bytes([int(f'{mode:08b}'[::-1], 2)])))
-                        print(name, parameter, '写入=', target, 'DAR=', meter.write(parameter, target), flush=True)
-                        print(name, parameter, '回读=', meter.read(parameter), flush=True)
+                        print(name, parameter, '写入=', target, 'DAR=', app_ops.require(app_flows.observe(app_ops.operation(meter, 'write', parameter, target)))['dar'], flush=True)
+                        print(name, parameter, '回读=', app_ops.require(app_flows.observe(app_ops.operation(meter, 'read', parameter)))['raw'], flush=True)
                         oads = [src + attr for src in sources + (oi,) for attr in ('0401', '0601')]
-                        print(name, '基础及组合电量原始类型和值：', meter.read_batch(oads), flush=True)
-                        print(name, '基础及组合电量：', meter.read_values(oads), flush=True)
+                        print(name, '基础及组合电量原始类型和值：', app_flows.observe(app_ops.read_raw_values(meter, oads))['data'], flush=True)
+                        print(name, '基础及组合电量：', app_ops.value_map(app_flows.observe(app_ops.read_values(meter, oads))), flush=True)
                     except (ValueError, TimeoutError, RuntimeError) as exc:
                         print(name, '读取异常：', type(exc).__name__, str(exc), flush=True)
         finally:
-            if state is not None:
-                for label, _, detail in meter.restore(state):
-                    print('恢复回读：', label, detail, flush=True)
-            print('退出厂内：', meter.exit_factory(), flush=True)
+            try:
+                if state is not None:
+                    for row in app_flows.observe(app_flows.restore_state(meter, state))["data"]:
+                        print('恢复回读：', row, flush=True)
+            finally:
+                print('退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True)
 
 
 if __name__ == '__main__':

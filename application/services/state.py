@@ -1,0 +1,110 @@
+"""电表运行状态的快照和恢复服务。"""
+import time
+from datetime import timedelta
+from application import meter as clocks, operations as op, freezes as freeze_services
+from .common import _date
+
+
+def read_timetag(meter, *, chip='管理芯', timeout=3.0, quiet=False):
+    step = clocks.read_clock(meter, chip=chip, timeout=timeout, quiet=quiet)
+    if op.failed(step) or step['decoded'] is None:
+        return op.collection(None, [step], stopped=True, reason='未取得时间标签所需表钟')
+    return op.collection((step['decoded'], (1, 1)), [step])
+
+
+def snapshot_state(meter, *, chips=('计量芯', '管理芯'), parameters=(), freezes=(), timeout=3.0, quiet=True):
+    state = dict(started=time.monotonic(), clocks={}, parameters=[], freezes=[])
+    steps = []
+    for chip in chips:
+        step = clocks.read_clock(meter, chip=chip, timeout=timeout, quiet=quiet)
+        steps.append(step)
+        if op.failed(step) or step['decoded'] is None:
+            return op.collection(state, steps, stopped=True, reason='保存表钟失败')
+        state['clocks'][chip] = step['decoded']
+    for chip, address in parameters:
+        step = op.operation(meter, 'read', address, chip=chip, timeout=timeout, quiet=quiet)
+        steps.append(step)
+        if op.failed(step) or step['raw'] == (0, None):
+            return op.collection(state, steps, stopped=True, reason='保存参数失败')
+        state['parameters'].append(dict(chip=chip, oad=step['address'], value=step['raw']))
+    for chip, sub in freezes:
+        step = freeze_services.read_config(meter, sub, chip=chip, timeout=timeout, quiet=quiet)
+        steps.append(step)
+        if op.failed(step) or step['decoded'] is None:
+            return op.collection(state, steps, stopped=True, reason='保存冻结配置失败')
+        state['freezes'].append(dict(chip=chip, subclass=sub, entries=step['decoded']))
+    return op.collection(state, steps)
+
+
+def parameter(state, chip, oad):
+    return next(row['value'] for row in state['parameters'] if row['chip'] == chip and row['oad'] == oad)
+
+
+def restore_state(meter, state, *, chips=None, timeout=3.0, quiet=True):
+    """逐项继续恢复；返回设置、回读及差值，不加入通过标志。"""
+    rows, steps = [], []
+    failed = False
+
+    def attempt(row, key, func):
+        nonlocal failed
+        try:
+            result = row[key] = func()
+            if 'steps' in result:
+                steps.extend(result['steps'])
+                failed |= result['stopped'] or any(op.failed(s) for s in result['steps'])
+            else:
+                steps.append(result)
+                failed |= op.failed(result)
+            return result
+        except Exception as exc:
+            # 清理阶段继续处理其余项目，异常属于该行，不能丢失先前应答。
+            row[key] = None
+            row.setdefault('errors', []).append(dict(stage=key, type=type(exc).__name__, message=str(exc)))
+            failed = True
+            return None
+
+    for item in state.get('parameters', []):
+        row = dict(kind='parameter', original=item)
+        rows.append(row)
+        attempt(row, 'write', lambda: op.operation(meter, 'write', item['oad'], item['value'], chip=item['chip'], timeout=timeout, quiet=quiet))
+        read = attempt(row, 'readback', lambda: op.operation(meter, 'read', item['oad'], chip=item['chip'], timeout=timeout, quiet=quiet))
+        row['readback_equal'] = read['raw'] == item['value'] if read and not op.failed(read) else None
+        failed |= row['readback_equal'] is not True
+    for item in state.get('freezes', []):
+        row = dict(kind='freeze', original=item)
+        rows.append(row)
+        attempt(row, 'result', lambda: freeze_services.write_config(meter, item['subclass'], item['entries'], chip=item['chip'], timeout=timeout, quiet=quiet))
+    for chip, original in state.get('clocks', {}).items():
+        if chips is not None and chip not in chips:
+            continue
+        row = dict(kind='clock', chip=chip, target=None, write=None, readback=None, gap_seconds=None)
+        rows.append(row)
+        try:
+            target = _date(original) + timedelta(seconds=int(time.monotonic() - state['started']))
+            row['target'] = str(target)
+        except Exception as exc:
+            row['errors'] = [dict(stage='target', type=type(exc).__name__, message=str(exc))]
+            failed = True
+            continue
+        attempt(row, 'write', lambda: clocks.set_clock(meter, target, chip=chip, timeout=timeout, quiet=quiet))
+        read = attempt(row, 'readback', lambda: clocks.read_clock(meter, chip=chip, timeout=timeout, quiet=quiet))
+        if read and not op.failed(read) and read['decoded']:
+            try:
+                row['gap_seconds'] = (_date(read['decoded']) - target).total_seconds()
+            except Exception as exc:
+                row.setdefault('errors', []).append(dict(stage='gap_seconds', type=type(exc).__name__, message=str(exc)))
+                failed = True
+        else:
+            row.setdefault('errors', []).append(dict(stage='gap_seconds', message='未取得有效恢复后表钟'))
+            failed = True
+    return op.collection(rows, steps, stopped=failed, reason='部分恢复失败，详情见逐项应答及errors' if failed else None)
+
+
+def write_parameter(meter, oad, value, *, chip='管理芯', timetag=None, timeout=3.0, quiet=False):
+    write = op.operation(meter, 'write', oad, value, chip=chip, timetag=timetag, timeout=timeout, quiet=quiet)
+    if op.failed(write):
+        return op.collection(dict(write=write, readback=None), [write], stopped=True, reason='参数写入失败')
+    read = op.operation(meter, 'read', oad, chip=chip, timeout=timeout, quiet=quiet)
+    stopped = op.failed(read) or read['raw'] != value
+    return op.collection(dict(write=write, readback=read), [write, read], stopped=stopped,
+                         reason='参数回读失败或不一致' if stopped else None)

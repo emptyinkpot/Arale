@@ -18,7 +18,7 @@ swd已经合并成三个常用函数，
 ### swd自动调试原理 
 
 `.out` 文件里带着符号地址和源码行号，本机的 Python 库就靠它来定址。
-读的时候分两种情况：**不用停核的**，走 `swdbg/probe`，由它自动认出该用哪一支探针，再用 SWD 发起 AHB-AP 背景访问（J-Link 那一端走 pylink-square，CMSIS-DAP 那一端走 pyOCD）；**要停核或者要读局部变量的**，走 gdb-multiarch，经 gdbserver 从同一条 SWD 下发断点和读写命令（同样按端：J-Link 端起 `JLinkGDBServerCL`，CMSIS-DAP 端起 `pyocd gdbserver`）。不管走哪条路，结果最后都收敛到同一套 Python API：定址看 `common.varresolve`，判据看 `common.judge`，白盒读看 `meterlib.cmd_bank`。再往上，由 `project/tests/_test_*.py` 把发帧、观测、判据串成一次子项运行，最后给出**通过、失败、未定论**三种结论。
+读的时候分两种情况：**不用停核的**，走 `swdbg/probe`，由它自动认出该用哪一支探针，再用 SWD 发起 AHB-AP 背景访问（J-Link 那一端走 pylink-square，CMSIS-DAP 那一端走 pyOCD）；**要停核或者要读局部变量的**，走 gdb-multiarch，经 gdbserver 从同一条 SWD 下发断点和读写命令（同样按端：J-Link 端起 `JLinkGDBServerCL`，CMSIS-DAP 端起 `pyocd gdbserver`）。不管走哪条路，结果最后都收敛到同一套 Python API：定址看 `swdbg.elf`，判据看 `common.judge`，白盒读看 `meterlib.watch`。再往上，由 `project/tests/_test_*.py` 把发帧、观测、判据串成一次子项运行，最后给出**通过、失败、未定论**三种结论。
 
 Cortex-M 内核里有一个叫 **FPB（Flash Patch and Breakpoint）** 的硬件单元，专门负责指令断点，监视点靠的是 **DWT（Data Watchpoint and Trace）** 单元。GDB 自己不碰硬件，它把「在地址 X 下断点」这类高层命令交给 gdbserver，再由探针通过 SWD 去配置 FPB/DWT —— 管这事的软件（gdbserver）与硬件（探针）**两端各有一套，但对上层的接口是同一套**。
 ```
@@ -38,53 +38,108 @@ FPB（断点硬件） / DWT（监视点硬件）
 
 ### 编排层的边界与顺序
 
-编排层在 `common.orchestrator.Plan`，不是 `swdbg`。`swdbg` 只负责探针、SWD、GDB、FPB 和 DWT；`meterlib` 只负责串口协议；测试步骤通过 `common.trial.Ctx` 使用这两类能力。`Plan` 只声明顺序，并复用 `common.trial.run_subitem` 的既有资源生命周期：
+编排层就是每个 `project/tests/_test_*.py` 或 `project/tests_com/_test_*.py` 的独立脚本。`swdbg` 只负责探针、SWD、GDB、FPB 和 DWT；`meterlib` 只负责串口协议；测试步骤通过 `application.execution.Ctx` 使用这两类能力。脚本直接调用 `application.execution.run_subitem` 管理资源生命周期：
 
 ```text
 打开串口 -> 按需打开一次 GDB/SWD 会话 -> 执行步骤 -> 关闭调试会话
 -> 执行收尾步骤 -> 关闭串口 -> 输出 Judge/日志/退出码
 ```
 
-新测试可以这样写，旧的 `trial.run_subitem(...)` 写法继续有效：
+脚本的正式入口写法如下：
 
 ```python
-from common.orchestrator import Plan
+from application import execution
 
-PLAN = (Plan("示例", cmd_bank.example_criteria, name="example", gdb=breakpoint)
-        .step("串口与白盒观测", run_step)
-        .cleanup("恢复台面", cleanup_step))
+if __name__ == "__main__":
+    raise SystemExit(execution.run_subitem(
+        "示例", example_criteria, name="example",
+        parts=[("串口与白盒观测", run_step)],
+        cleanup=cleanup_step, gdb=breakpoint))
 
 if __name__ == "__main__":
     raise SystemExit(PLAN.run())
 ```
 
-`Plan` 不持有串口或探针对象，也不自行枚举、连接、断开设备；步骤回调才调用所属层的 API。这保证了串口和 SWD 的依赖方向不会倒置，也保证旧脚本的收尾顺序不变。
+脚本自身只声明本项目的步骤、判据和收尾函数；串口、探针、日志与退出码由 `application.execution` 统一处理。这样每个项目脚本保持独立，公共运行机制仍在 application 层。
+
+### 当前代码结构
+
+```text
+src/meterlib/                协议帧、APDU、AXDR、安全报文及协议会话
+application/meter/          通用电表操作
+application/debug/          通用 GDB/SWD 操作
+application/services/       组合电表业务
+application/services_debug/ 电表与 GDB/SWD 组合业务
+application/objects.py      对象标识与转换规则
+application/result.py       返回类型及业务日志
+application/execution.py      测试运行器、日志、判定与资源收尾
+application/debug/bench.py   串口与 SWD 台面体检
+application/services_debug/catalog.py  帧目录与命令行
+project/tests/              调试测试入口
+project/tests_com/          串口测试入口
+```
+
+电量、事件、冻结及通信领域接口直接放在 application 对应模块。调用方使用正式模块路径，
+删除旧目录、旧函数名、参数适配及转发入口。application 不依赖 project。
+命令行目录使用 `python -m application.services_debug.catalog`。
 
 ### 串口698接口
 
 现有文件分工：`src/meterlib/transport.py` 负责选口、打开串口和字节收发；
-`src/meterlib/p698.py` 集中维护698帧、APDU、数据类型、安全报文和对象定义；
+`src/meterlib/p698.py` 集中维护698帧、APDU、数据类型和安全报文；
+`application/objects.py` 集中维护业务OI/OAD/OMD、事件记录列和倍率规则；
 `src/meterlib/session.py` 负责芯片地址、事务匹配、分帧、分页和安全会话；
-`application/meter.py` 的 `Meter` 提供当前量、冻结、倍率、费率槽、认证与参数恢复接口。
-冻结、事件、费率的工具分别在 `application/freezes.py`、`events.py`、`configs.py`。
+`application/meter/__init__.py` 的 `Meter` 保留会话、逻辑地址、厂内状态和认证入口。
+表钟、费率、清零和拉合闸集中在 `application/meter/__init__.py` 的模块函数；
+电量、冻结和事件分别放在 `energy.py`、`freezes.py`、`events.py`，通信扩展保留独立模块。
+通用读写与换算执行在 `application/operations.py`；定义和规则在 `objects.py`；
+通用返回类型、自动日志在 `result.py`；跨领域的跨时刻采集、快照和恢复在 `application/services/`。
+`energy.read_energy_comparison` 直接返回各槽2位、4位、尾数、组合值及两芯总槽差值，保留来源和原帧。
+已进入 `runlog.run` 时业务结果自动写入JSONL，与底层原帧通过事务编号关联。
+全部接口的参数、返回值和迁移清单见 [串口业务库接口](资料/串口业务库接口.md)。
+
+离线回归入口：`python scripts/check_698_protocol.py` 检查协议及业务服务；
+`python -B scripts/check_meter_migration.py` 检查旧调用迁移、拒绝应答和异常收尾；
+`python scripts/check_runlog.py` 检查日志保存。以上检查使用模拟通信或本地回环。
 
 ```python
-import machine
 import project  # 从meta.json装载本表地址和调试环境
 from application.meter import Meter
 from meterlib import p698
+from application import objects, operations, freezes
 
 with Meter() as meter:
-    oad = p698.energy_oad(p698.OI_ENERGY_FORWARD, p698.ATTR_ENERGY_4, 1)
+    oad = p698.compose_oad(objects.OI_ENERGY_FORWARD, objects.ATTR_ENERGY_4, 1)
     tag, raw = meter.read(oad)
-    values = meter.read_values([oad])
-    rows = meter.read_record(2, (oad,), pos=1)
+    values = operations.read_values(meter, [oad])
+    rows = freezes.read_record(meter, 2, (oad,), pos=1)
+    # values为Collection，rows为Operation；原始应答和帧保存在各结果中。
 ```
 
+串口默认参数由 `transport.py` 统一提供：9600bps、8数据位、偶校验、1停止位。
+`Meter()` 自动枚举串口并读钟探活，只有一个端口应答时才选用；每次打开都重新识别。
+指定端口、线路参数或USB筛选条件时，直接传入：
+
+```python
+with Meter(port="COM3", baud=19200, bytesize=8, parity="E", stopbits=1) as meter:
+    from application import meter as meter_operations
+    stamp = meter_operations.read_clock(meter)
+
+with Meter(match={"vid": 0x10C4, "pid": 0xEA60}) as meter:
+    stamp = meter_operations.read_clock(meter)
+```
+
+`match` 支持 `vid`、`pid`、`serial`、`desc`；显式指定 `port` 时优先使用该端口。
+指定端口的探活失败会保留失败记录，随后仍尝试打开；自动选口遇到零个或多个应答端口会报错。
+`probe=False` 关闭探活，自动选口仍要求唯一候选。纯串口调用无需导入 `machine`；
+`machine/` 继续保存调试器、探针和工具路径。探活与正式打开使用相同线路参数，
+Windows备用通道 `RawCom` 同样设置并回读这些参数。
+
 协议层使用数字编码和符号常量：`compose_oad(oi, attribute, index)` 组合对象标识，
-`build_get_request`、`build_set_request`、`build_action_request`、`build_record_request` 构造请求。
-`energy_oad(p698.OI_ENERGY_FORWARD, p698.ATTR_ENERGY_REMAINDER, 1)` 生成总槽尾数OAD。
-完整6位值使用 `ATTR_ENERGY_6`，实际支持以设备应答为准。
+`encode_request(operation, piid, oad, ...)` 构造读、写、动作及记录请求。
+例如 `compose_oad(objects.OI_ENERGY_FORWARD, objects.ATTR_ENERGY_REMAINDER, 1)`
+生成总槽尾数OAD；索引0读取全部槽位，索引1为总槽，索引2起为费率槽。
+完整6位值使用 `objects.ATTR_ENERGY_6`，实际支持以设备应答为准。
 
 `p698.py` 保存协议常量、链路、AXDR、APDU、换算和安全适配。
 固件对象表、内部存储schema及固件默认安全模式副本已删除。
@@ -93,28 +148,99 @@ with Meter() as meter:
 
 工程环境由现有 `project/ez315_fm33a0610.meta.json` 提供，`project/__init__.py` 装载为
 `CURRENT`。旧 `project/ez315_fm33a0610.py` 已删除。645定义归入 `p645.py`，
-混测的RAM布局、样例和等待参数归入对应的 `application/mixed/` 模块。
+混测的RAM布局、样例和等待参数归入对应的 `application/services_debug/` 模块。
 切换环境后，组帧通过 `p698.default_address()`、`p645.table_address()` 获取当前地址。
 
 `read` 返回 `(类型, 原始值)`；`read_batch` 返回以OAD为键的字典，每项保留类型和值，
 单项拒读保留带DAR的 `ReadError`。数值倍率、单位由对应对象属性读出，业务层完成换算。
-`read_record` 返回 `[{seq, stamp, values}]`，其中 `values` 也以OAD为键。
+`freezes.read_record` 返回Operation，`decoded`为 `[{seq, stamp, values}]`，其中 `values` 以OAD为键。
 `write(oad, (类型, 值))` 和 `action(omd, (类型, 值))` 返回整数DAR，0表示成功。
 超时、损坏帧、对象不匹配及截断数据会明确报错。
 
-需要修改参数时，先用 `snapshot(parameters=((芯片, OAD), ...),
-freezes=((芯片, 冻结子类), ...), chips=(芯片, ...))` 保存实际原值，
-在 `finally` 中调用 `restore(state)`。恢复返回 `(项目, 是否成功, 回读详情)` 列表，
-表钟补上测试耗时，冻结配置按原值回读验证。重新配置冻结对象会清除该通道历史记录，
-快照保存配置及表钟，历史记录无法通过这些接口恢复。
+需要修改参数时，调用 `application.services.snapshot_state(meter, parameters=((芯片, OAD), ...),
+freezes=((芯片, 冻结子类), ...), chips=(芯片, ...))` 保存实际原值。
+确认快照完整后，在 `finally` 中调用 `restore_state(meter, snapshot['data'])`。
+恢复返回Collection，逐项保存设置、回读和表钟差值，并继续尝试其他恢复项。
+表钟补上测试耗时。重新配置冻结对象会清除该通道历史记录，快照只保存配置及表钟。
 
 纯串口脚本位于 `project/tests_com/`，日志写入该目录的 `log/`。
 旧串口698接口已移除，仓库调用统一迁移；645、广播及故意构造损坏帧的测试使用原始字节收发。
 
 ### 载波端口工具
 
+本次整改后的调用关系：
+
+```text
+project/tests_com：项目测试顺序、采集范围和输出组织
+    → application.services：可复用的跨领域业务流程
+    → application领域模块：电量、冻结、费率、事件和通信工具
+    → application.operations：通用服务、换算和事务结果
+    → meterlib.session：事务匹配、分帧、分页、安全会话
+    → meterlib.p698：通用帧、APDU、AXDR与校验
+    → meterlib.transport / ble：串口或BLE字节收发
+    → pySerial / Bleak / Windows蓝牙接口
+```
+
+`application/objects.py` 保存业务对象常量及结构、倍率规则；协议编码允许直接传入
+标准格式的未知OAD，不依赖对象目录命中。已删除的入口不保留转发兼容层，仓库调用同步迁移。
+BLE扫描、连接、通知与分包继续复用Bleak，`application/bluetooth.py` 组织配置和采集工具。
+依赖集中在 `pyproject.toml`，此次整改无需新增第三方包。
+
+`application/operations.py` 统一返回单次Operation与多步Collection：请求APDU、TX/RX帧、
+应答APDU、原始类型和值、DAR、结构诊断及异常均保留。
+`application/result.py` 负责异常捕获、播报和文件保存；JSON中bytes保存为hex字段，
+Decimal保存为精确十进制字符串。采集库不生成项目通过/失败结论。
+
+正式黑盒脚本的采集范围和操作参数如下；7-3默认包含五档速率配置。
+7-3、7-4在采集前调用现有645厂内入口并确认应答，收尾退出厂内，不建立ESAM认证，也不清零。
+7-2默认只读，不自动进入厂内或认证。
+
+| 脚本 | 采集范围 | 主要参数 |
+| --- | --- | --- |
+| `project/tests_com/_test_7_2_plc.py` | 载波端口列表、指定端口、表钟及正向电量 | `--port`、`--baud`、`--port-index`、`--rounds`、`--link-kind` |
+| `project/tests_com/_test_7_3_rs485.py` | RS485端口配置、五档速率、正反接表钟/电流/电量 | `--port`、`--baud`、`--port-index`、`--rounds`、`--read-only`、`--wiring` |
+| `project/tests_com/_test_7_4_modules.py` | 固定及列表中扩展地址的模组列表、版本、对象权限、计量芯路由读取、上报确认和变更后重读 | `--port`、`--baud`、`--logic`、`--rounds`、`--report-seconds` |
+
+三者均支持 `--timeout`、`--output` 和 `--help`。输出JSON及配套收发日志，单项
+DAR/null/通信异常保留后继续采集。7-2通过RS485读取配置时记录链路用途；载波组网、
+上电计时、电气指标、实际模组插拔和SPI时序须有对应实物观测，脚本不据此给出结论。
+
+7-3默认流程：进入厂内并确认应答 → 保存原端口配置及正接数据 → 依次请求1200、2400、4800、9600、19200bps
+并采集 → 尝试恢复原端口配置和电脑速率 → 终端等待回车 → 反接采集 → 退出厂内并关闭串口。
+厂内命令的返回和异常单独保存，进厂未确认时停止后续采集；进厂应答丢失、采集中断时也尝试退厂。
+退出未得到确认时记录异常并关闭串口，不将退出尝试记录为完成。
+等待期间不发送帧，回车只记录操作员对换线的确认；Ctrl+C保存已有数据后退出。
+端口序号由`--port-index`指定，程序不能自动确认物理接线。若原配置未完整读到、原速率
+无法原样恢复或与电脑速率不符，脚本记录原因并跳过配置写入。
+写配置每档发送一次；明确拒绝时保留当前速率，应答丢失时只读探测实际通信速率。
+日志分别保存请求速率、实际串口参数、配置读回和恢复应答，不把拒绝或恢复尝试写成成功。
+采集中断时也尝试恢复原配置。进程被强制终止或连接中断时，恢复可能无法完成，实际过程保存在JSON中。
+`--read-only --wiring current`采集当前接线，保留进退厂步骤，不改端口配置也不等待输入。
+7-3尚未采集真实上电完成后3秒内的通信证据，也不将当前9600bps当作出厂缺省值的证据。
+
+RS485配置工具位于 `application/rs485.py`：`read_ports` 读取，
+`write_port` 使用方法127发送一次配置请求，不自动切换本地串口或读回。
+模组工具位于 `application/modules.py`，路由使用 `Meter.logical_address`；`read_modules`、`read_module_versions`、
+`read_module_objects`分别读取40310200、40310300、44000200。版本列表按7字段解析，
+对象列表解析OI及属性/方法权限；未知权限枚举保留并附诊断，结构异常保留原始Data。
+
+7-4默认流程：进厂确认 → 读取通信地址和管理芯模组列表 → 固定地址0、1加列表中的
+扩展地址，各采3轮列表、版本列表、自身版本43000300和对象权限 → 每轮经逻辑地址1
+读取表钟及正向4位电量 → 监听30秒主动上报并发送确认 → 重读管理芯列表 → 退厂关闭。
+串口默认9600bps，单次超时3秒；`--logic`增加明确目标，列表仅在调度时去重，原始数据保留。
+基础地址使用通信地址读取应答的实际地址域，未得到应答时保留工程配置地址及来源说明。
+`40310300`是模组版本信息列表，`43000300`通过GET读取目标自身版本，分别保存。
+收到3030模块变更记录或3320携带的3030事件地址后，重读管理芯列表并采集已知及新增目标。
+确认帧保存APDU、TX帧、目标地址，原上报保存源逻辑地址、PIID、原始帧及时间。
+安全上报沿用现有安全会话；缺少安全后端时保留异常及收发日志，不伪造MAC。
+没有上报时保存实际接收超时，不生成通过/失败结论。进厂应答丢失、Ctrl+C和异常也会
+尝试退厂、保存已有数据、关闭串口；退出未确认会明确记录。
+首次注册、5秒上电时限、3次重试后/RST、地址冲突、物理移除、模组主动请求、SPI和原始AD
+均逐项保存未执行原因。经RS485读到数据只作为外部访问证据，内部时序需要对应观测设备。
+本次没有新增第三方依赖；旧接口迁移后直接移除。
+
 依据Q/ND 10902 41-2023 §4.1、§5.8，`application/plc.py` 提供端口列表读取、
-指定端口读取、方法128配置和当前载波口速率协商。`p698.py` 保存OAD/OMD、
+指定端口读取、方法128配置和当前载波口速率协商。`application/objects.py` 保存OAD/OMD；`p698.py` 保存
 COMDCB标准枚举及编码校验；串口参数操作复用pySerial。
 
 ```python
@@ -137,7 +263,7 @@ if port['decoded'] is not None and not port['diagnostics']:
 通过外部通信设备时省略 `local_link`，工具不改变PC串口速率。
 RawCom和BLE链路不支持本地串口变速。
 
-`write_port_config(meter, comdcb, port=p.OAD_PLC_PORT)` 配置指定端口，
+`write_port_config(meter, comdcb, port=objects.OAD_PLC_PORT)` 配置指定端口，
 使用同一方法128；只发送一次，不改变PC速率，不附带读回。
 `p.make_comdcb(波特率枚举, 校验枚举, 数据位枚举, 停止位枚举, 流控枚举)`
 构造通信参数，例如9600bps使用 `p.COMDCB_BAUD_9600`，115200bps使用
@@ -147,35 +273,39 @@ RawCom和BLE链路不支持本地串口变速。
 ### 事件工具
 
 事件工具集中在 `application/events.py`，事件名称、OAD、列定义和设计参数倍率在
-`application/objects.py` 的 `EVENT_DEFINITIONS`。脚本自行编排触发、采集和判断。
+`application/objects.py` 的 `EVENT_DEFINITIONS`。脚本自行编排触发和采集；黑盒脚本只记录实际数据。
 
 ```python
 from decimal import Decimal
 from application.events import (
-    event_definition, read_event_config, write_event_config,
+    read_event_config, write_event_config,
     read_event_count, read_event_records,
 )
 
-definition = event_definition(p698.EVENT_CODE_OVER_CURRENT)
-config = read_event_config(meter, p698.EVENT_CODE_OVER_CURRENT, fields=('current_lower', 'delay'))
-writes = write_event_config(meter, p698.EVENT_CODE_OVER_CURRENT,
+from application import objects
+
+event = objects.EVENT_CODE_OVER_CURRENT
+definition = objects.event_definition(event)
+config = read_event_config(meter, event, fields=('current_lower', 'delay'))
+writes = write_event_config(meter, event,
     {'current_lower': Decimal('60.0000'), 'delay': 60})
-count = read_event_count(meter, '过流')
-records = read_event_records(meter, '过流', positions=10)
+count = read_event_count(meter, event)
+records = read_event_records(meter, event, positions=10)
 ```
 
 `associated`、`report`、`enabled` 分别指定关联对象、上报配置、使能配置；
-各事件额外的设计参数见 `definition['config']`。名称、事件编码和30xx对象标识均可传入。
+各事件额外的设计参数见 `definition['config']`。参数使用整数事件编码或整数30xx对象标识；中文名称仅用于显示。
 显式OAD读取保留实际返回值，未知倍率不作推测；显式OAD写入须提供 `scales={OAD: 倍率}`，
 或使用 `raw=True` 传入 `(AXDR类型, 原始值)`。
 
-配置读取返回 `raw`、`values`、`metadata`、`units`；写入返回逐项请求/应答、DAR、回读及比较结果，
-默认遇到拒绝、超时或回读不符即停止后续写入。记录的 `data` 保留原始事务，
-`converted` 保存换算结果；`null`、DAR和读取异常保留，不填成0。
+配置读取返回Collection，`data.items`保留原值、换算值、倍率、单位和诊断。
+`write_event_config`仅依次写入，`configure_event`增加回读；默认遇到写入错误停止后续写入。
+记录返回Collection，每条保留`operation`和`converted`；null、DAR和读取异常原样记录。
 
-事件总清与分项清零使用 `clear_all_events_698`、`clear_event_698`，执行需显式传入
-`execute=True`。电表清零使用 `application/clearing.py` 的 `clear_meter_698`，
-三者共用一次清零收发，不自动重试、进入厂内或建立认证。
+事件总清与分项清零使用 `events.clear_all_events`、`events.clear_event`，
+电表清零使用 `application.meter.clear_meter`。执行需显式传入 `execute=True`；电表清零还检查
+已认证的安全连接。时间标签由调用方通过`application.services.read_timetag`显式采集并传入；
+省略标签会实际发送无标签请求。单次ACTION不自动重试、读钟、进入厂内或建立认证。
 
 当前画像列出60个固件候选事件，实表支持情况和配置可写性按实际DAR、回读判断。
 修改事件关联配置会清除对应事件历史记录；源码未定义的事件及参数不补造。
@@ -263,7 +393,7 @@ dio
 │   │   ├── judge.py                **判据账本地基**：预设条目 × 证据 → 三态结论 + 退出码
 │   │   ├── jsonc.py                读带注释的 JSON
 │   │   ├── elfsym.py               把 .out 当符号表用
-│   │   ├── varresolve.py           变量名 → 地址的**唯一**解析实现
+│   │   ├── src/swdbg/elf.py           变量名 → 地址的**唯一**解析实现
 │   │   ├── hashfile.py             文件指纹 sha256 的**唯一**实现
 │   │   ├── loglabel.py             日志那一行的**字形**只在这里定义一次：协议词表 + 帧行 / 判定行
 │   │   ├── ctext.py                C 源码的文本原语：抠注释与字符串 / 认函数定义行 / 判读写
@@ -271,7 +401,7 @@ dio
 │   │   ├── snapdiff.py             两份字节快照逐块求差
 │   │   ├── winpnp.py               Windows 设备树：查设备节点在不在位 / 坏没坏 / 何时掉的，以及提权重启它
 │   │   ├── probe_guard.py          **探针跨进程占用闸**：OS 文件锁独占那支物理探针
-│   │   ├── trial.py                **子项运行外壳**：argv / 日志 / Judge / 串口 / 会话 / 收尾三连 / 退出码
+│   │   ├── application/execution.py                **子项运行外壳**：argv / 日志 / Judge / 串口 / 会话 / 收尾三连 / 退出码
 │   │   ├── orchestrator.py         **编排层门面**：声明步骤与收尾；不直接 import 串口、SWD 或 GDB 驱动
 │   │   ├── bench.py                **台面体检**：离线断言 + 串口 + 探针
 │   │   └── faultlog.py             **故障台账**：一个故障一个稳定的码，原话逐字不截断，跨跑次可查
@@ -280,10 +410,10 @@ dio
 │   │   ├── __init__.py             包出口
 │   │   ├── p645.py                 **DL/T645-07 协议**：组帧 / 校验 / 解码 / 标准 DI 与指令码
 │   │   │                           + **AA80 直读入口**
-│   │   ├── p698.py                 **DL/T698.45 协议**：组帧 / 校验 / 解码 / **对象模型** + **开表口**
+│   │   ├── p698.py                 **DL/T698.45 协议**：组帧 / 校验 / AXDR / APDU / 安全适配
 │   │   ├── ble.py                  **蓝牙传输工具**：Bleak扫描、GATT分包、通知缓冲、公开WinRT配对和状态
 │   │   │                           目标设备由扫描结果传入；实机收发证据见每次7-1日志
-│   │   ├── cmd_bank.py             **语义层**：帧目录 SPECS + 用例 + 语义动词 + verdict + CLI
+│   │   ├── application/services_debug/commands.py             **语义层**：帧目录 SPECS + 用例 + 语义动词 + verdict + CLI
 │   │   └── watch.py                **AA80 只读观察簇**：按名直读管理芯 RAM / 快照 + diff / 任意区直读
 │   │
 │   ├── swdbg/                      **SWD 直读**：第二条观察通路，与串口 AA80 平行
@@ -444,7 +574,7 @@ dio
 
 下面以 4-6「结算日冻结」为例，一次全流程。
 
-**1. `trial.run_subitem(...)`（328 行）——总入口。** 脚本里写死的参数（分几段、判据、断点、超时）在这里交下去。它做三件事：把终端输出同时写进 `log/4_6_aa80_20260918_105517.log` 和同名 `.jsonl`，建 `Judge` 记录每条结果，把 `cmd_bank.bill_freeze_criteria` 里的四条判据读进来。不发表。
+**1. `application.execution.run_subitem(...)`（328 行）——总入口。** 脚本里写死的参数（分几段、判据、断点、超时）在这里交下去。它做三件事：把终端输出同时写进 `log/4_6_aa80_20260918_105517.log` 和同名 `.jsonl`，建 `Judge` 记录每条结果，把 `application.services_debug.commands.bill_freeze_criteria` 里的四条判据读进来。不发表。
 
 **2. 选串口（`portsel.open_com`）。** 机器卡带里没钉死 COM 号，按 `COM_MATCH`（vid 0x10C4 / pid 0xEA60 / desc CP210x）筛出候选，再逐个发一帧 698 读表钟（`Meter.read_clock`）确认对端是这块表，只有一个口会应。日志：
 
@@ -458,15 +588,15 @@ dio
 当场从设备上读的。没有它（口没开成 / 桥插着而表没应答）的那一轮，收尾时由外壳自动挪去
 `log/未实测/`，回填也不收。
 
-**3. `cmd_bank.enter_factory(ser)`（167 行）——串口。** 发 645 广播进厂内调试态；后面写结算日的 0x14 帧要求先处于这个状态。日志 `TX(19) 645.factory: FE FE FE FE 68 AA AA AA AA AA AA 68 1F 03 42 88 32 EA 16`，回 `9F 00 D5 16`。
+**3. `application.services_debug.commands.enter_factory(ser)`（167 行）——串口。** 发 645 广播进厂内调试态；后面写结算日的 0x14 帧要求先处于这个状态。日志 `TX(19) 645.factory: FE FE FE FE 68 AA AA AA AA AA AA 68 1F 03 42 88 32 EA 16`，回 `9F 00 D5 16`。
 
-**4. `cmd_bank.read_billday(ser)`（168 行）——串口。** 读表里当前的结算日。日志 `TX ... 68 11 04 34 3E 33 37 27 16` → `-> 时=0 日=5 → 每月5号0点`。这个 5 既是后面要改走再改回来的原值，也是自然跨结算日那一段的边界。
+**4. `application.services_debug.commands.read_billday(ser)`（168 行）——串口。** 读表里当前的结算日。日志 `TX ... 68 11 04 34 3E 33 37 27 16` → `-> 时=0 日=5 → 每月5号0点`。这个 5 既是后面要改走再改回来的原值，也是自然跨结算日那一段的边界。
 
 **5. `watch.named_blocks(*STABLE_NAMES)`（174 行）——只查名字，不发表。** 把变量名解析成内存地址和长度：先查表卡带里的 RAM_VARS，查不到再回退到 `.out` 的符号表。
 
 **6. `watch.watch_vars(ser, CLOCK_NAMES, "时钟派生量基线")`（175 行）——串口 645。** 这一族读帧是 645 帧（CMD 0x11），数据标识用 `区号 AA 80 04`，负载是 4 字节区内偏移加 1 字节长度；按名字逐个读管理芯里的 RAM 变量。日志 `g_RateNo 04 51 AE`。
 
-**7. `cmd_bank.read_freeze_row(ser, 0x05, 1)`（177 行）——串口 698。** 读结算冻结记录里最新的一条。日志 `-> 序号=85 冻结时标=2026-10-05 00:00:00`。85 是基线，后面每写一次只许加 1。
+**7. `application.services_debug.commands.read_freeze_row(ser, 0x05, 1)`（177 行）——串口 698。** 读结算冻结记录里最新的一条。日志 `-> 序号=85 冻结时标=2026-10-05 00:00:00`。85 是基线，后面每写一次只许加 1。
 
 **8. `watch.watch_vars(ser, VARS, "改前基线")`（178 行）——串口 645。** 读 5 个变量：`g_HisTime 00 03 0A 0A 09 1A 6F BA`、`g_CurTime 00 03 0A 0A 09 1A 00 00`、`g_FrezAdr 62 00`、`g_FrezNum 0C 00`、`g_FrezLen 6F 02`。这几行不认领判据，只供人核对。
 
@@ -476,25 +606,25 @@ dio
 
 **11. `ctx.bp(BP_A)` + `breakpoint.wait_hit(...)`（192、194 行）——SWD。** 在 `TaskFreeze.c:119`（`Run_TaskFreeze` 每分钟走一次的入口）下断点，然后让核心继续跑、等它自己命中——这一步没有任何帧可发。10:55:29.5 继续运行，10:55:36.76 断下（停了 7.26 s），复位看门狗后读 `msg=2 '\002'`（`MSG_MinStep`），撤掉断点继续跑。日志 `== 断点取证 断[A] 收口 Run_TaskFreeze:119: PASS`。这一条不认领判据，只是让人确认这条路径确实在走。
 
-**12. `ctx.bp(BP_C)` + `breakpoint.fire_hit(g, bpC, cmd_bank.write_billday, ser, 6, ...)`（203、207-210 行）——SWD 断住，串口发帧。** 断点下在 `TaskFreeze.c:851`，`alt=6` 表示把结算日改成 6 号（固件只接受 1..28，而且值要和当前不同才走这条路径）。`fire_hit` 先让核心继续跑，再在后台线程里发 645 写结算日的 `0x14` 帧，主线程等断点命中：1.18 s 后停在 `Chg_BillDayM`，复位看门狗、读 `usekWh=0`、撤掉断点、继续跑，串口这时才收到 `68 94 00 CA 16`。日志 `== 断点取证 断[C] 链B 改到6 号: PASS`。断点选在 `:851` 而不是 `:842`，因为 `:851` 在「写存储失败就直接返回」那一段之后，命中就说明冻结记录真写进去了。
+**12. `ctx.bp(BP_C)` + `breakpoint.fire_hit(g, bpC, application.services_debug.commands.write_billday, ser, 6, ...)`（203、207-210 行）——SWD 断住，串口发帧。** 断点下在 `TaskFreeze.c:851`，`alt=6` 表示把结算日改成 6 号（固件只接受 1..28，而且值要和当前不同才走这条路径）。`fire_hit` 先让核心继续跑，再在后台线程里发 645 写结算日的 `0x14` 帧，主线程等断点命中：1.18 s 后停在 `Chg_BillDayM`，复位看门狗、读 `usekWh=0`、撤掉断点、继续跑，串口这时才收到 `68 94 00 CA 16`。日志 `== 断点取证 断[C] 链B 改到6 号: PASS`。断点选在 `:851` 而不是 `:842`，因为 `:851` 在「写存储失败就直接返回」那一段之后，命中就说明冻结记录真写进去了。
 
-**13. `time.sleep(1.5)` → `cmd_bank.read_freeze_row(ser, 0x05, 1)` 和 `(…, 2)`（212-216 行）——串口 698。** 日志 `-> 序号=86 冻结时标=2026-09-10 10:04:00`，第二条是 `序号=85`（原来最新的一条）。
+**13. `time.sleep(1.5)` → `application.services_debug.commands.read_freeze_row(ser, 0x05, 1)` 和 `(…, 2)`（212-216 行）——串口 698。** 日志 `-> 序号=86 冻结时标=2026-09-10 10:04:00`，第二条是 `序号=85`（原来最新的一条）。
 
-**14. `cmd_bank.bill_freeze_evidence(r1, base_seq=85, crit="④改日")`（217 行）——判据。** 序号正好等于 85+1 才算通过；只要求序号变大，漏写和重复写都能蒙过去。
+**14. `application.services_debug.commands.bill_freeze_evidence(r1, base_seq=85, crit="④改日")`（217 行）——判据。** 序号正好等于 85+1 才算通过；只要求序号变大，漏写和重复写都能蒙过去。
 
-**15. `cmd_bank.check_freeze_snapshot(ser, subclass=0x05)`（220 行）——串口 698。** 把冻结记录里的电量和当前电量分别读出来逐字节比对：记录侧用 GetRequestRecord 读 4 列（含组合、正向两个 47 字节整列），当前侧用普通 GET 读 `00000400`/`00100400`，另外检查 lead 位（组合=14、正向=15）。日志 `判定: PASS (字节一致=True, lead位=组合14/正向15; 载荷=全0 -> 0.0000kWh)`。
+**15. `application.services_debug.commands.check_freeze_snapshot(ser, subclass=0x05)`（220 行）——串口 698。** 把冻结记录里的电量和当前电量分别读出来逐字节比对：记录侧用 GetRequestRecord 读 4 列（含组合、正向两个 47 字节整列），当前侧用普通 GET 读 `00000400`/`00100400`，另外检查 lead 位（组合=14、正向=15）。日志 `判定: PASS (字节一致=True, lead位=组合14/正向15; 载荷=全0 -> 0.0000kWh)`。
 
 **16. `watch.watch_vars(ser, VARS, "链B 改到6 当刻")`（224 行）——串口 645。** 看变量里的取数时钟和刚读到的记录时标对不对得上。
 
 **17. 第二轮写回 5 号（227-229 行）——SWD 断住，串口发帧。** 用 `drop=True` 复用上面那个断点，不重新下（管理芯的核是 SecurCore SC000，硬件断点比较器只有 4 个，重下要再占一个）。同样停在 `:851`，读 `usekWh=0`，放行后收到 `68 94 00 CA 16`。232-241 行把第 13 到 16 步再做一遍：序号 86→87，快照再比一次。
 
-**18. `cmd_bank.read_billday(ser)`（245 行）——串口。** 读回 5 号才把「改过结算日」这个标记清掉；万一没读回来，交给最后的兜底步骤处理。
+**18. `application.services_debug.commands.read_billday(ser)`（245 行）——串口。** 读回 5 号才把「改过结算日」这个标记清掉；万一没读回来，交给最后的兜底步骤处理。
 
-**19. `cmd_bank.read_clock(ser)` + `cmd_bank.next_billday_eve(ct, 5)`（252、253 行）——串口 698 + 本地计算。** 读表钟得 `2026-09-10 10:04:17`，算出下一个 5 号前一天的时刻 `2026-10-04 23:59:40`。
+**19. `application.services_debug.commands.read_clock(ser)` + `application.services_debug.commands.next_billday_eve(ct, 5)`（252、253 行）——串口 698 + 本地计算。** 读表钟得 `2026-09-10 10:04:17`，算出下一个 5 号前一天的时刻 `2026-10-04 23:59:40`。
 
-**20. `ctx.bp(BP_B)` + `breakpoint.fire_hit(g, bpB, cmd_bank.settle_across_master, ser, tgt, timeout=150, billday=5, ...)`（257-262 行）——SWD 断住，串口发帧。** 断点在 `TaskFreeze.c:823`（`Check_BillFrezM` 里写 `ID_MonthUsed` 的那一行，只有真的走了结算分支才会命中）。`settle_across_master` 做的事：进厂内 → 用 698 Set 把计量芯的表钟写到 `40000200`（`AF=0x15` 才回 `DAR=0`；主钟拨准后管理芯自己跟随）→ 回读两块芯片的时间，到分为止 → 每秒读一次表钟 → 10:56:18.09 表钟到 `2026-10-05 00:00:00` → 10:56:19.10 断点 B 命中（停了 24 s）→ 读 `usekWh=0` → 继续跑。
+**20. `ctx.bp(BP_B)` + `breakpoint.fire_hit(g, bpB, application.services_debug.commands.settle_across_master, ser, tgt, timeout=150, billday=5, ...)`（257-262 行）——SWD 断住，串口发帧。** 断点在 `TaskFreeze.c:823`（`Check_BillFrezM` 里写 `ID_MonthUsed` 的那一行，只有真的走了结算分支才会命中）。`settle_across_master` 做的事：进厂内 → 用 698 Set 把计量芯的表钟写到 `40000200`（`AF=0x15` 才回 `DAR=0`；主钟拨准后管理芯自己跟随）→ 回读两块芯片的时间，到分为止 → 每秒读一次表钟 → 10:56:18.09 表钟到 `2026-10-05 00:00:00` → 10:56:19.10 断点 B 命中（停了 24 s）→ 读 `usekWh=0` → 继续跑。
 
-**21. `cmd_bank.read_freeze_row(ser, 0x05, 1)`（268 行）——串口 698。** `-> 序号=88 冻结时标=2026-10-05 00:00:00`；`cmd_bank.bill_freeze_evidence(rA, want_ts_day=..., crit=("①边界","③账期"))`（269 行）要求序号正好加 1、且时标日期等于结算日；`check_freeze_snapshot`（274 行）再比对一次；`watch_vars(VARS)`（278 行）看变量。
+**21. `application.services_debug.commands.read_freeze_row(ser, 0x05, 1)`（268 行）——串口 698。** `-> 序号=88 冻结时标=2026-10-05 00:00:00`；`application.services_debug.commands.bill_freeze_evidence(rA, want_ts_day=..., crit=("①边界","③账期"))`（269 行）要求序号正好加 1、且时标日期等于结算日；`check_freeze_snapshot`（274 行）再比对一次；`watch_vars(VARS)`（278 行）看变量。
 
 **22. `watch_vars(CLOCK_NAMES)` → `aa80_ram_snapshots` → `aa80_snap_diff`（279、280、285 行）——串口 645。** `g_RateNo` 从 `04 51 AE` 变成 `01 54 AB`（跨月导致的正常变化）；9 份快照逐份比较，日志 9 行 `diff: 无变化`。库的注释里写明这一条只作参考、不当判据：结算写的是存储不是 RAM，这些变量本来就不会跟着变。
 
@@ -522,8 +652,7 @@ dio
 
 
 
-  1. 行写法 ("TaskFreeze.c", 119)，规范形 ("line", "TaskFreeze.c", 119)。解它的是 gdb：Session.break_at(srcfile,
-     line)（:1712）发 -break-insert "文件:行"，gdb 按行表把这一行解到它的首条指令。用在源码上没有"调用"这种结构可依的位
+  1. 行写法 ("TaskFreeze.c", 119)，规范形 ("line", "TaskFreeze.c", 119)。解它的是 gdb：Session.set_break(("line", srcfile, line))发 -break-insert "文件:行"，gdb 按行表把这一行解到它的首条指令。用在源码上没有"调用"这种结构可依的位
      置（要停在某个赋值语句上）。前提是那一行真编出了指令 —— 签名行 / { / 声明 / 注释 / 空行 / #define / case
      标号行都解不到，这正是『断点停不住』那类错在拦的事 —— 现在没有检查器盯它，改断点要人自己核。
   2. 调用锚点 ("call", "Run_TaskFreeze", "Get_MeterTime", 1)。落点是该函数里第 1 处 call Get_MeterTime
@@ -689,7 +818,7 @@ dio
 │   │   ├── stamp()                      给一行打时间戳
 │   │   ├── strip_ts()                   剥掉时间戳 —— 读日志一律经它，不许各自写正则
 │   │   ├── real_run_of()                这一行是不是实测 —— 要看得到「口后面是本表」的凭据
-│   │   ├── proof_level()                那份凭据的成色：强 / 弱 / 没有
+│   │   ├── proof_level()                实测凭据：成功探活为强，缺少凭据返回 None
 │   │   ├── quarantine()                 没凭据的那一份挪出 log / 根
 │   │   ├── scan()                       扫一份日志里的子项结果
 │   │   ├── scan_dir()                   扫一整个 log / 目录
@@ -738,7 +867,7 @@ dio
 │   │   ├── wordsum()                     按字求和
 │   │   ├── main()                         
 │   │   └── 常量 1: CORE_WATCH
-│   ├── varresolve.py                    变量名 → 地址的唯一实现
+│   ├── src/swdbg/elf.py                    变量名 → 地址的唯一实现
 │   │   ├── configure()
 │   │   ├── wire_from_profile()           按当前画像装配
 │   │   ├── resolve()
@@ -754,7 +883,6 @@ dio
 │   │   │   ├── extend()
 │   │   │   ├── feed_degradations()
 │   │   │   ├── status()
-│   │   │   ├── status_without_degradations()
 │   │   │   ├── exit_code()
 │   │   │   └── summary()
 │   │   ├── decide()                      三态判决：True / False / None
@@ -767,8 +895,7 @@ dio
 │   │   ├── orphans()                     +判据却没人认领的
 │   │   ├── degradation()                 降级声明
 │   │   ├── tri_eq() / tri_all()          三态相等 / 三态与
-│   │   └── 常量 11: SERIAL DEBUG TRIG_INJECT STATUS_PASS STATUS_FAIL STATUS_TBD STATUS_NO_TOTAL EXIT PHASE_OBSERVE
-│   │           PHASE_ENFORCE PHASE_DEFAULT
+│   │   └── 常量 8: SERIAL DEBUG TRIG_INJECT STATUS_PASS STATUS_FAIL STATUS_TBD STATUS_NO_TOTAL EXIT
 │   │                                   串口选口和收发已迁入meterlib/transport.py
 │   │   ├── list_ports()                  系统当前认得的所有串口
 │   │   ├── candidates()                   哪些口像管理芯
@@ -795,7 +922,7 @@ dio
 │   │   └── PnPError
 │   ├── snapdiff.py                      
 │   │   └── snap_diff()                   两份快照求差 —— 串口与调试共用，所以住这儿
-│   ├── trial.py                         每个 _test_*.py 的 main 都长它
+│   ├── application/execution.py                         每个 _test_*.py 的 main 都长它
 │       ├── run_subitem()                 跑完一个子项并返回退出码 —— 脚本只调这一个
 │       ├── Ctx                           段拿到的东西：串口 + 账本 + 会话开关 + 状态袋
 │       │   ├── session()                 按需开调试会话
@@ -806,7 +933,7 @@ dio
 │       │   └── g()
 │       └── Stop                          段里抛它 = 这一轮到此为止；收尾照常跑
 │   ├── orchestrator.py                  只声明步骤与收尾；不 import 串口 / SWD / GDB 驱动
-│   │   ├── Plan                           step 排步骤 / cleanup 排收尾 / run 交回 trial.run_subitem 的退出码
+│   │   ├── Plan                           step 排步骤 / cleanup 排收尾 / run 交回 application.execution.run_subitem 的退出码
 │   │   └── PlanError
 │   └── bench.py                         
 │       ├── check_env() / check_serial() / check_probe() / check_swd()   四步各答一问
@@ -824,7 +951,7 @@ dio
 │   │   ├── abs_to_aa80()            绝对地址 → 区内偏移，按地址所在区间自动归区
 │   │   ├── read_aa80_645()               AA80 直读：走 645 的 C=0x11 读，DI 尾三字节 AA 80 04
 │   │   ├── main()                         
-│   │   └── 常量 12: P TABLE_ADDR BROADCAST_ADDR SRAM_BASE PERIPH_BASE INFO_BASE SRAM_TOP AA80_MAX_LEN
+│   │   └── 协议常量：BROADCAST_ADDR SRAM_BASE PERIPH_BASE INFO_BASE SRAM_TOP AA80_MAX_LEN
 │   │           BILLDAY_DI_HEX BILLDAY_READ_DI CLEAR_645_ALL CLEAR_645_EV
 │   ├── p698.py                          只有 698
 │   │   ├── encode_frame() / decode_frame()  组帧与长度、地址、HCS/FCS校验
@@ -836,10 +963,9 @@ dio
 │   │   ├── record_req_oad() / record_rows() / record_head()  记录投影
 │   │   ├── decode_freeze_row() / decode_getrecord_dar()  冻结读回信息
 │   │   ├── dar_from_ud() / ud_record_count() / dar_reason()  状态与条数
-│   │   └── 常量 19: P ADDR_698 KNOWN_READ_FRAME FREEZE_SUB FREEZE_RCSD EVENT_RCSD DAR REC_SEQ_OAD REC_TIME_OAD
-│   │           ENE_COMB_FULL_OAD ENE_FWD_FULL_OAD CLOCK_SET_OAD FREEZE_OMD FREEZE_SUBCLASS_NAME EVENT_CODE_NAME
-│   │           EVENT_REC_OAD EVENT_REC_SEQ_OAD EVENT_REC_TIME_OAD EVENT_REC_DEF_OAD
-│   ├── cmd_bank.py                     最厚的一个
+│   │   └── 协议常量：C_* / D_* / U_* / COMDCB_*；地址通过default_address()现取
+│   ├── application/objects.py          业务OAD/OMD、事件目录、记录列、倍率规则
+│   ├── application/services_debug/commands.py                     最厚的一个
 │       ├── 〔判过口径〕4
 │       │       machine_verdict verdict_exit smoke smoke_verdict
 │       ├── 〔发帧底座〕10
@@ -946,7 +1072,7 @@ dio
 │       ├── 〔杂项〕1
 │       │       bcd8
 │       └── main()
-│   └── watch.py                         AA80 只读观察簇 —— 不 import cmd_bank
+│   └── watch.py                         AA80 只读观察簇 —— 不 import application.services_debug.commands
 │       ├── WatchBank                一组观察点 + 快照 / 前后对比
 │       │   ├── add() / add_specs()  挂一个观察点 / 一次挂一批
 │       │   ├── snapshot()           读全部观察点 → {名: bytes|None}
@@ -993,7 +1119,7 @@ dio
 │   ├── breakpoint.py                        写法 / 源码侧事实 / 停核读局部量
 │   │   ├── Session                       一次 gdb + gdbserver 会话
 │   │   │   ├── open() / close()          开局保证核心在跑、断点槽是空的；收尾复核核心真在跑；收尾中途出错不标记已关，下次 close 还能重试
-│   │   │   ├── break_at()                下断点 → bp 号，断言真落在地址上
+│   │   │   ├── set_break(spec)                下断点 → bp 号，断言真落在地址上
 │   │   │   ├── clear_breaks()            删掉所有断点；⚠ 只在核心停住时能删
 │   │   │   ├── go() / resume()           非阻塞 continue
 │   │   │   ├── ensure_running() / ensure_stopped()
@@ -1005,7 +1131,7 @@ dio
 │   │   │   ├── locals_all() / frame_info()  当前帧全部局部量 / 当前停在哪
 │   │   │   ├── step_one_pc()             单步一条指令，落点 = 判定的实际走向
 │   │   │   ├── inject() / restore_injections()  受控写一个变量 / 恢复回去
-│   │   │   ├── inject_anchor() / decision_anchor() / callees() / break_at_anchor()
+│   │   │   ├── inject_anchor() / decision_anchor() / callees()
 │   │   │   ├── feed_watchdog() / dog_feeds()  补喂狗
 │   │   │   ├── breakpoints()
 │   │   │   ├── inject_anchors()
@@ -1035,7 +1161,7 @@ dio
 │   │   └── 常量 3: PROBE_VID FROM_CARD STATES
 │   ├── restore.py                       
 │   │   ├── release_debug()               把被撂在停住态的管理芯放开，并清空 FPB 断点槽
-│   │   ├── kill_stray()                  结束还可能挂在后台的调试进程；⚠ 名单里永远不许有 python.exe
+│   │   ├── list_debug_processes()                  列出已知调试进程名，不终止进程
 │   │   ├── run_jlink() / parse_dhcsr()   跑一段 J-Link Commander 脚本 / 解析 DHCSR
 │   │   ├── describe() / utf8_stdout()
 │   │   ├── main()                         
@@ -1051,7 +1177,7 @@ dio
 │       ├── load() / case_of()            读数据层 / 取一条 case
 │       ├── build_banks()                 case 里注册的观察区名 → []
 │       ├── run_reader()                  记录注册表 → 读回一行
-│       ├── dispatch_semantic()           语义动作：cmd_bank 现成函数名 + kwargs → 判过
+│       ├── dispatch_semantic()           语义动作：application.services_debug.commands 现成函数名 + kwargs → 判过
 │       ├── run()                         跑一条 case；dry=True 只打印计划
 │       ├── anchors_pending()             还有哪些断点没定
 │       ├── main()
@@ -1115,7 +1241,7 @@ dio
 ── 以下是通用层：不认表、不认机器 ──
 
 ② 设备类驱动、meterlib —— 认协议、认设备类，不认表
-     meterlib/cmd_bank.py
+     application/services_debug/commands.py
                                = 帧资源库 + 语义动词 + 71 项用例
                                ⚠ 三职一体；「71 项用例」是 ① 的东西，不该在这儿
                                ⚠ 另有整批十六进制字面量，是 ⑥ 的东西
@@ -1173,7 +1299,7 @@ dio
 
 ── 以下是一条带：谁都能调，不接在任何一条链上 ──
 ⑦ 中立层、相当于 kernel/lib/
-     events   runlog   console   cli    judge    profile   varresolve
+     events   runlog   console   cli    judge    profile   swdbg.elf
      snapdiff cardslot elfsym    jsonc  hashfile machspec  winpnp
      trial                          子项运行外壳：包着 ① 的 main 跑 —— argv / 日志 /
                                     账本 / 串口 / 会话 / 收尾三连 / 退出码
@@ -1236,8 +1362,8 @@ dio
 | `crc_x25()` / `oad_bytes()` | CRC与OAD编码 |
 | `record_req_oad()` / `record_rows()` / `record_head()` | 记录对象及解码结果投影 |
 | `dar_reason()` | DAR中文说明 |
-| `energy_oad()` / `compose_oad()` | 数字OI、属性及索引组合 |
-| `event_definition()` / `event_clear_omd()` | 事件参数、记录列和分项清零方法 |
+| `compose_oad()` | 数字OI、属性及索引组合 |
+| `application.objects.event_definition()` / `event_clear_omd()` | 业务事件参数、记录列和分项清零方法 |
 | `application.objects.day_table_oad()` | 业务日时段表地址 |
 
 记录、冻结的辅助读取调用同一个应答解码器。地址选择、PIID分配、应答匹配和
@@ -1249,8 +1375,8 @@ dio
 它不与语义动作同住，一条通道一个文件。
 脚本直接 `from meterlib import watch` 再 `watch.watch_vars(...)`。
 
-它只 import `common.*` 与 `meterlib.p645`，不 import `cmd_bank`：反向 import 会成环。
-原始字节收发调用 `meterlib.transport.exchange_bytes`，判定输出调用 `common.loglabel.opout`。`cmd_bank` 对它是使用者：内部调用点写 `watch.xxx(...)`。
+它只 import `common.*` 与 `meterlib.p645`，不 import `application.services_debug.commands`：反向 import 会成环。
+原始字节收发调用 `meterlib.transport.exchange_bytes`，判定输出调用 `common.loglabel.opout`。`application.services_debug.commands` 对它是使用者：内部调用点写 `watch.xxx(...)`。
 
 另有两个名字是本文件从别处取来的，不是它自己定义的：`aa80_snap_diff` 取自 `common/snapdiff.py`，
 `abs_to_aa80` 取自 `p645.py`。
@@ -1273,7 +1399,7 @@ dio
 | `read_mem_aa80()` | 按（区，区内偏移，长）直读内存 |
 | `hexd()` | 十六进制对照打印 |
 
-#### `cmd_bank.py` —— 帧资源库 + 语义动词 + 用例层
+#### `application/services_debug/commands.py` —— 帧资源库 + 语义动词 + 用例层
 
 这一个文件干三件事，是整仓最厚的一个。它的定位写在文件头：**把所有要发的帧收敛成「数据」—— 帧是资源，不是代码**。
 
@@ -1705,13 +1831,12 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | | ├ `describe()` / `stopped()` | 这次会话长什么样 / 核停着没 |
 | | ├ `feed_watchdog()` / `dog_feeds()` | python 侧补喂狗（停住 8s 会复位） |
 | | `session()` / `open_or_none()` | 开一次会话 / 开不了返回 `None` 并说明原因 |
-| 断点 | ├ `break_at()` | 下断点 → bp 号，**断言真落在地址上**（不是 pending 悬空）；管理芯是 SecurCore SC000，只有 4 个硬断点 |
+| 断点 | ├ `set_break(spec)` | 下断点 → bp 号，**断言真落在地址上**（不是 pending 悬空）；管理芯是 SecurCore SC000，只有 4 个硬断点 |
 | | ├ `clear_breaks()` | 删掉所有断点。**⚠ 只在核心停住时能删** —— 这条最反直觉 |
 | | ├ `breakpoints()` | 现在挂着的断点 |
 | | ├ `inject_anchor()` / `inject_anchors()` | 从 `.out` 地图上查注入点（不再反汇编） |
 | | ├ `decision_anchor()` | 找判定断点 |
 | | ├ `callees()` / `func_addr()` | 一个函数调了谁 / 它的地址 |
-| | └ `break_at_anchor()` | 在断点上直接下断点 |
 | 跑停 | ├ `go()` / `resume()` | 非阻塞 continue |
 | | └ `ensure_running()` / `ensure_stopped()` | 把核弄到确凿的运行 / 停住态再返回 |
 | 等 | ├ `wait_hit()` | 等一次命中 → `Hit`；**超时不抛异常**（没命中是测试结论的一部分） |
@@ -1780,7 +1905,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | | `recover()` / `doctor()` | 按诊断把探针弄回来 / 打印完整诊断 |
 | | `JLinkError` | 这一层自己的错 |
 | `restore.py` | `release_debug()` | 把被撂在停住态的管理芯放开，并清空 FPB 断点槽（**库面入口**） |
-| | `kill_stray()` | 结束还可能挂在后台的调试进程 |
+| | `list_debug_processes()` | 列出已知调试进程名，不终止进程 |
 | | `run_jlink()` | 跑一段 J-Link Commander 脚本 |
 | | `parse_dhcsr()` | 解析 DHCSR |
 | | `describe()` | 这台机器上探针的状况 |
@@ -1829,7 +1954,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | `stamp()` | 给一行打时间戳 |
 | `strip_ts()` | 剥掉时间戳 —— **读日志一律经它**，不许各自写正则 |
 | `real_run_of()` | 这一行是不是实测 —— 要看得到「口后面是本表」的凭据（三态：真 / 假 / 判不出来） |
-| `proof_level()` | 那份凭据的成色：强 / 弱（老日志，只有自述）/ 没有 |
+| `proof_level()` | 实测凭据：成功探活为强，缺少凭据返回 None |
 | `quarantine()` | 没凭据的那一份挪出 `log/` 根（去 `log/未实测/`），并写明为什么 |
 | `scan()` | 扫一份日志里的子项结果 |
 | `scan_dir()` | 扫一整个 `log/` 目录 |
@@ -1871,7 +1996,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 |---|---|
 | `sha256()` | 文件摘要（验「这份产物没被换过」） |
 
-#### `varresolve.py` —— 变量名 →（地址，长）的唯一实现
+#### `src/swdbg/elf.py` —— 变量名 →（地址，长）的唯一实现
 
 | API | 作用 |
 |---|---|
@@ -1896,7 +2021,6 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | ├ `add()` / `extend()` | 加一条判据记录 / 一次加一批 |
 | ├ `feed_degradations()` | 把降级声明喂进去 |
 | ├ `status()` | 当下的三态结论 |
-| ├ `status_without_degradations()` | 不看降级的话会是什么结论（用来显形「是降级救了它」） |
 | ├ `exit_code()` | 结论 → 进程退出码 |
 | └ `summary()` | 账本 → 给人读的汇总 |
 | `decide()` | 三态判决：True / False / None（未定论） |
@@ -1937,7 +2061,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | `restart_device()` / `cycle_device()` | 重启 / 循环上下电一个设备 |
 | `PnPError` | 这一层自己的错 |
 
-#### `trial.py` —— 运行外壳（第 3 层）
+#### `application/execution.py` —— 运行外壳（第 3 层）
 
 每个 `_test_*.py` 的 `main` 都长同一段固定开销，而这段里有**两处写错不报错**（收尾次序、退出码），所以收成一个外壳。
 
@@ -2075,10 +2199,14 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 
 一次跑出**两个文件**，同一个主干名，只差后缀：
 
-    log/<名>_<时间戳>.log     人读的：缩进树、`==` 取证行、汇总块
-    log/<名>_<时间戳>.jsonl   机器读的：一行一条 JSON，记「发生了什么」
+    log/<名>_<年月日_时分秒_微秒>_<随机标识>.log
+    log/<名>_<年月日_时分秒_微秒>_<随机标识>.jsonl
 
-`runlog` 回答「这次跑**打印**了什么」，事件流回答「这次跑**发生**了什么」。两路**并列，不是替换** —— 把那些专门排过版的 print 塞进事件流，只会让人读的那一路变难读。
+两种文件均独占创建，同名运行保留各自记录。stdout与stderr共用行写锁，每个线程、每个输出流分别缓冲半行；完整行立即落盘，显式flush及收尾提交半行并补换行。耗时采用单调时钟。JSONL序号分配和写入共用锁，正常写入时序号连续；写入故障可能留下空号，收尾报告丢失数量及首个原因。
+
+7-1控制台播报项目、实际Data/DAR、异常和耗时；完整事务、广播及配置数据保存在JSON/HTML，原始收发和蓝牙操作同时进入JSONL。采集播报不生成通过或失败结论。
+
+`runlog`保存文字播报，事件流保存结构化操作记录。
 
 同名主干是刻意的：**「这次跑的两路输出」靠文件名就配得上**，不另写对照表（写对照表迟早不同步）。也顺手避开了「同名第二次跑把第一次覆盖掉」这个问题。
 
@@ -2087,22 +2215,31 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | 键 | 谁写 | 含义 |
 |---|---|---|
 | `kind` | `emit()` | 事件名（下面那张表） |
-| `t` | `emit()` | epoch 秒（float）—— 排序、求差用这个，**别解析字符串** |
+| `t` | `emit()` | epoch秒，定位实际日期时刻 |
 | `clock` | 宿主注入的 `stamp` | `[HH:MM:SS.mmm]`，与 `.log` 行首前缀**逐字相同**；没注入 ⇒ **没这个键**，也不补默认格式 |
 | `seq` | `emit()` | 这一份文件里的**到达序**（从 1 起） |
+| `monotonic` | `emit()` | 单调时钟，计算同一运行中的间隔 |
+| `thread` | `emit()` | 写入线程名 |
 
-`RESERVED = ("kind", "t", "clock", "seq")` 是**给读方的契约**：调用方顶不掉它们。`kind` 由函数签名保证（它没有默认值，传 `kind=` 当场 `TypeError`），其余三个靠 `emit` 里的**字典次序**（先放调用方的字段、再放保留键）。
+`RESERVED = ("kind", "t", "clock", "seq", "monotonic", "thread")`由日志模块管理。调用方同名字段会被覆盖；原始记录存在重名字段时放入嵌套结构。
 
 `seq` 为什么除了时刻还要：串口动作跑在**后台线程**，两个线程同时写，**毫秒会撞在一起** —— 那时 `t` 分不出先后，`seq` 分得出。
 
 另外一条不在 `RESERVED` 里的：`pair`（配对号），由 `emit()` 兜底填当前值，调用方显式传了 `pair=` 就按它的算。见下。
 
-#### kind 词表（14 种）
+#### kind 词表
 
 | kind | 什么时候发 | 数据从哪儿收编 | 这个 kind 自己的字段 |
 |---|---|---|---|
-| `serial.tx` | 发出一帧 | `transport.exchange_bytes` | `n` `tag` `hex` |
-| `serial.rx` | 收完一帧（对端不回 ⇒ 收 0） | 同上 | `n` `tag` `hex` `waited` |
+| `serial.tx.attempt` | 开始写入 | `transport.exchange_bytes`、`Session` | `n` `hex` |
+| `serial.tx` | 全部字节写入及flush完成 | 同上 | `n` `hex` `state=written`，仅证明传输接口已完成写入 |
+| `serial.tx.error` | 写入或flush异常 | 同上 | `n` `hex` `written`（已知写入字节数）`error` |
+| `serial.rx` | 实际收到字节 | 同上 | `n` `hex`；`unit=chunk`为会话接收片段，`unit=exchange`为通用收发汇总（可为0字节） |
+| `serial.rx.frame` | 收齐并提取完整698帧 | `Session` | `n` `hex` |
+| `serial.rx.timeout` | 等待结束，未得到所需应答 | 同上 | 部分字节、校验错误或实际耗时 |
+| `serial.rx.error` | 读取传输异常 | 同上 | 已收字节及异常 |
+| `transaction.begin/request/complete/error` | 698事务开始、准备后的请求、匹配应答、异常 | `Session` | `transaction_id`；请求及收发记录带`transport`、`port`、`service`、`objects`、`address`、`piid` |
+| `ble.*` | 连接、配对、服务、订阅、分包、通知、断线 | `BleLink._record` | `port`、`generation`、`stage`、`observation`；`active_transaction_id`表示观测时正在执行的事务，通知归属仍由698解析匹配 |
 | `gdb.cmd` | 一条 MI 命令发出去 | `_trace_sent` | `cmd` |
 | `gdb.reply` | 一条 MI 应答回来 | `_trace_recv` | `text` |
 | `srv` | gdbserver 自己吐的行（两端同一条：J-Link 端是 JLinkGDBServerCL，CMSIS-DAP 端是 pyocd gdbserver） | `_trace_srv` | `text` `noise` |
@@ -2110,7 +2247,7 @@ JLinkGDBServerCL 译成 FPB 比较器（这正是「flash 断点」的来历）�
 | `bp.hit` | 断点命中并取了证 | `report()` / `record()` | `tag` `verdict` `bkptno` `reason` `where` `vars` `error` |
 | `halt` | **核心停住** | **唯一新造的**，见下 | `via` `reason` `bkptno` `func` `addr` `line` `file` |
 | `inject` | 受控注入一次 | `Session.inject` / `with_inject` | `expr` `where` `addr` `size` `old` `new` `on_stack` |
-| `verdict` | 本次结论出来 | `common.judge` | `title` `status` `exit_code` `reason` `phase` `degradations` `degradations_counted` `counts` |
+| `verdict` | 本次结论出来 | `common.judge` | `title` `status` `exit_code` `reason` `degradations` `counts` |
 | `pair.begin` | 开一个配对窗口 | `events.pairing()` | `pair` `name` `parent` |
 | `fault` | **一个故障判死时** | `faultlog.record` | `code` `subsystem` `where` `text` `exc_type` `raised_at` `tried` `snapshot` `next_step` |
 | `bench` | 实跑的头尾各一条：**那一刻链路通不通** | `faultlog.bench` | 现场给（探针端+SN / 设备到达时间 / CPUID / VTref / 核 DHCSR / 串口…），**不设死 schema** |
@@ -2161,7 +2298,7 @@ with ble.open_link(target['device'], pair_policy=ble.PAIR_NONE) as link:
 
 调用链：7-1脚本 → `application.bluetooth`或`Meter.exchange` → 共用698会话及`p698` → `transport.write_bytes/read_bytes` → `BleLink` → Bleak → 操作系统BLE栈。通知按到达顺序进入缓冲，698会话收齐并校验帧。无应答写按特征实际允许长度分包；系统接受写入请求仅记为本地提交，远端接收情况取决于实际应答。一次写入失败后禁止继续发送，直到显式重连；重连时记录并清理旧连接缓冲。BLE发送保留4个FE前导字节，串口波特率帧间隔仅用于串口。
 
-`p698.py`顶部的`OAD_BLE_* / OMD_BLE_* / BLE_PULSE_* / BLE_POWER_*`标明Q/ND标准来源。示例：`bluetooth.set_enabled(meter, True, minutes=p698.BLE_ENABLE_UNLIMITED)`；`bluetooth.configure_calibration(meter, p698.BLE_PULSE_ACTIVE, bytes.fromhex('123456789999'), [2402, 2426, 2480])`。配置成功只证明命令被接受，检定输出仍需接收仪器测量。
+`application/objects.py`顶部的`OAD_BLE_* / OMD_BLE_* / BLE_PULSE_* / BLE_POWER_*`标明Q/ND标准来源。示例：`bluetooth.set_enabled(meter, True, minutes=objects.BLE_ENABLE_UNLIMITED)`；`bluetooth.configure_calibration(meter, objects.BLE_PULSE_ACTIVE, bytes.fromhex('123456789999'), [2402, 2426, 2480])`。配置成功只证明命令被接受，检定输出仍需接收仪器测量。
 
 正式7-1脚本采集广播及扫描响应字段、扫描MAC、698通信地址及配置实际返回，不比较预期值、不判定功能是否通过。`--control-port COMx`选择串口配置读取通道；`--meter-address`可显式给出十进制通信地址，省略时读698通信地址对象。默认不改开关、从机、密码或工作参数。扫描历史逐条保留WinRT数据字段及操作系统重组字段来源，无法取得的原始空口包和链路加密状态保存为null。`BleLink.state()/pair()/unpair()`复用Bleak/Windows能力；PIN密文算法、密钥未在这些规范中定义，未自行实现解密。
 

@@ -3,13 +3,11 @@
 
 为什么住在 common/ 而不是 meterlib:
     它是**机制**(怎么判断参数认不认得), 毫无 645/698/AA80/画像成分 —— 与 console.py 同一性质。
-    原先长在 `application/mixed/commands.py` 里, 后果是"不认表"的入口脚本想用这道判定, 就得 import commands,
+    原先长在 `application/services_debug/commands.py` 里, 后果是"不认表"的入口脚本想用这道判定, 就得 import commands,
     而 commands 顶部有 `from project import CURRENT as P` —— 为 20 行参数守卫把当前表的画像
     拖进一个**本该能指任何一块表**的探测脚本, 不值当(2026-09-10 实测: scripts/_init_meter.py 正是此例)。
     搬到 common 后, meterlib 与 discover/scripts 都从这一份取, 谁都不必认表。
 
-`application.mixed.commands` 仍以 `CB.guard_argv` 的名字重导出本函数(9 个 _test_*.py 的调用点与
-CLAUDE.md 的写法都保持不变)。
 
 为什么非有不可
 --------------
@@ -38,8 +36,8 @@ def guard_argv(argv, allow=(), known=(), positional=False):
       **静默忽略**, 然后脚本【照常连真表发帧】—— 人以为在预演, 表已经被清了。当天因此误跑 7 个脚本,
       含破坏性的 5-4 电表清零 / 5-5 事件清零, 并把表钟拨到 2026-10-05(后经 _restore_all.py 拨回)。
       宁可入口拦死, 也不要"以为是预演、实际动了表"。要预演请走库自己的 dry:
-        python -m application.mixed.commands dry <帧id>       # 离线打印将发的字节
-        python -m application.mixed.commands runcase <id> --dry
+        python -m application.services_debug.catalog dry <帧id>       # 离线打印将发的字节
+        python -m application.services_debug.catalog runcase <id> --dry
 
     allow: 本脚本【真的实现了】的【无值开关】(如 ("--dry",)); 其余一律拦。
     known: 本脚本【真的实现了】的【带值开关】(如 ("--to",)) —— 其后一个 token 当值放行, 不拦。
@@ -77,5 +75,5 @@ def guard_argv(argv, allow=(), known=(), positional=False):
     print("!! 未识别参数: %s" % " ".join(bad))
     print("   本脚本未实现这些开关 —— 它们会被 Python 静默忽略, 脚本【照常连真表发帧】!")
     print("   确实要用 → 把开关补进本脚本入口的 guard_argv(allow=/known=); 要离线预演请用库的 dry:")
-    print("     python -m application.mixed.commands dry <帧id> / runcase <用例id> --dry")
+    print("     python -m application.services_debug.catalog dry <帧id> / runcase <用例id> --dry")
     raise SystemExit(2)

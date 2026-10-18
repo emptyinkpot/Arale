@@ -1,79 +1,22 @@
 # -*- coding: utf-8 -*-
-"""
-common/runlog.py —— 测试运行日志(集中 tee, 一处定义, 脚本/动词零改动)
+"""运行日志：捕获stdout/stderr，并绑定同名JSONL事件文件。
 
-2026-09-10 自 meterlib/ 迁来: 本模块只 import datetime/os/sys/time, 零协议零画像成分 ——
-按 common/__init__.py 自己写的判据(那些"不属于任何一方的共用积木"), 它和当年迁走的
-elfsym/console/cli 是同一类。迁它的直接动因是批量探测: 一次跑多块表, 完整运行日志的价值
-比单次大, 而 discover/ 层不能为此 import meterlib(那会破坏"探测器不认识具体表")。
-迁后 _base_dir() 的"向上找含 src/ 的目录"判据不变(common/ 与 meterlib/ 同层), 日志仍落
-帧收发基础/log/, 不与历史日志分裂。
-
-把"跑测试脚本"变成会【落盘】的完整日志, 而不是只靠终端滚动:
-  用法(脚本 main 包一层即可):
-      from common import runlog
-      def main():
-          with runlog.run("4_6_aa80") as path:   # 自动建 log/ 夹 + 时间戳文件名 + 双写
-              ... 原本的 CB.* 一行行, 一个不用改 ...
-
-语义动词本来就 print 到 stdout, 本模块只做一件事: 运行期把 sys.stdout 换成"tee"——同样内容
-既打到屏幕(真 stdout)、又写进 log/<name>_<时间戳>.log。所以 CB 动词/测试脚本都不必为"记日志"
-改任何一行(符合"脚本薄 + 纪律=不变式"架构)。收尾补 run 头/尾(时间、脚本名、耗时), 异常也记。
-
-- 默认日志夹 = 帧收发基础/log/(相对本模块自动算, 不依赖 cwd), 已 gitignore.
-- 文件 = <name>_<YYYYmmdd_HHMMSS>.log; run 头写 name/开始时间, 尾写结束时间/耗时.
-- 中途崩(异常): stdout 已 restore、文件仍开着, 补错误尾后重抛; 已打内容都留盘.
-
-边界: tee **stdout 与 stderr 两路**(2026-09-15 起; 原先只接 stdout). 要分文件/分级另行扩展,
-别为记日志去动动词/脚本.
-
-**为什么 stderr 非接不可**(2026-09-15): 有一整类输出是往 stderr 走的, 而它们恰恰是"要人看一眼"
-的那类 —— `breakpoint.Session._warn` 在 `quiet` 会话里的**降级**、录播带落盘失败, 都在 stderr 上。
-只接 stdout 时这些内容**屏幕上看得到、日志里查不到**, 于是"复盘时日志是全的"这个假设不成立。
-
---- 读侧 `scan()`(2026-09-11 加)---
-
-**为什么要有读侧**: 在此之前本模块**只有写侧**, 没有任何东西会拒绝一份**没写结尾**的日志 ——
-于是"崩溃留下的半截文件"与"完整跑完的文件"在数据上**无法区分**, 只能靠人眼去找结尾那行
-(`3_2_..._分析_2026-09-11.md` §9 末尾把这条记成了盲区)。读侧就是把"这份日志到底跑完没有、
-里面有没有降级"变成**可判**的。
-
-**⚠ 一条实测纠正**(2026-09-11, 全量盘点 104 份真日志后定的口径): 崩溃**不等于**半截。
-异常从 `with runlog.run(...)` 里抛出来时 `__exit__` **照样会跑**, 所以崩溃日志**有** `==== END`,
-只是 END 上带 `| 异常: TypeError` 且正文里有 `!! 异常:` 块(实测 104 份里 6 份如此, 含 L2 那次
-`TypeError` 崩溃)。**真正的半截是另一种**: 进程被硬杀(`__exit__` 没机会跑), 那种才**没有** END
-(实测 104 份里 1 份, 只有 58 字节, 一个 RUN 头就没了)。
-所以 `complete` 判"有没有 END", `crashed` 另外判 —— **两者是两回事, 别用一个字段糊**。
-
-**降级怎么认**: 本仓的"出了事/没做成/要人看一眼"一律打成 `!! ` 前缀(实测 20+ 种形态,
-横跨 breakpoint/commands/各脚本)。`scan` 因此**不猜语义**, 只做两级结构判定:
-  · `alerts`       = 所有含 `!!` 的行(原样, 带行号)
-  · `degradations` = 其中以 `MARK_DEGRADED`(`[调试] [gdb] !! `)开头的那些 —— 这个前缀是 `breakpoint.Session._warn` 的**唯一出口**,
-                     所以它精确对应"本轮调试会话能力被削减了"(喂狗钩子没装上 / 打不开会话 / 清残留 FPB 失败 …)。
-    ⚠ 二级划分不是洁癖: `!! 表钟停在 2026-09-10 当天 —— 收尾请跑 _restore_all.py` 这类是**台面状态提醒**,
-      不是本轮降级, 混成一个字段会让"降级"这个量失去意义。
-    ⚠ `_warn` 在 `quiet` 会话里走 **stderr** —— 写侧自 2026-09-15 起**两路都 tee**(stdout + stderr),
-      所以那种情况下降级照样进日志。在此之前只接 stdout, 那一类降级是**屏幕上有、日志里没有**。
-      `scan` 这条前缀判据因此一直成立, 不必猜。
-
-**边界**: `scan` 是**纯函数** —— 只读文件、只出事实, **不产任何判据、不改任何 verdict**。
-它绝不是"看日志反推测试过没过"的通路(那个真源是 `common/judge.py` 的账本)。
-`status`/`n_*` 只是把日志里**已经打过**的汇总行抠出来给人对账用, 抠不到就是 `None`, 不许补默认值。
-"""
+文件名包含微秒时间和随机标识，独占创建。两个输出流共用写锁，按线程分别缓冲半行，
+完整行带墙钟即时落盘；显式flush和退出时提交半行并补换行。耗时使用单调时钟。
+日志写入故障在收尾报告。scan、strip_ts读取日志；实测证据要求包含明确的串口探活结果。"""
 from __future__ import annotations
 
 import datetime
 import fnmatch
-import json
 import os
 import re
 import sys
 import threading
 import time
 import traceback
+import uuid
 
-# 第二路输出(机器读的事件流)。**方向是 runlog → events, 不能反过来** —— events 不 import 本模块,
-# 反过来会成环(见 events 模块头"三条不能违反的约束"的 ③: 时刻格式由本模块**注入**给它)。
+# 事件流接收本模块注入的时刻格式；events不导入runlog，避免循环依赖。
 from common import events
 from common import loglabel    # 字形(含调试行词头/来源格)的唯一定义处; 本模块只引用, 不自己拼
 
@@ -153,63 +96,59 @@ def strip_ts(line):
     return m.group(1), line[m.end():]
 
 
-class _Tee:
-    """同时写给 真流(屏幕) 和 日志文件 的写对象(够 write/flush 即可当 sys.stdout 用).
+class _LineWriter:
+    """stdout、stderr共用的行缓冲与写锁；完整行即时落盘。"""
 
-    `console` 收 stdout 也收 stderr —— 两路都用这一个类(2026-09-15 起).
-    **进日志文件的每一行带墙钟前缀**(2026-09-17 起), 屏幕那一路不带 —— 见上面那段。"""
-    __slots__ = ("console", "file", "_local")
-
-    def __init__(self, console, file):
-        self.console = console
+    def __init__(self, file):
         self.file = file
-        self._local = threading.local()          # 见 `_stamped` 的 ③
+        self.lock = threading.RLock()
+        self.pending = {}  # (线程对象, 输出流id) -> (输出流, 半行文本)。
+
+    def _line(self, console, line):
+        stamped = (_stamp() + line) if line.strip("\r\n") else line
+        self.file.write(stamped)
+        self.file.flush()
+        console.write(stamped if STAMP_CONSOLE else line)
+        console.flush()
+
+    def write(self, console, text, *, stream=None):
+        if not isinstance(text, str):
+            raise TypeError("日志write只接受字符串")
+        key = (threading.current_thread(), id(console) if stream is None else stream)
+        with self.lock:
+            rest = self.pending.pop(key, (console, ""))[1] + text
+            lines = rest.split("\n")
+            for line in lines[:-1]:
+                self._line(console, line + "\n")
+            if lines[-1]:
+                self.pending[key] = (console, lines[-1])
+        return len(text)
+
+    def flush(self, console=None, *, stream=None):
+        # 显式flush和运行收尾提交半行，并补换行，避免后续线程接在它后面。
+        with self.lock:
+            for key, (target, text) in list(self.pending.items()):
+                selected = key[1] == stream if stream is not None else console is None or target is console
+                if selected:
+                    self._line(target, text + "\n")
+                    del self.pending[key]
+            self.file.flush()
+            if console is not None:
+                console.flush()
+
+
+class _Tee:
+    """行输出代理；两个标准流共用同一个_LineWriter。"""
+
+    def __init__(self, console, file, writer=None):
+        self.console, self.file = console, file
+        self._writer = writer if writer is not None else _LineWriter(file)
 
     def write(self, s):
-        # ⚠ `STAMP_CONSOLE` 为真时**只剥一次** —— 两路各调一次 `_stamped` 会取两次钟,
-        #   同一句话在屏幕和文件里会差上几毫秒。
-        if STAMP_CONSOLE:
-            stamped = self._stamped(s)
-            self.console.write(stamped)
-            self.file.write(stamped)
-        else:
-            self.console.write(s)
-            self.file.write(self._stamped(s))
-
-    def _stamped(self, s):
-        """逐行加前缀。三件事要一起想清楚, 少想一件都只表现为"某一行的时刻是别人的", 不报错:
-
-          ① 一次 `write` 可能是**半行** —— `print(x, end="")` 在 CPython 里是先 `write("x")`,
-             再 `write("")`; 而且 `print("a", "b")` 是 `write("a")`/`write(" ")`/`write("b")`/`write("\\n")`
-             四次。所以**不能**在每个 `write` 前无条件挂前缀, 否则一句话会被挂上四个时刻。
-          ② 一次 `write` 也可能是**多行** —— 一句话里带 `\\n`。只挂开头会漏掉后面那几行。
-          ③ `breakpoint.with_trigger` 的串口动作跑在**后台线程**, 与主线程的 gdb 打印同时写这一个文件。
-             "现在是不是行首"因此**按线程各记一份**(`threading.local`); 共用一份的话,
-             甲线程开了一半的行会被乙线程的时间戳插进去。
-        """
-        if not s:
-            return s
-        st = self._local
-        parts = s.split("\n")
-        out, now = [], None
-        mid = getattr(st, "mid_line", False)
-        for i, seg in enumerate(parts):
-            last = (i == len(parts) - 1)
-            if last and not seg:
-                break                # 行尾那个 \n 之后没有内容, 不必再挂一个前缀
-            if not mid and seg:      # 空段(整行只是换行)不挂 —— 那只是排版用的空行
-                now = now or datetime.datetime.now()
-                out.append(_stamp(now))
-            out.append(seg)
-            if not last:
-                out.append("\n")
-            mid = (last and bool(seg))
-        st.mid_line = mid
-        return "".join(out)
+        return self._writer.write(self.console, s, stream=id(self))
 
     def flush(self):
-        self.console.flush()
-        self.file.flush()
+        self._writer.flush(self.console, stream=id(self))
 
     # ---- 流的形态转发给 console(2026-09-18) ----
     # 为什么必须有: 本类被装成 `sys.stdout`, 而 `common.console.ensure_utf8_stdout()` 是**照着
@@ -255,13 +194,21 @@ class _RunLog:
         self._real = None
         self._real_err = None
         self._t0 = 0.0
+        self._writer = None
 
     def __enter__(self):
         os.makedirs(self.logdir, exist_ok=True)
         now = datetime.datetime.now()
-        self.path = os.path.join(self.logdir,
-                                 "%s_%s.log" % (self.name, now.strftime("%Y%m%d_%H%M%S")))
-        self._file = open(self.path, "w", encoding="utf-8", errors="replace")
+        while True:
+            self.path = os.path.join(self.logdir, "%s_%s_%s.log" % (
+                self.name, now.strftime("%Y%m%d_%H%M%S_%f"), uuid.uuid4().hex[:8]))
+            if os.path.exists(os.path.splitext(self.path)[0] + ".jsonl"):
+                continue
+            try:
+                self._file = open(self.path, "x", encoding="utf-8", errors="replace")
+                break
+            except FileExistsError:
+                continue
         self._file.write("==== RUN %s @ %s | PID %d ====\n"
                          % (self.name, now.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
         self._file.flush()
@@ -274,23 +221,24 @@ class _RunLog:
         self.event_path = os.path.splitext(self.path)[0] + ".jsonl"
         self._ev = events.bind(self.event_path, stamp=stamp)
         self._real = sys.stdout
-        sys.stdout = _Tee(self._real, self._file)   # 进 tee: 动词 print → 屏幕 + 文件
+        self._writer = _LineWriter(self._file)
+        sys.stdout = _Tee(self._real, self._file, self._writer)
         # ⚠ **stderr 也要接**(2026-09-15 补, 原先只换 stdout)。不接的话有一整类东西
         #   永远进不了日志, 而它们恰恰是"要人看一眼"的那类 —— 实测两处:
         #     · `breakpoint.Session._warn` 在 `quiet` 会话里走 stderr ⇒ **降级不在日志里**(见模块头那段 ⚠);
         #     · 录播带落盘失败(`breakpoint.py` 里 `[gdb] !! 录播带没写成…`)走 stderr ⇒ 也进不去。
         #   接上之后, "屏幕上看得到、日志里查不到"这件事不再存在。
         self._real_err = sys.stderr
-        sys.stderr = _Tee(self._real_err, self._file)
-        self._t0 = time.time()
+        sys.stderr = _Tee(self._real_err, self._file, self._writer)
+        self._t0 = time.monotonic()
         return self.path
 
     def __exit__(self, exc_type, exc, tb):
         sys.stdout = self._real                     # 先恢复屏幕(两个流都恢复, 再写尾巴)
         sys.stderr = self._real_err
         try:
+            self._writer.flush()
             if exc is not None:
-                import traceback
                 self._file.write("!! 异常:\n%s\n" % "".join(traceback.format_exception(exc_type, exc, tb)))
             # ---- 事件流收尾: **丢了东西必须说出来**(2026-09-17) ----
             # 不报的话, "jsonl 里没有这条事件"与"这件事没发生"就分不开 —— 那正是本仓反复治理的
@@ -304,16 +252,21 @@ class _RunLog:
             #   外层的文件关了, 而外层后半程的事件会**静默消失**。
             but_why = events.why_not_bound()
             if self._ev is None:
-                self._file.write("!! 事件流没绑上(%s) —— 本次**一条事件都没记**, "
-                                 "那不是『什么都没发生』\n" % (but_why or "原因不明"))
+                message = "!! 事件流未绑定: %s\n" % (but_why or "原因不明")
+                self._file.write(message)
+                self._real_err.write(message)
             else:
                 n_drop, why = events.unbind(self._ev)
                 if n_drop:
-                    self._file.write("!! 事件流丢了 %d 条: %s\n" % (n_drop, why or "原因不明"))
+                    message = "!! 事件流丢了 %d 条: %s\n" % (n_drop, why or "原因不明")
+                    self._file.write(message)
+                    self._real_err.write(message)
             self._file.write("==== END %s | 耗时 %.1fs%s ====\n"
-                             % (self.name, time.time() - self._t0,
+                             % (self.name, time.monotonic() - self._t0,
                                 " | 异常: %s" % type(exc).__name__ if exc else ""))
         finally:
+            if self._ev is not None:
+                events.unbind(self._ev)
             self._file.close()
         return False                                 # 异常照常向上抛
 
@@ -369,22 +322,8 @@ MARK_NO_TOTAL = "── 本次不构成总结论"
 
 
 def proof_level(serial):
-    """那一行凭据是**强**的还是**弱**的(三态: "强" / "弱" / None)。
-
-    · **强** = 行里有 `桥 …SN… | 探活: 应了…` —— 那是 `meterlib.transport` 当场从设备上读的:
-      桥的 VID:PID 与 USB 序列号(桥不在位上枚举不到), 探活那一帧**是本表单播读钟、答出来的是表钟**。
-    · **弱** = 只有 `—— 真串口` 三个字(2026-09-22 之前写的日志) —— 那是**自述**, 谁都能写;
-      老日志不追认成"假", 但回填时要说清它是弱凭据。
-    ⚠ 这条**不是**"能不能回填"的判据(`real_run_of` 才是) —— 它只报凭据的成色, 由读的人决定要不要另找证据。
-    """
-    if serial is None:
-        return None
-    s = serial.rstrip()
-    if "| 探活: " in s:
-        return "强" if "探活: 应了" in s else None
-    if s.endswith("真串口"):
-        return "弱"
-    return None
+    """返回带设备探活证据的凭据等级；证据不足返回 None。"""
+    return "强" if real_run_of(serial) is True else None
 
 
 def quarantine(path, why=""):
@@ -416,44 +355,13 @@ def quarantine(path, why=""):
         return "%s(没挪成: %s)" % (src, exc)
 
 
-def real_run_of(serial, legacy_serial):
-    """两条凭据 → "这一轮真开了硬件吗"。**这条规则只在这里写一份**(三态)。
-
-    入参就是 `scan()` 返回的那两个字段(取日志里原样读到的正文), 出参:
-      True  = 有凭据说"真开了硬件"
-      False = 有凭据说"没开"(替身/干跑自报的那一行)
-      None  = **一条凭据都没读到** ⇒ 判不出来。**不许塌成 False** —— "判不出来"要人看一眼,
-              "判出来是假"直接拒收, 两种处置不同。
-
-    凭据那行的字形(三段)与判法:
-      · `串口: COM3 (Serial) —— 真串口 | 桥 10C4:EA60 SN=… | 探活: 应了, 表钟=…`
-        ⇒ **强凭据**: 桥指纹是从设备树当场枚举的(桥不在位上枚举不到), 探活那帧是本表单播读钟、
-        答出来的是表上现读的时间串。**取"探活: 应了"那一段**, 不是取"真串口"三个字。
-      · `串口: COM3 (Serial) —— 真串口`(2026-09-22 之前写的) ⇒ **弱凭据**: 只有自述, 不追认成假,
-        成色由 `proof_level` 报出来。
-      · 探活那一格不是"应了"(没应答 / 没做 / 口没开成) ⇒ False, 直接拒收。
-    ⚠ **别写成 `"真串口" in serial`** —— 不是真口的那一行里**含着同样四个字**
-      (`… 这不是真串口, 这一份日志不是一次实测记录 …`), 那样写会把干跑判成真跑, 而这条判据
-      存在的全部意义就是拒收它。2026-09-17 犯过这个包含式错误(自检当场红住才改对), 同一处错误
-      当时也在 `scripts/_backfill.py` 里 ⇒ 收成一个函数, 那边 import 它。
-    """
-    if serial is not None:
-        s = serial.rstrip()
-        if "| 探活: " in s:
-            # 2026-09-22 起的写法: 那一行里带**当场从设备读出来的**凭据(桥的 VID:PID 与 USB 序列号、
-            # 探活那帧表答没答)。判据取"探活那一段是不是应了" —— 表没应答(或压根没问)的一律不是实测,
-            # **哪怕口是真口、桥也真插着**: "桥插着"不等于"口后面是那块表", 那正是本仓不认的那一步。
-            return "真串口" in s and "探活: 应了" in s
-        if s.endswith("真串口"):
-            # 老日志(加探活凭据之前): 只有自述, 没有侧证。**不追认成假** —— 那时全仓就是这么写的;
-            # 但成色弱, 读的人可以另找证据(见 `proof_level`)。
-            return True
-        return False               # 读到了那一行, 而它不是"真串口" ⇒ 替身/干跑, 判出来是假
-    if legacy_serial is not None:
-        # 老日志兜底: 加 `_serial_note` 之前, 选口时打 `[串口] 用它: COMx`; 而干跑把选口那一步
-        # **整个换掉了** ⇒ 干跑日志里一句都没有。所以"读得到"就够当凭据, 不必知道它是不是真口名。
-        return True
-    return None                    # 什么都没有 ⇒ 判不出来
+def real_run_of(serial):
+    """有成功探活证据返回 True；明确探活失败返回 False；缺凭据返回 None。"""
+    if serial is None:
+        return None
+    if "| 探活: " not in serial:
+        return None
+    return "真串口" in serial and "探活: 应了" in serial
 
 
 def scan(path):
@@ -472,13 +380,8 @@ def scan(path):
       status       : "通过"/"失败"/"未定论"/"不构成总结论" 或 None(**抠不到就是 None, 不补默认**)
       counts       : {"满足": n, "失败": n, "未证": n}
       exit_code    : 日志里自报的退出码(int) 或 None
-      serial       : `trial._serial_note` 那行的原文(真串口报口名; 替身自报"不是一次实测记录") 或 None
-      legacy_serial: 老日志的兜底凭据 —— `[串口] 用它:` / `[串口] 显式指定:` 挑到的口名 或 None
-      real_run     : 由上面两条**凭据**判出来的"这一轮真开了硬件" 或 None(两条都没有 ⇒ 判不出来)
-                     ⚠ 干跑与真跑在对端不答时**都是 RX(0)**, 从别处分不开 ⇒ 只能靠这两条。
-                       规则住这里(2026-09-17), `scripts/_backfill.py` 那道"实测记录检查"与
-                       `project/tests/_suite.py` 的报表**共用它** —— 各写一份就迟早分叉,
-                       而分叉的后果是"把干跑当实测回填"这类**伪造记录**。
+      serial       : `application.execution._serial_note` 那行的原文(真串口报口名; 替身自报"不是一次实测记录") 或 None
+      real_run     : 由 serial 中的实际探活证据得出的 True、False 或 None。
     """
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         lines = fh.read().splitlines()
@@ -490,7 +393,7 @@ def scan(path):
            "status": None, "counts": {MARK_SATISFIED[1:-1]: 0, MARK_FAILED[1:-1]: 0,
                                       MARK_UNPROVEN[1:-1]: 0},
            "exit_code": None,
-           "serial": None, "legacy_serial": None, "real_run": None}
+           "serial": None, "real_run": None}
 
     for i, ln in enumerate(lines, 1):
         # 先剥行首的墙钟前缀(2026-09-17 起日志正文带它), 再 strip 缩进 —— **次序不能反**:
@@ -512,20 +415,9 @@ def scan(path):
             if "| 异常: " in s:
                 out["crashed"] = True
                 out["exception"] = s.rsplit("| 异常: ", 1)[1].strip().rstrip("=").strip() or None
-        # ---- 「这份日志到底是不是一次实测」的两条凭据(见返回值里的 serial/legacy_serial)----
-        # 这条判据的**对象是行首那几句话本身**, 不是"我记得那一轮没干跑"。2026-09-16 真漏过:
-        # 干跑日志落进了 `log/`(那是跑过的实况记录), 它与一次真跑的记录**长得一样**。
         if s.startswith("串口: "):
             out["serial"] = s[len("串口: "):].strip()
-        _sm = re.match(r"^\[串口\] (?:用它|显式指定):? ?(\S+?)(?:\s|$)", s)
-        if _sm:
-            # 老日志兜底: 加 `_serial_note` 之前, 选口时打这两句; 而干跑把选口那一步**整个换掉了**
-            # ⇒ 干跑日志里一句都没有。所以"读得到"就够当凭据, 不必知道它是不是真口名。
-            out["legacy_serial"] = _sm.group(1).strip("——")
-        # 判据本体收在 `real_run_of()` 里(三态) —— 这里只把两条凭据递过去, 不在这儿重写一遍:
-        # `scripts/_backfill.py` 那道实测检查 import 的是**同一个函数**, 于是"日志侧怎么判"与
-        # "回填侧怎么判"由结构保证一致, 不靠"两边记得一起改"。
-        out["real_run"] = real_run_of(out["serial"], out["legacy_serial"])
+        out["real_run"] = real_run_of(out["serial"])
         if MARK_ALERT in ln:
             rec = {"line_no": i, "text": s, "ts": ts}
             out["alerts"].append(rec)
