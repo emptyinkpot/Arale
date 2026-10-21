@@ -31,6 +31,23 @@ def table_address():
     return profile.get('TABLE_ADDR')
 
 
+def bcd8(value):
+    """把0..99编码为一个压缩BCD字节。"""
+    if type(value) is not int or not 0 <= value <= 99:
+        raise ValueError('BCD值应为0..99整数')
+    return ((value // 10) << 4) | (value % 10)
+
+
+def unbcd8(value):
+    """解码一个压缩BCD字节；任一半字节大于9时拒绝。"""
+    if type(value) is not int or not 0 <= value <= 0xFF:
+        raise ValueError('BCD字节应为0..255整数')
+    high, low = value >> 4, value & 0x0F
+    if high > 9 or low > 9:
+        raise ValueError('无效BCD字节0x%02X' % value)
+    return high * 10 + low
+
+
 
 
 BROADCAST_ADDR = b"\x99" * 6      # 645 广播地址(协议标准, 通用)
@@ -55,6 +72,36 @@ def frame_645(cmd, data, addr=None, preamble=True, proto=loglabel.PROTO_645):
     cs = (sum(body) & 0xFF)
     fr = body + bytes([cs]) + b"\x16"
     return loglabel.Frame((b"\xFE\xFE\xFE\xFE" + fr) if preamble else fr, proto)
+
+
+def read_di(di, *, addr=None):
+    """组 DL/T645-07 通用 DI 读请求；di 是标准四字节 DI 的整数表示。"""
+    if type(di) is not int or not 0 <= di <= 0xFFFFFFFF:
+        raise ValueError('DI应为0..0xFFFFFFFF整数')
+    return frame_645(0x11, di.to_bytes(4, 'little'), addr=addr or table_address())
+
+
+def write_di(di, value, *, addr=None):
+    """组 DL/T645-07 通用 DI 写请求；value 是 DI 后的数据域明文。"""
+    if type(di) is not int or not 0 <= di <= 0xFFFFFFFF:
+        raise ValueError('DI应为0..0xFFFFFFFF整数')
+    if not isinstance(value, (bytes, bytearray, memoryview)):
+        raise TypeError('DI写入值应为bytes-like')
+    return frame_645(0x14, di.to_bytes(4, 'little') + bytes(value), addr=addr or table_address())
+
+
+def decode_di_read(rx, di, *, want_addr=None):
+    """解码通用DI读应答，验证0x91命令及DI回显，返回(值, 说明)。"""
+    if type(di) is not int or not 0 <= di <= 0xFFFFFFFF:
+        raise ValueError('DI应为0..0xFFFFFFFF整数')
+    command, body, reason = decode_645_reply(rx, want_addr=want_addr)
+    expected = di.to_bytes(4, 'little')
+    if command != 0x91:
+        return None, reason or ('读应答命令应为0x91，实际为%s' %
+                                ('无应答' if command is None else '0x%02X' % command))
+    if len(body) < 4 or body[:4] != expected:
+        return None, '读应答DI回显不匹配'
+    return body[4:], ''
 
 
 def validate_645(b, allow_fe=True):
@@ -241,6 +288,17 @@ def selftest():
     ans = bytes.fromhex("68 11 11 11 11 11 11 68 91 06 34 3E 33 37 33 39 15 16")
     cmd, seg, why = decode_645_reply(ans)
     ok &= chk("decode_645_reply 读应答 0x91", cmd == 0x91 and seg == bytes.fromhex("01 0B 00 04 00 06"), why)
+    di = 0x04000B01
+    rd = read_di(di)
+    ok &= chk("read_di DI线上低字节优先", validate_645(rd)[0] and
+              decode_645_reply(rd)[1] == bytes.fromhex("01 0B 00 04"))
+    wr = write_di(di, bytes.fromhex("00 05"))
+    ok &= chk("write_di保留DI和值", validate_645(wr)[0] and
+              decode_645_reply(wr)[1] == bytes.fromhex("01 0B 00 04 00 05"))
+    read_value, read_error = decode_di_read(ans, di)
+    ok &= chk("decode_di_read匹配DI回显", read_value == bytes.fromhex("00 06") and not read_error)
+    mismatch_value, mismatch_error = decode_di_read(ans, 0x04000B02)
+    ok &= chk("decode_di_read拒绝错误DI回显", mismatch_value is None and 'DI回显' in mismatch_error)
     err = bytes.fromhex("68 11 11 11 11 11 11 68 D4 01 34 3F 16")
     cmd2, seg2, why = decode_645_reply(err)
     ok &= chk("decode_645_reply 错应答 0xD4", cmd2 == 0xD4 and seg2 == b"\x01", why)

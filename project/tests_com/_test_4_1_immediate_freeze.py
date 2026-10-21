@@ -7,11 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
-from application import operations as app_ops, meter as app_clocks, freezes as app_freezes
+from application import operations as app_ops, meter as app_clocks, freezes as app_freezes, energy as app_energy
 from application import services as app_flows
 from application.meter import Meter
 from application.freezes import trigger_instant
-from application.objects import FREEZE_SUBCLASS_IMMEDIATE
+from meterlib.p698 import FREEZE_SUBCLASS_IMMEDIATE
 from common import runlog
 from common.console import ensure_utf8_stdout
 
@@ -40,9 +40,13 @@ def print_slots(stage, result, *, records=False):
     for group in groups:
         for oad, value in group["values"].items():
             energy = int(oad[:4], 16) < 0x1000
-            items = list(enumerate(value, 1)) if energy and isinstance(value, list) else [(int(oad[-2:], 16) if energy else None, value)]
-            for index, actual in items:
-                slot = ("总槽" if index == 1 else f"费率{index - 1}") if index else "整体返回"
+            if energy and isinstance(value, dict) and "slots" in value:
+                items = [(item["index"], item["name"], item["value"]) for item in value["slots"]]
+            else:
+                items = [(index, app_energy.slot_name(index) if index else "整体返回", actual)
+                         for index, actual in (enumerate(value, 1) if energy and isinstance(value, list)
+                                               else [(int(oad[-2:], 16) if energy else None, value)])]
+            for index, slot, actual in items:
                 print({"label": stage, "oad": oad, "slot": slot if energy else "测量量",
                        "seq": group.get("seq"), "stamp": group.get("stamp"),
                        "requested_at": result["requested_at"], "answered_at": result["answered_at"],
@@ -55,18 +59,28 @@ def read_current(meter, columns, stage):
         print_slots(stage + " 当前值槽位", result)
 
 
-def read_positions(meter, columns, stage):
+def read_positions(meter, stage):
     for pos in range(1, 5):
-        for start in range(0, max(1, len(columns)), BATCH_SIZE):
-            result = capture(f"{stage} 冻结位置{pos} 列{start + 1}起", lambda: app_ops.record_value_rows(app_flows.observe(app_freezes.read_record_values(meter, FREEZE_SUBCLASS_IMMEDIATE, columns[start:start + BATCH_SIZE], pos=pos, chip="管理芯"))))
-            print_slots(f"{stage} 冻结位置{pos}槽位", result, records=True)
-            if result.get("value") == []:
-                break
+        result = capture(
+            f"{stage} 瞬时冻结第{pos}条完整记录",
+            app_flows.read_freeze_all_data,
+            meter, FREEZE_SUBCLASS_IMMEDIATE, position=pos, chip="管理芯",
+        )
+        collection = result.get("value")
+        if not isinstance(collection, dict):
+            continue
+        # 完整Collection已保存；此处只展开数据方便查阅，不作测试判定。
+        for record in collection["data"]["records"]:
+            values = {oad: item if "slots" in item else item["value"]
+                      for oad, item in record["values"].items()}
+            projection = dict(result, value=[dict(
+                seq=record["sequence"], stamp=record["stamp"], values=values)])
+            print_slots(f"{stage} 瞬时冻结第{pos}条槽位", projection, records=True)
 
 
 def collect(meter, columns):
     capture("触发前管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
-    read_positions(meter, columns, "触发前")
+    read_positions(meter, "触发前")
     next_trigger = None
     for number in range(1, TRIGGERS + 1):
         if next_trigger is not None:
@@ -90,7 +104,7 @@ def collect(meter, columns):
         read_current(meter, columns, stage + "后")
         time.sleep(WRITE_SETTLE)
         capture(stage + "后管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
-        read_positions(meter, columns, stage + "后")
+        read_positions(meter, stage + "后")
 
 
 def main():

@@ -510,6 +510,13 @@ def _resolve_com(match, probe, settings, raw):
                         snapshot={'判据': describe(match), '候选': []})
         raise PortselError(msg)
     if not probe:
+        # 黑盒脚本的 Meter(..., probe=False) 不做握手；当前机器同时有
+        # CP210x USB 口和蓝牙虚拟口时，优先选择 CP210x。
+        usb_hits = [h for h in hits
+                    if h.get('vid') == 0x10C4 and h.get('pid') == 0xEA60]
+        if len(usb_hits) == 1:
+            hit = usb_hits[0]
+            return hit['device'], False, '按 CP210x USB VID:PID 自动选择，没做探活(probe=False)'
         if len(hits) != 1:
             raise PortselError('关闭探活时需要唯一候选，实际为: %s' %
                                ' '.join(h['device'] for h in hits))

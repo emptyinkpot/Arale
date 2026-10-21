@@ -14,13 +14,12 @@ FREZ_PAGE_SIZE = 4096
 FREZ_END_ADDR = 4032
 
 
-import datetime
 import re
 
+from application import freezes
 from meterlib import watch
 from meterlib.p645 import AA80_MAX_LEN
 from application.services_debug.commands import _ENUM_NUM
-from application.services_debug.frez_minute import _MINFREZ_BASE
 
 
 
@@ -60,16 +59,9 @@ def wait_freeze_write(session, breakpoint_spec, timeout, trigger=None,
         fields=fields or {})
 
 
-def read_freeze_record(ser, subclass, position=1, wait=3.0, empty_ok=False):
-    """读取一条冻结记录，统一冻结测试脚本的记录入口。"""
-    from application.services_debug import commands
-    return commands.read_freeze_row(
-        ser, subclass, position, wait=wait, empty_ok=empty_ok)
-
-
 def check_record_sequence(current, previous, period):
     """检查相邻冻结记录的序号和时间间隔。"""
-    gap = frez_ts_gap(current, previous)
+    gap = freezes.frez_ts_gap(current, previous)
     ok = (bool(current) and bool(previous) and gap == period
           and current.get('seq') is not None
           and previous.get('seq') is not None
@@ -100,110 +92,6 @@ def st_field(text, field):
     """
     m = re.search(r"\b%s\s*=\s*(0x[0-9a-fA-F]+|\d+)" % re.escape(field), str(text or ""))
     return st_int(m.group(1)) if m else None
-
-
-
-
-def frez_abs_min(dt):
-    """datetime → 绝对分钟数(基准 2000-01-01 00:00; 与固件 `Point_Mins`/`Point_Days` 同一算法)。
-
-    分钟冻结与小时冻结共用这一把尺子: 整点边界就是**绝对分钟数整除 60** 的那一分钟
-    (`Point_Mins = Point_Days*1440 + 时*60 + 分`, 而 `Point_Hours = Point_Days*24 + 时` —— 两者
-    在整点上是同一个时刻的两种数法)。
-    """
-    return int((dt.replace(second=0, microsecond=0) - _MINFREZ_BASE).total_seconds() // 60)
-
-
-
-
-def frez_boundary(base_min, prd, kmin=3):
-    """≥ `base_min + kmin` 的**下一个边界分钟数**(绝对分钟数整除 `prd`)。纯算术, 不碰串口。
-
-    `prd` 是**以分钟计**的周期: 分钟冻结传通道自己的 `u16Period`(分钟); 小时冻结传
-    `u16Period * HOURFREZ_UNIT_MIN`(固件比的是"绝对小时数整除 prd", 而整点那一分钟的绝对分钟数
-    正好是 60 的整数倍 ⇒ 两边是同一个边界)。
-
-    `kmin = 3` 是留给"校时帧 + 计量芯 SPI 跟随"的时间: 拨到边界前 1 分钟那一刻, 距当下至少
-    2 分钟 ⇒ `MINFREZ_LEAD` 必然满足, 不必再加分支判它。
-    """
-    k = kmin
-    while (base_min + k) % prd:
-        k += 1
-    return base_min + k
-
-
-
-
-def frez_target(now_dt, boundary_min, sec=5):
-    """边界分钟数 → 校时目标串 = **[边界 − 1 分钟] 那一分、秒位 `sec`**。
-
-    这样表钟自然步进在 `60 - sec` 秒后落到边界那一分钟(校时那趟自己不落库, 见本节头部)。
-    分钟冻结与小时冻结共用它 —— 整点边界也是"某一分钟", 拨到它前一分钟同样到点。
-
-    `sec` 取大 = 离边界更近(4-2 要 ≤30s ⇒ 传 35)。⚠ 不能大到让目标时刻落到**当下之前**:
-    固件有"时间只能前进"守卫(TaskTime.c:127-128), 往回拨会被拒 —— 排边界时刻那一头
-    (`frez_boundary` 的 `kmin`)已经留够余量, 所以只要 `sec < 60 - kmin*60` 就安全。
-    """
-    base_min = frez_abs_min(now_dt)
-    return (now_dt.replace(second=sec, microsecond=0)
-            + datetime.timedelta(minutes=(boundary_min - 1) - base_min)
-            ).strftime("%Y-%m-%d %H:%M:%S")
-
-
-
-
-def frez_step_target(now_dt, prd, lead=59):
-    """`(边界时刻, 校时目标串)` —— 拨到**边界之后** `lead` 秒(默认 59), 边界取 `now_dt` 之后的下一个。
-
-    与 `frez_target` 的方向相反: 那个拨到边界**前**一分钟等自然步进走完那一分钟, 这个拨到边界**后**
-    只剩 1 秒 —— 固件那条记录本来就写在"边界之后的那次自然分钟步进"上(时标回填成边界整点),
-    所以落点贴着下一次步进才最短: 落边界后 59 秒只等 1 秒, 落边界后 5 秒要等 55 秒(实测)。
-    返回边界时刻是给调用方拿它当**对照物**核读回来的时标。
-    """
-    b = frez_boundary(frez_abs_min(now_dt), prd, kmin=1)
-    bdt = _MINFREZ_BASE + datetime.timedelta(minutes=b)
-    return bdt, (bdt + datetime.timedelta(seconds=lead)).strftime("%Y-%m-%d %H:%M:%S")
-
-
-
-
-def frez_expect_ts(b):
-    """冻结 buff 的 [秒,分,时,日,月,年偏移] → 时标串；取不全返回 None。"""
-    if len(b) < 6:
-        return None
-    return "%04d-%02d-%02d %02d:%02d:%02d" % (2000 + b[5], b[4], b[3], b[2], b[1], b[0])
-
-
-
-
-def frez_ts_gap(r1, r2):
-    """两条记录读数的**时标相差几分钟** → int 或 None(任一条读不到/无时标 ⇒ None)。"""
-    a = (r1 or {}).get("ts")
-    b = (r2 or {}).get("ts")
-    if not a or not b:
-        return None
-    try:
-        d1 = datetime.datetime.strptime(a, "%Y-%m-%d %H:%M:%S")
-        d2 = datetime.datetime.strptime(b, "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return None
-    return int((d1 - d2).total_seconds() // 60)
-
-
-
-
-def frez_crossed(t0, t1):
-    """窗口两端两次表钟读数 → 中间跨过整分了吗(True/False); 任一次读不出来 → None。
-
-    ⑤ 的否定期望要靠它**非空转**: 窗口里没跨过整分时"断点不命中"是必然的, 什么也没看 ——
-    那种"达成"是假的(与 4-7 两个窗口的 ⚠ 同一个病)。读不出来记 None(没做成), 不记达成。
-    """
-    try:
-        a = datetime.datetime.strptime(t0 or "", "%Y-%m-%d %H:%M:%S")
-        b = datetime.datetime.strptime(t1 or "", "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return None
-    return frez_abs_min(b) > frez_abs_min(a)
 
 
 

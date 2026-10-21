@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_minute —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from meterlib.p698 import FREEZE_SUBCLASS_MINUTE
 from application import objects as _objects698
 
 
@@ -17,11 +18,6 @@ MINFREZ_NEG_WIN = 95.0
 MINFREZ_LEAD = 40.0
 
 
-import datetime
-
-
-
-
 # ============================ 分钟冻结(4-2) ============================
 # 本表事实(离线读固件源码得到, 判据②/③/⑥ 靠它):
 #   `Tab_MinfrezPrd[8] = {15,0,…}`(UserCfg.c:568) ⇒ **只有 0 号通道**周期非 0, 其余 7 个在 `:321`
@@ -33,7 +29,7 @@ import datetime
 #   同一算法(`Point_Days` 已离线逐日比过 2026-09-21: 两边都是 9760 天)。
 # ⚠ 排边界时刻**必须先拿到 prd**(脚本自己 AA80 读 `s_stFrzStorageInfo`, 再交 `frez_store_decode` 解) ——
 #   拿不到就排不出, 那时如实记"没做成", 别拿 15 硬猜(猜错的表现是"断点没命中", 而它看起来像固件问题)。
-FREEZE_SUBCLASS_MINUTE = _objects698.FREEZE_SUBCLASS_MINUTE
+FREEZE_SUBCLASS_MINUTE = FREEZE_SUBCLASS_MINUTE
 
 
 
@@ -46,10 +42,6 @@ FREEZE_SUBCLASS_MINUTE = _objects698.FREEZE_SUBCLASS_MINUTE
 
 
 
-
-
-
-_MINFREZ_BASE = datetime.datetime(2000, 1, 1)
 
 
 

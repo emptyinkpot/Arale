@@ -34,6 +34,7 @@ from swdbg import gdbinit
 from swdbg.probe import Probe
 import application.services_debug.energy
 import application.services_debug.frez_common
+import application.freezes
 import application.services_debug.frez_immed
 import application.services_debug.frez_obj
 import application.services_debug.frez_year
@@ -221,7 +222,7 @@ def part_immed_frez(ctx):
 
     # ---- ① 落库时标 == 触发那一刻的表钟 ----
     immed = _idfrez_is_immed(id_txt)
-    want_ts = application.services_debug.frez_common.frez_expect_ts(stamp or [])
+    want_ts = application.freezes.frez_expect_ts(stamp or [])
     got_ts = rows[0].get("ts") if rows else None
     if not have_wb:
         ok1, why1 = None, "没有调试会话 ⇒ 写库点这一半不做(黑盒没有『那一刻的表钟』这个对照物)"

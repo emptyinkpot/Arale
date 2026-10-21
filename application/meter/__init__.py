@@ -350,10 +350,9 @@ def read_rate_config(meter, *, chip='管理芯', timeout=3.0, quiet=False):
 
 @recorded
 def clear_meter(meter, *, execute=False, timetag=None, chip='管理芯', timeout=30, quiet=False):
+    """发送一次698电表清零；厂内明文或认证传输沿用当前会话，由电表返回DAR。"""
     if not execute:
         raise ValueError('清零必须明确设置execute=True')
-    if meter.security is None or not meter.security.authenticated:
-        raise p698.SecurityError('清零缺少已认证的698安全连接')
     return operation(meter, 'action', objects.OMD_METER_CLEAR, (p698.D_NULL, None),
                      chip=chip, timetag=timetag, timeout=timeout, quiet=quiet)
 
@@ -363,5 +362,19 @@ def clear_meter(meter, *, execute=False, timetag=None, chip='管理芯', timeout
 def operate_relay(meter, on, *, timetag=None, chip='管理芯', timeout=30, quiet=False):
     if type(on) is not bool:
         raise ValueError('on应为bool')
-    return operation(meter, 'action', objects.OMD_RELAY_ON if on else objects.OMD_RELAY_OFF,
-                                (p698.D_NULL, None), chip=chip, timetag=timetag, timeout=timeout, quiet=quiet)
+    if on:
+        address = objects.OMD_RELAY_ON
+        value = (p698.D_Array, [(p698.D_Struct, [
+            (p698.D_OAD, 0),
+            (p698.D_Enum, 1),
+        ])])
+    else:
+        address = objects.OMD_RELAY_OFF
+        value = (p698.D_Array, [(p698.D_Struct, [
+            (p698.D_OAD, 0),
+            (p698.D_Unsigned, 0),
+            (p698.D_LongUnsigned, 0),
+            (p698.D_Bool, False),
+        ])])
+    return operation(meter, 'action', address, value,
+                      chip=chip, timetag=timetag, timeout=timeout, quiet=quiet)

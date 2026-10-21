@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_day —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from meterlib.p698 import FREEZE_SUBCLASS_DAY
 from application import objects as _objects698
 
 
@@ -25,8 +26,7 @@ DAYFREZ_MONTHEND_TOD = "23:59:05"
 
 import datetime
 
-from application.services_debug.frez_common import frez_abs_min, frez_target
-from application.services_debug.frez_minute import _MINFREZ_BASE
+from application.freezes import FREEZE_EPOCH, frez_abs_min, frez_target
 
 
 
@@ -55,7 +55,7 @@ from application.services_debug.frez_minute import _MINFREZ_BASE
 #   在 00:00:0x 那一刻去拨月末, day2 可能是当天 00:00:00 也可能是上一分钟的 23:59:59(差一天 ⇒
 #   补冻条数差 1 ⇒ 判据⑦ 冤红)。所以先做一次**同一天内**的校时(`DAYFREZ_MIDDAY_TOD` 那一步)把
 #   它钉死, 再拿那次拨钟的读数去排月末。
-FREEZE_SUBCLASS_DAY = _objects698.FREEZE_SUBCLASS_DAY
+FREEZE_SUBCLASS_DAY = FREEZE_SUBCLASS_DAY
 
 
 
@@ -111,7 +111,7 @@ def frez_abs_day(dt):
 
 def frez_day_date(day):
     """绝对天数 → 那一天的 `date`(纯算术, 不碰串口)。"""
-    return (_MINFREZ_BASE + datetime.timedelta(days=day)).date()
+    return (FREEZE_EPOCH + datetime.timedelta(days=day)).date()
 
 
 
@@ -179,7 +179,7 @@ def frez_catchup_plan(now_dt, prd, add, kmin=3, months=24):
         nxt = (cur + datetime.timedelta(days=32)).replace(day=1)
         month_end = nxt - datetime.timedelta(days=1)      # 这个月的月末
         cur = nxt
-        d1 = (month_end - _MINFREZ_BASE.date()).days
+        d1 = (month_end - FREEZE_EPOCH.date()).days
         trip_day = d1 + 1
         if trip_day % prd:                                # 自然跨月那条要落在网格上
             continue

@@ -1,3 +1,4 @@
+from meterlib.p698 import FREEZE_SUBCLASS_HOUR
 from application import operations as app_ops, meter as app_clocks
 from application import objects as _objects698
 # -*- coding: utf-8 -*-
@@ -25,12 +26,13 @@ from swdbg import gdbinit
 from swdbg.probe import Probe
 import application.services_debug.energy
 import application.services_debug.frez_common
+import application.freezes
 import application.services_debug.frez_hour
 import application.services_debug.frez_obj
 import application.services_debug.frez_year
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
-SUB = _objects698.FREEZE_SUBCLASS_HOUR     # 小时冻结记录子类(记录 OAD = 50 03 02 00)
+SUB = FREEZE_SUBCLASS_HOUR     # 小时冻结记录子类(记录 OAD = 50 03 02 00)
 IDX = _defs_frez_hour.HOURFREZ_INDEX        # `s_stFrzStorageInfo` 里小时冻结那一项的序号(ID_HourFrez)
 WAIT = 3.0                    # 记录读回 / 拨钟确认的单次等待
 SETTLE = 3.0                  # 停在写库点之后等它落完再读回
@@ -147,8 +149,8 @@ def _fill_one(ser, prd, i, total):
         dt = None
     if dt is None:
         return None, "第 %d/%d 轮: 表钟读不出来(%r) ⇒ 这个整点排不出" % (i, total, now)
-    b = application.services_debug.frez_common.frez_boundary(application.services_debug.frez_common.frez_abs_min(dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
-    tgt_i = application.services_debug.frez_common.frez_target(dt, b, sec=RING_LEAD)
+    b = application.freezes.frez_boundary(application.freezes.frez_abs_min(dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
+    tgt_i = application.freezes.frez_target(dt, b, sec=RING_LEAD)
     _dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt_i, chip='计量芯', timeout=WAIT))
     v, note = ('PASS' if _dar == 0 else 'FAIL'), f'DAR={_dar} ({dar_reason(_dar)})'
     if v != "PASS":
@@ -238,8 +240,8 @@ def part_hour_frez(ctx):
         now_dt = None
     if now_dt is None:
         _stop_unproven(ctx, "表钟读不出来(%r) ⇒ 排不出边界整点" % now)
-    b1 = application.services_debug.frez_common.frez_boundary(application.services_debug.frez_common.frez_abs_min(now_dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
-    tgt = application.services_debug.frez_common.frez_target(now_dt, b1)
+    b1 = application.freezes.frez_boundary(application.freezes.frez_abs_min(now_dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
+    tgt = application.freezes.frez_target(now_dt, b1)
     print("\n[拨钟] 表钟=%s → 目标=%s(整点边界 = 绝对分钟数 %d, 整除 %d = prd %d 小时)"
           % (now, tgt, b1, prd * _defs_frez_hour.HOURFREZ_UNIT_MIN, prd))
     app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt, chip='计量芯', timeout=WAIT))
@@ -311,7 +313,7 @@ def part_hour_frez(ctx):
     if SETTLE:
         time.sleep(SETTLE)          # 停在断[B](Write_FrezData 的**调用行**) ⇒ 等它落完
     post = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    want_ts = application.services_debug.frez_common.frez_expect_ts(buff)
+    want_ts = application.freezes.frez_expect_ts(buff)
     got_ts = (post or {}).get("ts")
     J.add("④ 698 读回最新一条的时标 == 写库那一刻 buff 的时标",
           None if (want_ts is None or got_ts is None) else (got_ts == want_ts),
@@ -330,7 +332,7 @@ def part_hour_frez(ctx):
                               label="4-3 非整点不落库(否定期望)",
                               falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑤"])
         c1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
-        crossed = application.services_debug.frez_common.frez_crossed(c0, c1)
+        crossed = application.freezes.frez_crossed(c0, c1)
         # 窗口里没跨过整分 ⇒ 这次否定期望**空转**(什么都没看), 记"没做成" —— 不许记达成。
         J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1))),
               None if (r5 is None or crossed is None) else (r5.get("ok") is True and crossed is True),
@@ -358,7 +360,7 @@ def part_hour_frez(ctx):
                   crit="⑥", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑥"], obs=judge.DEBUG)
         else:
             b2 = b1 + prd * _defs_frez_hour.HOURFREZ_UNIT_MIN
-            tgt2 = application.services_debug.frez_common.frez_target(d2, b2)
+            tgt2 = application.freezes.frez_target(d2, b2)
             print("\n[拨钟] 第二个整点: 表钟=%s → 目标=%s(整点边界 %d = 上一个 + prd 小时)"
                   % (now2, tgt2, b2))
             app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt2, chip='计量芯', timeout=WAIT))
@@ -368,7 +370,7 @@ def part_hour_frez(ctx):
                 time.sleep(SETTLE)
             p1 = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
             p2 = commands.read_freeze_row(ser, SUB, 2, wait=WAIT, empty_ok=True)
-            gap = application.services_debug.frez_common.frez_ts_gap(p1, p2)
+            gap = application.freezes.frez_ts_gap(p1, p2)
             want_gap = prd * _defs_frez_hour.HOURFREZ_UNIT_MIN
             seq_ok = _seq_next((p1 or {}).get("seq"), (p2 or {}).get("seq"))
             J.add("⑥ 698 读回相邻两条记录的时标相差 prd 小时且序号接着上一号",
@@ -397,7 +399,7 @@ def part_hour_frez(ctx):
                   crit="⑦", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑦"], obs=judge.DEBUG)
         else:
             tgt3 = application.services_debug.frez_hour.hourfrez_month_target(d3)
-            b3 = application.services_debug.frez_common.frez_abs_min(datetime.datetime.strptime(tgt3, "%Y-%m-%d %H:%M:%S")) + 1
+            b3 = application.freezes.frez_abs_min(datetime.datetime.strptime(tgt3, "%Y-%m-%d %H:%M:%S")) + 1
             # 月末那一分钟的绝对小时数是不是 prd 的整数倍 —— prd != 1 时可能不是, 那时这条**证不了**
             # (固件按"绝对小时数整除 prd"挑边界, 月末整点不一定是它的边界)。记"没做成", 不记 FAIL。
             on_grid = b3 % (prd * _defs_frez_hour.HOURFREZ_UNIT_MIN) == 0
@@ -416,7 +418,7 @@ def part_hour_frez(ctx):
                 pm = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
                 # ⚠ 断点记录里 `buff` 是 gdb 的原样字符串, 不是字节 —— 必须先过 `gdb_bytes`,
                 #   否则 `frez_expect_ts` 拿字符去加 2000, 真跑当场 TypeError(离线静态检查看不见)。
-                ts7 = application.services_debug.frez_common.frez_expect_ts(((r_w3 or {}).get("buff") or b""))
+                ts7 = application.freezes.frez_expect_ts(((r_w3 or {}).get("buff") or b""))
                 # 期望的时标: 次月 1 日 00:00:00 —— 由拨钟目标直接算出(月末那天 23:59:05 + 55s)
                 exp7 = (datetime.datetime.strptime(tgt3, "%Y-%m-%d %H:%M:%S")
                         + datetime.timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:00")

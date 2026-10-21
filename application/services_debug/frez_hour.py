@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_hour —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from meterlib.p698 import FREEZE_SUBCLASS_HOUR
 from application import objects as _objects698
 
 
@@ -42,7 +43,7 @@ import datetime
 #       0x32590-0x325da 内)。判据①(驱动源)只能在 断[A] 读, 判据③(buff 时标)只能在 断[B] 读。
 # ⚠ 两个断点必须**在放行之前都挂好**: 断[A] 停完一放行, 核几十微秒就到 断[B], 那时再挂已经晚了 ——
 #   它会掠过一次写库, 而现象是"断[B] 从没命中过"(与断点没挂上一模一样)。
-FREEZE_SUBCLASS_HOUR = _objects698.FREEZE_SUBCLASS_HOUR
+FREEZE_SUBCLASS_HOUR = FREEZE_SUBCLASS_HOUR
 
 
 

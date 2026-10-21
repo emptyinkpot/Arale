@@ -149,6 +149,36 @@ def read_event_records(meter, event, positions=10, *, start=1, columns=None, con
 
 
 @recorded
+def read_event_row(meter, event, pos=1, *, columns=None, timestamp_column='201E0200',
+                   chip='管理芯', timeout=3.0, quiet=False):
+    """读取单条事件记录并投影序号和指定时间列；事务原样保存在operation中。"""
+    if type(pos) is not int or not 1 <= pos <= 10:
+        raise ValueError('记录位置应在1..10')
+    time_oad = p698.oad_bytes(timestamp_column).hex().upper()
+    selected = tuple(dict.fromkeys(('20220200', time_oad,
+                                    *(p698.oad_bytes(key).hex().upper() for key in (columns or ())))))
+    result = read_event_records(meter, event, 1, start=pos, columns=selected,
+                                convert=False, chip=chip, timeout=timeout, quiet=quiet)
+    item = result['data'][0] if result['data'] else None
+    step = item['operation'] if item else (result['steps'][-1] if result['steps'] else None)
+    response = step.get('response') if step else None
+    rows = response.get('rows', []) if response else []
+    values = rows[0] if rows else None
+    seq = values.get('20220200') if values else None
+    stamp = values.get(time_oad) if values else None
+    if isinstance(seq, tuple):
+        seq = seq[1] if len(seq) == 2 else None
+    if isinstance(stamp, tuple):
+        stamp = stamp[1] if len(stamp) == 2 else None
+    empty = bool(step and step.get('response_choice') == 'Data' and not rows)
+    reason = (step.get('error') or step.get('diagnostics') or
+              (step.get('dar') if step.get('response_choice') == 'DAR' else None)) if step else None
+    return dict(position=pos, seq=seq, ts=stamp, empty=empty,
+                answered=bool(step and (step.get('rx_frames') or response)),
+                dar=step.get('dar') if step else None, reason=reason, operation=step)
+
+
+@recorded
 def read_event_snapshot(meter, event, positions=10, *, columns=None, chip='管理芯', timeout=3.0, quiet=False):
     definition = objects.event_definition(event)
     count = read_event_count(meter, event, chip=chip, timeout=timeout, quiet=quiet)

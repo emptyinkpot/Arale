@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_obj —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from meterlib.p698 import FREEZE_SUBCLASS_MINUTE
 from application import objects as _objects698
 
 import application.services_debug.frez_common as _defs_frez_common
@@ -47,7 +48,7 @@ def minfrez_energy_match(ser, body, pos=1, oads=None, chip=None, wait=3.0, tag="
         print("   !! 写库那一刻的 buff 只有 %d 字节, 短于 %d ⇒ 没有对照物" % (len(b), need))
         return None, "写库那一刻 buff 只有 %d 字节(要 %d 才够 %d 项) ⇒ 没有对照物, 这一条没做成" \
                      % (len(b), need, len(oads))
-    ud = Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{_objects698.FREEZE_SUBCLASS_MINUTE:02X}0200', pos=pos, rcsd=rcsd(FREEZE_RECORD_SEQ_OAD, FREEZE_RECORD_TIME_OAD, *oads)), chip=chip, timeout=wait)['apdu']
+    ud = Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{FREEZE_SUBCLASS_MINUTE:02X}0200', pos=pos, rcsd=rcsd(FREEZE_RECORD_SEQ_OAD, FREEZE_RECORD_TIME_OAD, *oads)), chip=chip, timeout=wait)['apdu']
     if not ud or ud[:2] != b"\x85\x03":
         print("   !! 记录读回无行(ud 空 / 应答不是 85 03) ⇒ 没有对照物")
         return None, "记录读回无行(ud 空或应答不是 85 03) ⇒ 没有对照物, 这一条没做成"

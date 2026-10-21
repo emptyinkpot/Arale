@@ -87,6 +87,7 @@ def load_json(path):
         fields['VAR_INFO'] = {key: tuple(value) for key, value in fields['VAR_INFO'].items()}
     fields.update(TABLE_ADDR=address, SERVER_TAIL=tail, MANAGE_AF=manage,
                   METER_AF=meter, CHIP_AF={'管理芯': manage, '计量芯': meter},
+                  SERIAL_RESPONSE_GAP=data.get('serial', {}).get('response_gap', 0.0),
                   __file__=str(path), __name__=path.stem)
     return SimpleNamespace(**fields)
 

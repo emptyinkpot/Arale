@@ -26,6 +26,7 @@ from swdbg import breakpoint
 from swdbg import gdbinit
 from swdbg.probe import Probe
 import application.services_debug.frez_common
+import application.freezes
 import application.services_debug.frez_obj
 import application.services_debug.frez_year
 
@@ -451,10 +452,10 @@ def part_billfrez_y(ctx):
                 prev = application.services_debug.frez_year.bfy_months_back(gcur5, 1)
                 exp_buff1 = (0, 0, 0, 1, prev[0], prev[1])
                 exp_buff2 = (0, 0, 0, 1, gcur5[4], gcur5[5])
-                exp5_ts = application.services_debug.frez_common.frez_expect_ts(exp_buff2)
+                exp5_ts = application.freezes.frez_expect_ts(exp_buff2)
                 print("   停在 %s, g_CurTime=%s ⇒ 期望两条 = %s(上一个月) 与 %s(当月, 表钟在 "
                       "%d 年 %d 月)" % (hit5.where(), _hexb(gcur5), exp5_ts,
-                                      application.services_debug.frez_common.frez_expect_ts(exp_buff1), ymd[5], ymd[4]))
+                                      application.freezes.frez_expect_ts(exp_buff1), ymd[5], ymd[4]))
                 bp_m = ctx.bp(("prev", "Check_BillFrezY", "Write_FrezData", 1))         # ⚠ 趁停着下
                 writes5 = _write(g, application.services_debug.frez_year.bfy_month_assign(gcur5))
                 print("   注入 %d 处: %s" % (len(writes5), "; ".join("%s=%s" % (e, v) for e, v, _o in writes5)))

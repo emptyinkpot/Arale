@@ -12,8 +12,11 @@ from application.objects import FREEZE_RECORD_COLUMNS
 from meterlib.transport import exchange_bytes
 from application.meter import Meter
 from application.debug.observations import direct_trigger
+from application import freezes as _freezes
+from application import events as _events
 from meterlib.session import chip_addr
 import datetime, json, os, re, sys, time
+from application.services import parameters as _parameters
 
 
 # ---- 传输层(零协议的一半): 串口对象 / 收发 / 选口 ----
@@ -794,104 +797,95 @@ EXIT_FACTORY_645 = bytes.fromhex("0F AA 00")
 
 # ============================ 参量读写通用积木(写参量能力 · 2026-09-09) ============================
 # 给"调节/配置写"(阶梯·费率·结算日等)用的通用 645 载体: 任意 DI 都能 0x11 读 / 0x14 受控写。
-# 域结构(受控字节/值排布)随 DI 家族各异 → 由上层按语义组好 domain_hex 传入, 本载体只管发+判 0x94;
-# 具体 DI 的语义仍落 p698 / 各类型化的高层动词(如 write_billday), 脚本不拼域。费控风格 style 无
-# 645/698 写入口(出厂烙死, 见 TaskFreeze.c:875 只读当 TAB_DispPara[style] 下标), 不在本载体覆盖范围。
-def _di_wire(di_hex):
+# DI号的字节序、645组帧、应答解码与回显校验归 meterlib.p645；收发和原始证据归
+# application.services.parameters。这里仅保留旧脚本使用的字符串DI入口和领域值编码。
+def _di_number(di_hex):
     """645 DI 人类串(高组先, 如 '04000B01') → 线上字节(低组先, 反序 01 0B 00 04).
     p645 里 BILLDAY_DI_HEX=04000B01(显示) 与 BILLDAY_READ_DI=010B0004(线上) 的差别即此。
     通用载体统一吃人类串、内部反转, 反转只落这一处(协议单点)。"""
-    return bytes.fromhex(di_hex)[::-1]
+    if not isinstance(di_hex, str):
+        raise TypeError('DI必须是8位十六进制字符串')
+    try:
+        raw = bytes.fromhex(di_hex)
+    except ValueError as exc:
+        raise ValueError('DI必须是8位十六进制字符串') from exc
+    if len(raw) != 4:
+        raise ValueError('DI必须恰好为4字节')
+    return int.from_bytes(raw, 'big')
 
 
 def read_param_di(ser, di_hex, wait=2.0, head=None, quiet=False):
     """发送 → 管理芯: 645 0x11 读任意 DI → 值字节(自 DI 回显 4B 后起)或 None(本函数自打印).
-    di_hex: 人类串(高组先, 如 '04000B01'), 内部反转为线上序。协议知识: 0x11 读 / 应答 0x91 回显 DI;
-    组帧自动 +0x33。值结构随 DI 家族各异(结算日=时/日), 由调用方按语义解; 本载体只取「DI 之后的值字节」,
-    不猜格式(协议单点)。"""
-    # 功能名**不带协议** —— 协议那一格是帧自己的属性(`frame_645` 组帧那一刻钉上的), 别在这儿再写一遍
-    head = head or ("读 DI %s" % di_hex.upper())
-    frame = frame_645(0x11, _di_wire(di_hex), addr=_defs_p645.table_address())
-    rx = exchange_bytes(ser, frame, wait=wait, tag='rd_' + di_hex, peer='管理芯', what=head)
-    cmd, seg, note = decode_645_reply(rx)
-    if cmd != 0x91 or len(seg) < 4:
-        opout(head, frame,
-               "应答非 0x91(实 0x%02X) 或无 DI 回显" % (cmd if cmd is not None else 0), ok=False,
-               quiet=quiet)
+    di_hex为显示顺序的8位DI；具体协议事务委托给参数业务服务。"""
+    di = _di_number(di_hex)
+    result = _parameters.read_di(ser, di, timeout=wait, tag='rd_' + di_hex.upper(),
+                                 what=head or ('读 DI %s' % di_hex.upper()), quiet=quiet)
+    value = result['decoded']
+    label = head or ('读 DI %s' % di_hex.upper())
+    if value is None:
+        detail = result['diagnostics'][-1]['message'] if result['diagnostics'] else '无有效读应答'
+        opout(label, result['request_apdu'], detail, ok=False, quiet=quiet)
         return None
-    val = seg[4:]          # 跳过 DI 回显 4B(线上序)
-    opout(head, frame,
-           "值[%dB]=%s" % (len(val), val.hex(" ").upper()), quiet=quiet)
-    return val
+    opout(label, result['request_apdu'], '值[%dB]=%s' % (len(value), value.hex(' ').upper()), quiet=quiet)
+    return value
 
 
 def write_param_di(ser, di_hex, value_hex, wait=2.0, tag="wr", head=None, quiet=False):
     """发送 → 管理芯: 645 0x14 受控写任意 DI(需先 enter_factory) → (verdict, note). 本函数自打印.
     di_hex: 人类串(高组先, 如 '04000B01'), 内部反转为线上序作帧头; value_hex: 该 DI 数据域【DI 之后】的
-    值明文 hex(受控字节 + 值排布随 DI 家族各异, 结算日 = 02 + 00×8 + 日, 见 _billday_value), 由上层按语义
-    组好传入, 本载体只发 + 判 0x94, 不猜值结构(协议单点)。协议知识: 0x14 写 / 应答 0x94=成功 /
-    0xD4=拒(带错误码); 组帧自动 +0x33。"""
-    head = head or ("0x14 写 DI %s 值=%s%s" % (
-        di_hex.upper(), value_hex[:8].upper(), "…" if len(value_hex) > 8 else ""))
-    frame = frame_645(0x14, _di_wire(di_hex) + bytes.fromhex(value_hex), addr=_defs_p645.table_address())
-    rx = exchange_bytes(ser, frame, wait=wait, tag=tag, peer='管理芯', what=head)
-    cmd, seg, note = decode_645_reply(rx)
-    if cmd == 0x94:
-        opout(head, frame, "0x14 写成功(94=14|0x80)", quiet=quiet)
+    value_hex为调用方按DI数据结构编码的明文字节；具体协议事务委托给参数业务服务。"""
+    di = _di_number(di_hex)
+    try:
+        value = bytes.fromhex(value_hex)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('DI写入值必须是偶数位十六进制字符串') from exc
+    result = _parameters.write_di(ser, di, value, timeout=wait, tag=tag,
+                                  what=head or ('写 DI %s' % di_hex.upper()), quiet=quiet)
+    command = (result['response'] or {}).get('command')
+    reason = (result['response'] or {}).get('reason') or ''
+    label = head or ('0x14 写 DI %s 值=%s%s' % (
+        di_hex.upper(), value_hex[:8].upper(), '…' if len(value_hex) > 8 else ''))
+    if command == 0x94:
+        opout(label, result['request_apdu'], "0x14 写成功(94=14|0x80)", quiet=quiet)
         return "PASS", "0x14 写成功"
-    if cmd == 0xD4:
-        note = "0x14 被拒 D4 " + (note or seg.hex(" "))
-        opout(head, frame, note, ok=False, quiet=quiet)
-        return "FAIL", note
-    opout(head, frame, "写无 0x94 应答" + (("(命令 0x%02X)" % cmd) if cmd is not None else ""),
-           ok=False, quiet=quiet)
-    return "FAIL", "无 0x94 应答"
+    if command == 0xD4:
+        detail = '0x14 被拒 D4 ' + reason
+        opout(label, result['request_apdu'], detail, ok=False, quiet=quiet)
+        return "FAIL", detail
+    detail = '写无 0x94 应答' + (('(命令 0x%02X)' % command) if command is not None else '')
+    opout(label, result['request_apdu'], detail, ok=False, quiet=quiet)
+    return "FAIL", detail
 
 
 def read_billday(ser, wait=2.0):
-    """发送 → 管理芯: 读第1结算日(645 0x11 读 DI 04000B01) → (时, 日) 或 None(本函数自打印).
-    当前应为 (0,5)=每月5号0点. 发出的帧(与 overlay 'user.rd.billday.d1' 同字节), 逐字节:
-      FE FE FE FE 68 11 11 11 11 11 11 68 11 04 34 3E 33 37 27 16
-      数据域 -0x33 = 01 0B 00 04(DI) | 00 05(值: 时0/每月5号0点; 两个值字节都是 BCD)."""
-    head = "读第1结算日"
-    frame = frame_645(0x11, BILLDAY_READ_DI, addr=_defs_p645.table_address())   # 645 结算日 DI 来自标准对象模型 p645
-    rx = exchange_bytes(ser, frame, wait=wait, tag='read_billday', peer='管理芯', what=head)
-    cmd, seg, _ = decode_645_reply(rx)
-    if cmd != 0x91 or len(seg) < 6:
-        opout(head, frame, "应答非 0x91(实 0x%02X) 或无值" % (cmd if cmd is not None else 0),
-               ok=False)
+    """读取第1结算日，返回(时, 日)；事务和BCD解码由参数服务完成。"""
+    result = _parameters.read_settlement_day(ser, timeout=wait)
+    value = result['decoded']
+    if value is None:
+        detail = result['diagnostics'][-1]['message'] if result['diagnostics'] else '无有效读应答'
+        opout('读第1结算日', result['request_apdu'], detail, ok=False)
         return None
-    try:
-        h, d = unbcd8(seg[-2]), unbcd8(seg[-1])       # 线上是 BCD: 固件读侧 DLT645App.c:5781 用 HEX_BCD 编出去
-    except ValueError as e:
-        opout(head, frame, "回读值不是 BCD: %s" % e, ok=False)
-        return None
-    opout(head, frame, "时=%d 日=%d → 每月%d号0点" % (h, d, d))
-    return (h, d)
-
-
-def _billday_value(day):
-    """0x14 写第1结算日 DI=04000B01 的【DI 之后】值明文(与 overlay v05/v06 解密一致, DI 由 write_param_di
-    从人类串反序生成), 逐字节:
-    02(DAT0=受控写, 需厂内) | 00×7(空) | <BCD(时0)> <BCD(day)>(值: 时0/每月<day>号0点)."""
-    day = int(day)
-    if not (1 <= day <= 31):
-        raise ValueError("结算日 day 需 1..31, 实为 %r" % day)
-    return b"\x02" + b"\x00" * 7 + bytes([bcd8(0), bcd8(day)])    # 时/日须 BCD: 固件 DLT645App.c:2224 `Is_nBCD` 不过就整条跳出(日==28 发 0x28, 发 0x1C 会被当非BCD拒掉)
+    hour, day = value
+    opout('读第1结算日', result['request_apdu'], '时=%d 日=%d → 每月%d号0点' % (hour, day, day))
+    return value
 
 
 def write_billday(ser, day, wait=2.0):
-    """发送 → 管理芯: 写第1结算日=每月 <day> 号0点(645 0x14 受控写, 需先 enter_factory)
-    → (verdict, 说明). 本函数自打印 TX. 发出的帧(day=6, 与 overlay 'user.wr.billday.d1.v06' 同字节), 逐字节:
-      FE FE FE FE 68 11 11 11 11 11 11 68 14 0E 34 3E 33 37 35 33 33 33 33 33 33 33 33 39 3A 16
-      day=5 与 overlay 'user.wr.billday.d1.v05' 同字节:
-      FE FE FE FE 68 11 11 11 11 11 11 68 14 0E 34 3E 33 37 35 33 33 33 33 33 33 33 33 38 39 16
-      数据域 -0x33 = 01 0B 00 04(DI 线上序) | 02 | 00×7 | 00 <day>(两帧只差末值字节与重算的 CS); 其它 day 同理.
-    判过: 应答命令 0x94(94=14|0x80, 写成功); 0xD4=被拒(带错误码). 组帧/判过经通用载体
-    write_param_di 单点(DI 反序 + _billday_value), 本函数只给 DI 人类串 + 值 + 头标."""
-    head = "写第1结算日=每月%d号0点(0x14 DI 04000B01)" % day
-    return write_param_di(ser, "04000B01", _billday_value(day).hex(), wait=wait,
-                          tag="wr_billday_%02d" % day, head=head)
+    """写第1结算日；返回旧调用方使用的(结果,说明)，底层事务由参数服务完成。"""
+    result = _parameters.write_settlement_day(ser, day, timeout=wait)
+    command = (result.get('response') or {}).get('command')
+    reason = (result.get('response') or {}).get('reason') or ''
+    frame = result['request_apdu']
+    if result['decoded'] is True:
+        opout('写第1结算日=每月%d号0点' % day, frame, '0x14 写成功(94=14|0x80)')
+        return 'PASS', '0x14 写成功'
+    if result['decoded'] is False:
+        detail = '0x14 被拒 D4 ' + reason
+        opout('写第1结算日=每月%d号0点' % day, frame, detail, ok=False)
+        return 'FAIL', detail
+    detail = '写无 0x94 应答' + (('(命令 0x%02X)' % command) if command is not None else '')
+    opout('写第1结算日=每月%d号0点' % day, frame, detail, ok=False)
+    return 'FAIL', detail
 
 
 def billday_range_evidence(ser, day, want=None, settle=1.0, wait=2.0, tag=""):
@@ -1374,58 +1368,38 @@ def swset_frez_id(kind):
 
 
 def read_freeze_row(ser, subclass=0x05, pos=1, chip=None, wait=3.0, empty_ok=False):
-    """发送 → <管理芯/计量芯>: 698 GetRequestRecord 读记录第 pos 条(1=最新) → {verdict,reason,seq,ts}.
-    subclass: 见 _objects698.FREEZE_SUBCLASS_NAME(0x00瞬时/0x02分钟/0x03小时/0x04日/0x05月结算/
-    0x06月冻结/0x08时区切换/0x09时段切换/0x0A费率切换/0x0B阶梯切换/0x11阶梯结算);
-    OAD = 50 <子类> 02 00. 本函数自打印.
-    empty_ok=False(默认): 应答 85 01 空数组 ⇒ 判 FAIL("该记录对象无内容") —— 适用于"该有却没有"的场合.
-    empty_ok=True: 空数组 ⇒ 判 TBD 并回报 empty=True —— 适用于"按设计就不该产生"的**否定期望**半支
-      (如 4-7: 没跨结算边界那趟本就不该落记录), 那时空记录是**达成**不是失败, 由调用方按判据定性.
-    ⚠ 两种"读不到"必须分得开(2026-09-16 修, 返回值里由 `answered` 承载): `answered=True`+`empty=True`
-      = **收到了应答且它说是空数组**(该记录对象确实没内容); `answered=False` = **这一趟没收到任何字节**
-      (没读到, 与"该对象有内容"与否无关)。原先两者都落进"空数组"支 ⇒ 断链/干跑会被否定期望半支
-      读成达成。**用 `empty` 之前先看 `answered`**。
-    发出的帧(结算冻结 subclass=0x05, pos=1, 管理芯), 逐字节:
-      68 24 00 43 05 11 11 11 11 11 11 A1 14 FF 05 03 03 50 05 02 00 09 01 02 00 20 23 02 00 00 20 21 02 00 00 59 8D 16
-      APDU = 05 03 03 GetRequestRecord PIID=03 | 50 05 02 00(结算冻结OAD) | 09 01(RSD: 方法09取第1条=最新)
-             | 02 00 20 23 02 00 00 20 21 02 00 00(RCSD: 回2列=记录序号OAD+冻结时间OAD) | 00
-    pos=2(倒数第2条) 只改 RSD 成 09 02, 逐字节:
-      68 24 00 43 05 11 11 11 11 11 11 A1 14 FF 05 03 03 50 05 02 00 09 02 02 00 20 23 02 00 00 20 21 02 00 00 AE 83 16
-    (最新一条/倒数第 2 条 字节 == SPECS '698.read.freeze.billmonth' / '.pos2'.)
-    应答应为 85 03(GetResponseRecord) 带记录行; 应答只回 85 01 空数组 = 该记录对象无内容(判 FAIL)."""
+    """调试层展示冻结记录结果；698请求和记录解码由 application.freezes 负责。"""
     cls = FREEZE_SUBCLASS_NAME.get(subclass, "sub%02X" % subclass)
-    peer = _chip_name(chip)
     head = "读%s冻结 pos%d(%s)" % (cls, pos, "最新" if pos == 1 else "第%d条" % pos)
-    rsd = bytes([0x09, int(pos) & 0xFF])
-    apdu = encode_request('read_record', 3, f'50{subclass:02X}0200', rcsd=FREEZE_RECORD_COLUMNS, rsd=rsd)
-    frame = encode_frame(apdu, address=chip_addr(chip))
-    response = Meter.attach(ser).exchange(apdu,chip=chip,timeout=wait)
-    frame = response['request_frame']
-    r = _record_pair(response)
-    if r is None:
-        dar = response.get('dar')
-        # ⚠ **没应答 ≠ 该记录对象无内容**(2026-09-16 修): 判据是**对象本身**(这一趟到底收没收到字节),
-        #   不是"解码器没解出 DAR" —— 原先两者都落 `dar is None`, 于是"对端一个字都没回"被读成
-        #   "空记录", 在**否定期望**半支里静默变成达成(干跑/断链都会那样绿)。`answered` 把两件事分开。
-        answered = True
-        reason = ("记录读回被拒 DAR=%d(%s)" % (dar, DAR.get(dar, "?"))) if dar is not None \
-            else "无 85 03 记录行(或该记录对象无内容)"
-        if not answered:
-            opout(head, frame, "无任何应答 ⇒ 这一次**没读到**(不是『该记录对象无内容』)", ok=None)
-            return {"verdict": "TBD", "reason": "无应答: 没读到", "seq": None, "ts": None,
-                    "dar": None, "empty": False, "answered": False}
-        if empty_ok and dar is None:
-            # 否定期望半支: 该对象按设计就不该有记录 ⇒ 空数组是达成, 不是失败; 定性交给调用方.
-            opout(head, frame, reason + " —— 本次按『不该产生』口径收, 是否为达成由判据定")
-            return {"verdict": "TBD", "reason": reason, "seq": None, "ts": None, "dar": None,
-                    "empty": True, "answered": True}
-        opout(head, frame, reason, ok=False)
-        return {"verdict": "FAIL", "reason": reason, "seq": None, "ts": None, "dar": dar,
-                "empty": dar is None, "answered": True}
-    line = "序号=%s 冻结时标=%s" % (r[0], r[1] if r[1] else "无1C时标")
-    opout(head, frame, line)
-    return {"verdict": "PASS", "reason": line, "seq": r[0], "ts": r[1], "dar": None,
-            "empty": False, "answered": True}
+    row = _freezes.read_record_row(Meter.attach(ser), subclass, pos,
+                                   chip=chip or '管理芯', timeout=wait, quiet=True)
+    operation = row.get('operation') or {}
+    frame = (operation.get('transaction') or {}).get('request_frame')
+    if frame is None:
+        frame = operation.get('request_apdu')
+    if row.get('seq') is not None:
+        line = "序号=%s 冻结时标=%s" % (row['seq'], row.get('ts') or "无1C时标")
+        opout(head, frame, line)
+        return {"verdict": "PASS", "reason": line, "seq": row['seq'], "ts": row.get('ts'),
+                "dar": row.get('dar'), "empty": False, "answered": row['answered']}
+    reason = row.get('reason')
+    if row.get('dar') is not None:
+        reason = "记录读回被拒 DAR=%d(%s)" % (row['dar'], DAR.get(row['dar'], "?"))
+    elif row.get('empty'):
+        reason = "应答返回空记录数组"
+    elif not row.get('answered'):
+        reason = "无任何应答 ⇒ 这一次没读到"
+    else:
+        reason = str(reason or "记录应答无法解码")
+    if row.get('empty') and empty_ok:
+        opout(head, frame, reason + " —— 本次按『不该产生』口径收, 是否为达成由调用方定")
+        verdict = "TBD"
+    else:
+        opout(head, frame, reason, ok=False if row.get('answered') else None)
+        verdict = "TBD" if not row.get('answered') else "FAIL"
+    return {"verdict": verdict, "reason": reason, "seq": None, "ts": None,
+            "dar": row.get('dar'), "empty": row.get('empty', False),
+            "answered": row.get('answered', False)}
 
 
 def frez_area_count(ser, subclass=0x05, chip=None, wait=3.0):
@@ -1444,55 +1418,35 @@ def frez_area_count(ser, subclass=0x05, chip=None, wait=3.0):
     return n
 
 
-def read_event_row(ser, code, pos=1, rcsd=None, chip=None, wait=3.0, col=None):
-    """发送 → 698 GetRequestRecord 读 事件记录 第 pos 条(1=最新) → {verdict,reason,seq,ts} 或 raw.
-    code = 事件名(如 '编程'/'拉闸') 或 事件编码 int(如 0x12); OAD 书写形 = 30<编码>0B<属性>(p698 EVENT_DEFINITIONS),
-    发前经 record_req_oad 归一化成 30<编码><属性>00 —— **属性**按该事件表项的类别取(`_event_req_attr`):
-    Class 7/9 ⇒ 2, Class 24(A/B/C 类事件: 过载/功率反向/失压…) ⇒ 10-evenum, 取错会被回 DAR=4(见 p698 该段说明).
-    应答应为 85 03(GetResponseRecord); 默认 RCSD 只选 记录序号 20220200 + 发生时间 201E0200 两列.
-    行布局与冻结一致(TAB_Program: 0x20220200 T_DoubleLongUn + 0x201E0200 T_DateTimeS), 故复用 _record_pair。
-    DAR!=0 判 FAIL(不再是 TBD); 无 85 03 才回 TBD 并打印原始 RX 供校准. 本函数自打印."""
-    code = _event_code(code)
-    oad = _EVENT_REC_OAD.get(code)
-    # `col` 只改**打印标签**: 同一段解码换个 RCSD 读的就是另一列(如结束时间列),
-    # 标签照旧写"发生时刻"会让人把两列读串(日志里两行长得一样)。默认不变。
-    name = EVENT_CODE_NAME.get(code, "未知编码0x%02X" % code)
-    peer = _chip_name(chip)
-    if oad is None:
-        # `frame=None`: 这一趟**根本没发帧**(连 OAD 都没登记), 判定行只能自己站着 —— 所以不传 proto
-        opout("事件编码0x%02X(%s) 未登记读回 OAD" % (code, name), None, "FAIL", ok=False)
-        return {"verdict": "FAIL", "reason": "未登记事件OAD", "seq": None, "ts": None}
-    attr = _event_req_attr(code)
-    head = "读%s事件 pos%d(%s) OAD=%s(发 %s)" % (
-        name, pos, "最新" if pos == 1 else "第%d条" % pos, oad,
-        record_req_oad(oad, attr=attr).hex(" ").upper())
-    rsd = bytes([0x09, int(pos) & 0xFF])
-    apdu = encode_request('read_record', 3, record_req_oad(oad, attr=attr, index=0), rsd=rsd, rcsd=rcsd or EVENT_RECORD_COLUMN_SELECTOR)
-    frame = encode_frame(apdu, address=chip_addr(chip))
-    response = Meter.attach(ser).exchange(apdu,chip=chip,timeout=wait)
-    frame = response['request_frame']
-    rx = b''.join(response['frames'])
-    r = _record_pair(response)
-    if r is None:
-        dar = response.get('dar')
-        if dar is not None:
-            reason = "记录读回被拒 DAR=%d(%s)" % (dar, DAR.get(dar, "?"))
-            opout(head, frame, reason, ok=False)
-            return {"verdict": "FAIL", "reason": reason, "seq": None, "ts": None, "dar": dar,
-                    "rx": rx.hex(" ")}
-        # 不是 DAR 打回: 分清**记录区为空**(台面本来就没有这条记录)与**行解码对不上**(协议侧),
-        # 两者都要打印完整原始应答(空的那种也留着, 复核时能自证)。见 `_rec_none_reason`。
-        why = _rec_none_reason(response['apdu'], name)
-        # `ok=None`(印 `[TBD]`)与下面 return 的 verdict 对齐 —— 这一支是**没做成**(行没解出来),
-        # 印成 `[FAIL]` 会让读日志的人把它当成一条"固件坏了"的结论(5-8 实踩)。
-        opout(head, frame, "%s(见原始 RX: %s)" % (why, rx.hex(" ")), ok=None)
-        return {"verdict": "TBD", "reason": why, "seq": None, "ts": None, "rx": rx.hex(" ")}
-    # `r[1] is None` ⟺ **选中的那一列回的是 D_NULL**。行解不出来时 `_record_pair` 交回 None,
-    # 上面那一支已经接走了 ⇒ 能走到这里而时标是空的, 只可能是"固件按设计没写这一格"
-    # (最新一条事件尚未结束: DLT698App.c:5788-5798 给结束时间列写 NULL), 不是"没读到"。
-    line = "序号=%s %s=%s" % (r[0], col or "发生时刻", r[1] if r[1] else "空(固件按设计没写这一格)")
-    opout(head, frame, line)
-    return {"verdict": "PASS", "reason": line, "seq": r[0], "ts": r[1], "rx": rx.hex(" ")}
+def read_event_row(ser, code, pos=1, chip=None, wait=3.0, col=None):
+    """读取事件行；记录服务负责698请求、响应和列解析。"""
+    event = _event_code(code)
+    timestamp_column = '20200200' if col == '结束时间' else '201E0200'
+    row = _events.read_event_row(Meter.attach(ser), event, pos,
+        timestamp_column=timestamp_column, chip=_chip_name(chip), timeout=wait, quiet=True)
+    operation = row.get('operation') or {}
+    frame = (operation.get('transaction') or {}).get('request_frame') or operation.get('request_apdu')
+    name = EVENT_CODE_NAME.get(event, '未知编码0x%02X' % event)
+    rx = ' '.join(raw.hex(' ') for raw in operation.get('rx_frames', ()))
+    if row.get('seq') is not None:
+        line = '序号=%s %s=%s' % (row['seq'], col or '发生时刻',
+                                  row.get('ts') or '空(固件按设计未写该列)')
+        opout('读%s事件 pos%d' % (name, pos), frame, line)
+        return dict(verdict='PASS', reason=line, seq=row['seq'], ts=row.get('ts'),
+                    dar=row.get('dar'), rx=rx)
+    if row.get('dar') is not None:
+        reason = '记录读回被拒 DAR=%d(%s)' % (row['dar'], DAR.get(row['dar'], '?'))
+        verdict = 'FAIL'
+    elif row.get('empty'):
+        reason, verdict = '记录区为空(%s)' % name, 'TBD'
+    elif not row.get('answered'):
+        reason, verdict = '无应答: 没读到', 'TBD'
+    else:
+        reason, verdict = str(row.get('reason') or '记录应答无法解码'), 'TBD'
+    opout('读%s事件 pos%d' % (name, pos), frame, reason,
+          ok=False if verdict == 'FAIL' else None)
+    return dict(verdict=verdict, reason=reason, seq=None, ts=None, dar=row.get('dar'),
+                empty=row.get('empty', False), answered=row.get('answered', False), rx=rx)
 
 
 def event_advanced(rec, pre=None, not_before=None):
@@ -1698,22 +1652,6 @@ _RATE_PARA_EXTRA = {"noWeekDay": (0xFF,)}
 _RP_ORDER = ("zone", "list", "slot", "rate", "holiday", "step", "zWeekDay", "noWeekDay")
 
 
-def bcd8(n):
-    """n(0..99) → 1B BCD。固件写侧 `Is_nBCD` 拒非 BCD、用 `BCD_HEX` 解。"""
-    if not (0 <= n <= 99):
-        raise ValueError("bcd8 只吃 0..99, 实为 %r(超了就是**十进制位数超一个字节**, 别静默截)" % (n,))
-    return ((n // 10) << 4) | (n % 10)
-
-
-def unbcd8(b):
-    """1B BCD → 整数. `bcd8` 的逆, 读侧用(固件读侧是 `Platform/Common.c:HEX_BCD`, 与 `bcd8` 同式)。
-    非 BCD 字节一律**抛**不猜 —— 静默当二进制解正是"写 28 读回 40"那种假读数的来源。"""
-    b = int(b)
-    if (b >> 4) > 0x09 or (b & 0x0F) > 0x09:
-        raise ValueError("0x%02X 不是 BCD 字节(固件 `Is_nBCD` 也不认它)" % (b & 0xFF,))
-    return (b >> 4) * 10 + (b & 0x0F)
-
-
 def rate_val(n, nb=1, key=None):
     """费率参量值 → 645 写值 hex = 8B 受控前缀 + nb B 真值(**低位在前**)。
 
@@ -1731,7 +1669,7 @@ def rate_val(n, nb=1, key=None):
         return (_SWSET_PREFIX + bytes([int(n) & 0xFF])).hex()
     if not (0 <= int(n) < 100 ** nb):
         raise ValueError("%s=%r 超出 %d 字节 BCD 能表示的范围(0..%d)" % (key, n, nb, 100 ** nb - 1))
-    return (_SWSET_PREFIX + bytes(bcd8((n // (100 ** i)) % 100) for i in range(nb))).hex()
+    return (_SWSET_PREFIX + bytes(_defs_p645.bcd8((n // (100 ** i)) % 100) for i in range(nb))).hex()
 
 
 def dec_rate_val(key, val, nb):
@@ -1806,7 +1744,7 @@ def write_holiday(ser, item, tno, day, month, year, wait=2.5, quiet=False):
     """645 写公共假日第 item 条 = (时段表号, 日, 月, 年) BCD → (verdict, note)。写后固件自动重算。
     ⚠ 副作用: 写侧 `Recd_PrgHoliday` 会落一条**编程记录**(与 3-2 写切换设定同性质)。"""
     return write_param_di(ser, holiday_di(item),
-                          (_SWSET_PREFIX + bytes(bcd8(x) for x in (tno, day, month, year))).hex(),
+                          (_SWSET_PREFIX + bytes(_defs_p645.bcd8(x) for x in (tno, day, month, year))).hex(),
                           wait=wait, quiet=quiet, tag="wr_holiday_%d" % item,
                           head="写公共假日第%d条 = 表号%d 日%d 月%d 年%d"
                                % (item, tno, day, month, year))

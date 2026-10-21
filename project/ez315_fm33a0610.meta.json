@@ -28,6 +28,7 @@
     "baud": 9600,
     "parity": "E",
     "stopbits": 1,
+    "response_gap": 0.3,
     "note": "CP210x 桥, DL/T645 + DL/T698.45 同口"
   },
   "table": {

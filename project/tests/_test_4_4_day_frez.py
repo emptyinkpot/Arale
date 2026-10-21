@@ -1,5 +1,6 @@
 from common.gdbvalue import gdb_bytes
 from common.gdbvalue import gdb_ints
+from meterlib.p698 import FREEZE_SUBCLASS_DAY
 from application import operations as app_ops, meter as app_clocks
 from application import objects as _objects698
 # -*- coding: utf-8 -*-
@@ -30,12 +31,13 @@ from swdbg import gdbinit
 from swdbg.probe import Probe
 import application.services_debug.energy
 import application.services_debug.frez_common
+import application.freezes
 import application.services_debug.frez_day
 import application.services_debug.frez_obj
 import application.services_debug.frez_year
 
 # ---- 子项参数(纯数据; 要改的在这里改) ----
-SUB = _objects698.FREEZE_SUBCLASS_DAY      # 日冻结记录子类(记录 OAD = 50 04 02 00)
+SUB = FREEZE_SUBCLASS_DAY      # 日冻结记录子类(记录 OAD = 50 04 02 00)
 IDX = _defs_frez_day.DAYFREZ_INDEX         # `s_stFrzStorageInfo` 里日冻结那一项的序号(ID_DayFrez)
 ADD = _defs_frez_day.DAYFREZ_ADD           # TAB_FrezAdd[EM_Day] —— 校时那趟最多补写这么条
 WAIT = 3.0                    # 记录读回 / 拨钟确认的单次等待
@@ -369,7 +371,7 @@ def part_day_frez(ctx):
           % (" ".join("%02X" % x for x in dmd_stop) if dmd_stop else "读不到",
              " ".join("%02X" % x for x in dmd_after) if dmd_after else "读不到"))
     post = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    want_ts = application.services_debug.frez_common.frez_expect_ts(buff)
+    want_ts = application.freezes.frez_expect_ts(buff)
     got_ts = (post or {}).get("ts")
     J.add("④ 698 读回最新一条的时标 == 写库那一刻 buff 的时标",
           None if (want_ts is None or got_ts is None) else (got_ts == want_ts),
@@ -388,7 +390,7 @@ def part_day_frez(ctx):
                               label="4-4 非日界不落库(否定期望)",
                               falsify=application.services_debug.frez_day.DAYFREZ_FALSIFY["⑤"])
         c1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
-        crossed = application.services_debug.frez_common.frez_crossed(c0, c1)
+        crossed = application.freezes.frez_crossed(c0, c1)
         # 窗口里没跨过整分 ⇒ 这次否定期望**空转**(什么都没看), 记"没做成" —— 不许记达成。
         J.add("⑤ %.0fs 窗口里 %s 不命中, 且窗口里表钟跨过一个整分" % (NEG_WIN, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))),
               None if (r5 is None or crossed is None) else (r5.get("ok") is True and crossed is True),
@@ -422,7 +424,7 @@ def part_day_frez(ctx):
                 time.sleep(SETTLE)
             p1 = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
             p2 = commands.read_freeze_row(ser, SUB, 2, wait=WAIT, empty_ok=True)
-            gap = application.services_debug.frez_common.frez_ts_gap(p1, p2)
+            gap = application.freezes.frez_ts_gap(p1, p2)
             want_gap = prd * 1440          # `frez_ts_gap` 给的是**分钟**
             J.add("⑥ 相邻两条读回记录的时标相差 prd 天",
                   None if gap is None else (gap == want_gap),
@@ -523,7 +525,7 @@ def part_day_frez(ctx):
                 J.add(lbl_month, None if got8 is None else (got8 == exp8 and _hit_any(r_g8, r_w8)),
                       "记录 %s; 期望 %s(跨月那一刻 buff 解出的是 %s); %s"
                       % (application.services_debug.frez_year.rec_row_txt(pm), exp8,
-                         application.services_debug.frez_common.frez_expect_ts(((r_w8 or {}).get("buff") or b""))
+                         application.freezes.frez_expect_ts(((r_w8 or {}).get("buff") or b""))
                          or "读不到",
                          (r_w8 or {}).get("detail") or "断[B] 没停到"),
                       crit="⑧", falsify=application.services_debug.frez_day.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)

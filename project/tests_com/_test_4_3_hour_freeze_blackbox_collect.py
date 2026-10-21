@@ -12,7 +12,7 @@ from application import operations as app_ops, meter as app_clocks, freezes as a
 from application import services as app_flows
 from application.meter import Meter
 from application.freezes import configured_boundary
-from application.objects import FREEZE_SUBCLASS_HOUR
+from meterlib.p698 import FREEZE_SUBCLASS_HOUR
 from common import runlog
 from common.console import ensure_utf8_stdout
 

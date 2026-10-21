@@ -1,12 +1,185 @@
 """组合表钟、冻结和电量操作的冻结采集服务。"""
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
-from application import meter as clocks, operations as op, freezes
+from application import meter as clocks, operations as op, freezes, energy
 from meterlib import p698 as p
 from .common import _date
 from .state import snapshot_state, restore_state, parameter, write_parameter
 from .clocks import cross_time
+from application.result import recorded
+
+
+@recorded
+def read_freeze_all_data(meter, subclass, *, position=1, stamp=None,
+                         chip='管理芯', decode_values=True, timeout=3.0,
+                         quiet=False, config=None, metadata=None):
+    """按698冻结子类读取当前配置中的全部对象；只读，不触发冻结。
+
+    每批最多6个对象。首批取得序号后，其余批次按该序号读取。
+    config可传本轮已读取的配置Operation，metadata可传本轮已读取的倍率、单位。
+    未传入时先读取配置及元数据，再读取记录；不在分帧记录之间穿插元数据请求。
+    返回Collection；data.records按通道保存记录，values按OAD保存原值或ValueItem。
+    配置为空、没有历史记录均保留实际状态；失败批次及已读数据留在结果中。
+    """
+    if type(subclass) is not int or not 0 <= subclass <= 255:
+        raise ValueError('冻结子类应为0..255整数')
+    if type(position) is not int or not 1 <= position <= 255:
+        raise ValueError('冻结记录位置应为1..255整数')
+    if stamp is not None:
+        if not isinstance(stamp, str):
+            raise ValueError('冻结时标须为YYYY-MM-DD HH:MM:SS字符串')
+        datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+    data = dict(subclass=subclass, config_oad=f'50{subclass:02X}0300',
+                record_oad=f'50{subclass:02X}0200', config=None, records=[])
+    steps = []
+    if config is None:
+        config = freezes.read_config(meter, subclass, chip=chip, timeout=timeout, quiet=quiet)
+        steps.append(config)
+    if op.failed(config) or config.get('decoded') is None:
+        return op.collection(data, steps, stopped=True, reason='冻结配置读取失败')
+    entries = config['decoded']
+    data['config'] = dict(count=len(entries), entries=[
+        dict(period=period, oad=oad, depth=depth) for period, oad, depth in entries])
+    meta = op.collection(metadata or {})
+    if decode_values and entries and metadata is None:
+        meta = op.read_metadata(meter, tuple(dict.fromkeys(oad for _, oad, _ in entries)),
+                                chip=chip, timeout=timeout, quiet=quiet)
+        steps.extend(meta['steps'])
+    groups = {}
+    for _, oad, _ in entries:
+        channel = (int(oad[4:6], 16) >> 5) if subclass == p.FREEZE_SUBCLASS_MINUTE else 0
+        keys = groups.setdefault(channel, [])
+        if oad not in keys:
+            keys.append(oad)
+    stopped = False
+    for channel, keys in groups.items():
+        row = dict(channel=channel, position=position, sequence=None, stamp=None,
+                   empty=None, complete=False, values={}, errors=[])
+        data['records'].append(row)
+        locked_stamp, locked_seq = stamp, None
+        for start in range(0, len(keys), 6):
+            batch = keys[start:start + 6]
+            step = freezes.read_record(meter, subclass, batch, pos=position,
+                                       stamp=locked_stamp if locked_seq is None else None,
+                                       sequence=locked_seq, chip=chip,
+                                       timeout=timeout, quiet=quiet)
+            steps.append(step)
+            if op.failed(step) or step.get('decoded') is None:
+                row['errors'].append(dict(oads=batch, reason='冻结记录读取失败'))
+                stopped = True
+                continue
+            rows = step['decoded']
+            if not rows:
+                row['empty'] = locked_seq is None
+                if locked_seq is not None:
+                    row['errors'].append(dict(oads=batch, reason='已锁定记录读取为空'))
+                    stopped = True
+                break
+            if len(rows) != 1:
+                row['errors'].append(dict(oads=batch, reason='单条记录请求返回多条记录'))
+                stopped = True
+                continue
+            current = rows[0]
+            if locked_seq is None:
+                locked_seq, locked_stamp = current['seq'], current['stamp']
+                row.update(sequence=locked_seq, stamp=locked_stamp, empty=False)
+            elif (current['seq'], current['stamp']) != (locked_seq, locked_stamp):
+                row['errors'].append(dict(oads=batch, reason='分批读取的记录序号或时标变化'))
+                stopped = True
+                continue
+            if decode_values:
+                if any(op.failed(item) for item in meta['steps']):
+                    row['errors'].append(dict(oads=batch, reason='工程量换算所需元数据读取失败'))
+                    stopped = True
+                items = op._items(current['values'], meta['data'] or {}, None)
+                for key, item in items.items():
+                    slots = energy.slot_values(key, item['value'])
+                    if slots is not None:
+                        item['slots'] = slots
+                row['values'].update(items)
+                for key, item in items.items():
+                    if item['diagnostics']:
+                        row['errors'].append(dict(oads=[key], reason=item['diagnostics']))
+                        stopped = True
+            else:
+                row['values'].update(current['values'])
+        row['complete'] = not row['errors'] and (row['empty'] is True or len(row['values']) == len(keys))
+        stopped |= not row['complete']
+    return op.collection(data, steps, stopped=stopped,
+                         reason='部分冻结对象未完整读取或转换' if stopped else None)
+
+
+LADDER_PARAMETER_OAD = '401A0200'
+LADDER_DATE_FIELD = 2
+LADDER_DATE_GROUPS = 4
+LADDER_MONTHLY_MARKER = 99
+
+
+def ladder_date_groups(parameter_value):
+    """Return the four ladder settlement date groups from 401A0200."""
+    if not (isinstance(parameter_value, tuple) and len(parameter_value) == 2):
+        raise p.ProtocolError('阶梯参数结构错误')
+    fields = list(parameter_value[1])
+    if len(fields) <= LADDER_DATE_FIELD:
+        raise p.ProtocolError('阶梯结算日期字段缺失')
+    date_value = fields[LADDER_DATE_FIELD]
+    if not (isinstance(date_value, tuple) and date_value[0] == 1):
+        raise p.ProtocolError('阶梯结算日期应为数组')
+    groups = date_value[1]
+    if len(groups) != LADDER_DATE_GROUPS:
+        raise p.ProtocolError('阶梯结算日期应包含4组')
+    return fields, groups
+
+
+def ladder_dates(parameter_value, groups):
+    """Build a 401A0200 value with four validated month/day/hour groups."""
+    fields, _ = ladder_date_groups(parameter_value)
+    if len(groups) != LADDER_DATE_GROUPS:
+        raise ValueError('阶梯结算日期必须提供4组')
+    encoded = []
+    for month, day, hour in groups:
+        if type(month) is not int or type(day) is not int or type(hour) is not int:
+            raise ValueError('阶梯结算日期必须使用整数')
+        if not (month == LADDER_MONTHLY_MARKER or 1 <= month <= 12):
+            raise ValueError('月份应为1..12或月循环标记99')
+        if not 1 <= day <= 28 or not 0 <= hour <= 23:
+            raise ValueError('日期应为1..28，小时应为0..23')
+        encoded.append((2, [(0x11, month), (0x11, day), (0x11, hour)]))
+    fields[LADDER_DATE_FIELD] = (1, encoded)
+    return (parameter_value[0], fields)
+
+
+def configure_ladder_dates(meter, parameter_value, groups, *, chip='管理芯',
+                           timeout=3.0, quiet=False):
+    """Write and read back the current ladder settlement date configuration."""
+    value = ladder_dates(parameter_value, groups)
+    return write_parameter(meter, LADDER_PARAMETER_OAD, value, chip=chip,
+                           timeout=timeout, quiet=quiet)
+
+
+def read_ladder_parameter(meter, *, chip='管理芯', timeout=3.0, quiet=False):
+    return op.operation(meter, 'read', LADDER_PARAMETER_OAD, chip=chip,
+                        timeout=timeout, quiet=quiet)
+
+
+def next_ladder_boundary(meter, *, chip='管理芯', timeout=3.0, quiet=False):
+    clock = clocks.read_clock(meter, chip=chip, timeout=timeout, quiet=quiet)
+    if op.failed(clock):
+        return op.collection(None, [clock], stopped=True, reason='读取阶梯边界表钟失败')
+    parameter = read_ladder_parameter(meter, chip=chip, timeout=timeout, quiet=quiet)
+    if op.failed(parameter):
+        return op.collection(None, [clock, parameter], stopped=True, reason='读取阶梯参数失败')
+    try:
+        boundary = freezes.configured_boundary(
+            p.FREEZE_SUBCLASS_LADDER_SETTLEMENT,
+            _date(parameter_value := op.decoded(clock)),
+            parameters={'401A0203': op.decoded(parameter)[1][LADDER_DATE_FIELD]},
+        )
+    except Exception as exc:
+        return op.collection(None, [clock, parameter], stopped=True,
+                             reason=str(exc))
+    return op.collection(str(boundary), [clock, parameter])
 
 
 def wait_record(meter, name, subclass, stamp, energy_ois=None, *, wait_timeout=95, request_timeout=3.0, poll=3.0):
@@ -20,8 +193,16 @@ def wait_record(meter, name, subclass, stamp, energy_ois=None, *, wait_timeout=9
         step = freezes.read_record(meter, subclass, (), stamp=stamp, timeout=min(request_timeout, remaining))
         steps.append(step)
         if not op.failed(step) and step['decoded'] and all(row['stamp'] == stamp for row in step['decoded']):
-            data = dict(name=name, stamp=stamp, record=step, energy=None)
-            if energy_ois is not None:
+            complete = read_freeze_all_data(meter, subclass, stamp=stamp, timeout=request_timeout)
+            steps.extend(complete['steps'])
+            data = dict(name=name, stamp=stamp, record=step, all_data=complete, energy=None)
+            if complete['stopped']:
+                return op.collection(data, steps, stopped=True, reason=complete['reason'])
+            if energy_ois is None:
+                energy_ois = list(dict.fromkeys(
+                    entry['oad'][:4] for entry in complete['data']['config']['entries']
+                    if int(entry['oad'][:4], 16) < 0x2000))
+            if energy_ois:
                 result = collect_record_energy(meter, name, subclass, energy_ois, stamp=stamp,
                                                timeout=request_timeout)
                 steps.extend(result['steps'])
@@ -39,13 +220,13 @@ def collect_record_energy(meter, name, subclass, energy_ois, *, stamp, timeout=3
     if result['stopped']:
         return result
     reference = {}
-    if subclass == 2:
-        config = freezes.read_config(meter, 2, chip='计量芯', timeout=timeout)
+    if subclass == p.FREEZE_SUBCLASS_MINUTE:
+        config = freezes.read_config(meter, p.FREEZE_SUBCLASS_MINUTE, chip='计量芯', timeout=timeout)
         result['steps'].append(config)
         if not op.failed(config) and config['decoded'] is not None:
             selected = [item for item in config['decoded'] if item[1][:4] in energy_ois
                         and (int(item[1][4:6], 16) & 31) == 8 and item[1][-2:] == '01']
-            other = freezes.configured_records(meter, 2, selected, stamp, chip='计量芯', timeout=timeout)
+            other = freezes.configured_records(meter, p.FREEZE_SUBCLASS_MINUTE, selected, stamp, chip='计量芯', timeout=timeout)
             result['steps'].extend(other['steps'])
             reference = {key[:4]: value for key, value in other['data'].items()}
     for row in result['data'] or []:
@@ -60,7 +241,7 @@ def collect_record_energy(meter, name, subclass, energy_ois, *, stamp, timeout=3
     return result
 
 
-def collect_freezes(meter, kinds, energy_ois):
+def collect_freezes(meter, kinds, energy_ois=None):
     results, steps = [], []
     for name, subclass in kinds:
         saved = None
@@ -72,13 +253,13 @@ def collect_freezes(meter, kinds, energy_ois):
             now = _date(op.decoded(clock))
             if now is None:
                 raise p.ReadError('未取得触发所需管理芯表钟')
-            if subclass in (3, 6):
+            if subclass in (p.FREEZE_SUBCLASS_HOUR, p.FREEZE_SUBCLASS_MONTH):
                 latest = freezes.read_record(meter, subclass)
                 local.append(latest)
                 if not op.failed(latest) and latest['decoded']:
                     now = max(now, _date(latest['decoded'][0]['stamp']))
             params = {}
-            if subclass == 0:
+            if subclass == p.FREEZE_SUBCLASS_IMMEDIATE:
                 stamp = now.replace(second=0).strftime('%Y-%m-%d %H:%M:%S')
                 trigger = freezes.trigger_instant(meter, timetag=(clock['decoded'], (1, 1)))
                 local.append(trigger)
@@ -86,11 +267,11 @@ def collect_freezes(meter, kinds, energy_ois):
                 if trigger['dar'] != 0:
                     raise p.ReadError('瞬时冻结动作未返回DAR=0', trigger['dar'])
             else:
-                if subclass in (8, 9, 10, 11):
+                if subclass in (p.FREEZE_SUBCLASS_TIME_ZONE_SWITCH, p.FREEZE_SUBCLASS_TIME_PERIOD_SWITCH, p.FREEZE_SUBCLASS_RATE_SWITCH, p.FREEZE_SUBCLASS_LADDER_SWITCH):
                     switch = f'40{subclass:02X}0200'
-                    pairs = {8: [('40140200', '40150200')],
-                             9: [(f'401602{i:02X}', f'401702{i:02X}') for i in range(1, 9)],
-                             10: [('40180300', '40190300')], 11: [('401A0200', '401B0200')]}[subclass]
+                    pairs = {p.FREEZE_SUBCLASS_TIME_ZONE_SWITCH: [('40140200', '40150200')],
+                             p.FREEZE_SUBCLASS_TIME_PERIOD_SWITCH: [(f'401602{i:02X}', f'401702{i:02X}') for i in range(1, 9)],
+                             p.FREEZE_SUBCLASS_RATE_SWITCH: [('40180300', '40190300')], p.FREEZE_SUBCLASS_LADDER_SWITCH: [('401A0200', '401B0200')]}[subclass]
                     snapshot = snapshot_state(meter, chips=(), parameters=tuple(('管理芯', key) for key in [switch] + [b for _, b in pairs]))
                     local.extend(snapshot['steps'])
                     saved = op.require(snapshot)['data']
@@ -105,7 +286,7 @@ def collect_freezes(meter, kinds, energy_ois):
                     configured = write_parameter(meter, switch, (0x1C, str(boundary)))
                     local.extend(configured['steps'])
                     op.require(configured)
-                elif subclass == 17:
+                elif subclass == p.FREEZE_SUBCLASS_LADDER_SETTLEMENT:
                     snapshot = snapshot_state(meter, chips=(), parameters=(('管理芯', '401A0200'),))
                     local.extend(snapshot['steps'])
                     saved = op.require(snapshot)['data']
@@ -116,7 +297,7 @@ def collect_freezes(meter, kinds, energy_ois):
                     op.require(configured)
                     params['401A0203'] = fields[2]
                     boundary = freezes.configured_boundary(subclass, now, parameters=params)
-                elif subclass == 5:
+                elif subclass == p.FREEZE_SUBCLASS_SETTLEMENT:
                     snapshot = snapshot_state(meter, chips=(), parameters=(('管理芯', '41160200'),))
                     local.extend(snapshot['steps'])
                     saved = op.require(snapshot)['data']
@@ -125,7 +306,7 @@ def collect_freezes(meter, kinds, energy_ois):
                     local.extend(configured['steps'])
                     op.require(configured)
                     boundary = freezes.configured_boundary(subclass, now, parameters={'41160200': value})
-                elif subclass == 2:
+                elif subclass == p.FREEZE_SUBCLASS_MINUTE:
                     config = freezes.read_config(meter, 2)
                     local.append(config)
                     entries = op.decoded(config)

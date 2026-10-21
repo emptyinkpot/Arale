@@ -39,7 +39,8 @@ while not os.path.isdir(os.path.join(_ROOT, "src")) and os.path.dirname(_ROOT) !
     _ROOT = os.path.dirname(_ROOT)
 from application import operations as app_ops, meter as app_clocks
 from application.meter import Meter
-from application.services_debug import commands                 # 语义动作 + 帧目录
+from application.services_debug import catalog                  # 现有命令目录业务入口
+from application import freezes
 from meterlib import watch                     # AA80 只读观察簇(WatchBank): 一条独立通路, 独立成文件
 from common import profile              # 卡带取用入口: 用例数据层的位置由卡带声明
 
@@ -97,16 +98,25 @@ def run_reader(data, ser, reader_spec):
         return dict(_EMPTY_REC, verdict="N/A", reason="records 注册表无 %r(待登记)" % reader_spec["rec"])
     if rec.get("driver") != "freeze_row":
         return dict(_EMPTY_REC, verdict="N/A", reason="driver %r 未实现(待打点)" % rec.get("driver"))
-    return commands.read_freeze_row(ser, int(rec["subclass"]), int(reader_spec.get("pos", 1)))
+    result = freezes.read_record(Meter.attach(ser), int(rec["subclass"]),
+                                 pos=int(reader_spec.get("pos", 1)))
+    rows = result.get("decoded") or []
+    if not rows:
+        detail = result.get("error") or result.get("diagnostics") or result.get("dar")
+        return dict(_EMPTY_REC, verdict="FAIL", reason=str(detail or "冻结记录没有返回数据"),
+                    operation=result)
+    row = rows[0]
+    return dict(verdict="PASS", reason="冻结记录已读取", seq=row["seq"], ts=row["stamp"],
+                operation=result)
 
 
 def dispatch_semantic(data, ser, act, wait):
-    """语义动作: commands 现成函数名 + act 里携带的 kwargs -> (verdict, reason)。"""
+    """按已登记的业务操作执行语义动作，返回本步骤状态。"""
     name = act["semantic"]
-    fn = getattr(commands, name, None)
-    if fn is None:
-        return "FAIL", "语义 %r 不在 commands(无此函数)" % name
     if name == "settle_across_master":
+        fn = getattr(catalog, name, None)
+        if fn is None:
+            return "FAIL", "语义 %r 没有业务接口" % name
         fn(ser, act.get("target"), timeout=act.get("timeout", 150),
            wait=wait, billday=act.get("billday", 5))
         return "PASS", "语义 settle_across_master 已执行(自打印) —— 结算日冻结判读看其上输出"
@@ -198,7 +208,7 @@ def run(case_id, wait=3.0):
         send_worst = "PASS"
         for a in actions:
             if "send" in a:
-                res = commands.send(a["send"], wait=wait, ser_shared=ser)
+                res = catalog.send(a["send"], wait=wait, ser_shared=ser)
                 send_worst = _worse(send_worst, res["verdict"])
                 if a.get("note"):
                     print("  注: %s" % a["note"])

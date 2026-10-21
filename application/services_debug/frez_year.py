@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_year —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from meterlib.p698 import FREEZE_SUBCLASS_LADDER_SETTLEMENT
 from application import objects as _objects698
 
 
@@ -86,7 +87,7 @@ from application.services_debug.commands import rcsd
 #   `buff` 在 :887 处有位置表区间(`info scope`: 0x32e9c-0x32fc0, $sp+8, 12B) ⇒ 按地址可写;
 #   `dateNum` 在那一处**还没有**位置(它的区间从 0x32eb4 起、在 `$r7` 里) ⇒ 别把它写进 at_vars。
 
-FREEZE_SUBCLASS_LADDER_SETTLEMENT = _objects698.FREEZE_SUBCLASS_LADDER_SETTLEMENT
+FREEZE_SUBCLASS_LADDER_SETTLEMENT = FREEZE_SUBCLASS_LADDER_SETTLEMENT
 
 
 

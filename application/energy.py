@@ -22,6 +22,20 @@ def energy_ois(ois=None):
     return tuple(dict.fromkeys(result))
 
 
+def slot_name(index):
+    if type(index) is not int or index < 1:
+        raise ValueError('费率槽索引从1开始')
+    return '总槽' if index == 1 else f'费率{index - 1}'
+
+
+def slot_values(oad, value):
+    """把全槽电量数组展开为带明确槽位名称的业务数据。"""
+    if oad[:4] not in objects.ENERGY_NAMES or not isinstance(value, list):
+        return None
+    return [dict(index=index, name=slot_name(index), value=item)
+            for index, item in enumerate(value, 1)]
+
+
 @recorded
 def slot_indexes(meter, slots, *, chip='管理芯', timeout=3.0, quiet=False):
     if slots == 'all':

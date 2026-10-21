@@ -19,6 +19,7 @@ from swdbg import gdbinit
 from swdbg.probe import Probe
 import application.services_debug.billfrez
 import application.services_debug.frez_common
+import application.freezes
 import application.services_debug.frez_obj
 import application.services_debug.frez_year
 
@@ -335,7 +336,7 @@ def step_poweroff_catchup(ctx):
     fn7 = [application.services_debug.frez_common.st_int(v.get("frezNum")) for v in vs7]
     ix7 = [application.services_debug.frez_common.st_int(v.get("i")) for v in vs7]
     b7 = gdb_bytes(vs7[0].get("buff")) if vs7 else []
-    ts7 = application.services_debug.frez_common.frez_expect_ts(b7) or "读不到"
+    ts7 = application.freezes.frez_expect_ts(b7) or "读不到"
     print("   [观察] 补冻写点: 停 %d 次(要 %d 次); frezNum=%s(期望 %d); i=%s(期望 0..%d); "
           "第一次那刻 buff[:6]=%s(时标 %s)"
           % (len(hits), _defs_billfrez.BILLFREZ_ADD, fn7, _defs_billfrez.BILLFREZ_ADD, ix7,

@@ -160,6 +160,34 @@ def collect_period(meter, period):
                     print({'label': '冻结采集数据', **row}, flush=True)
 
 
+def probe_interval_boundary(meter, period):
+    """直接发送边界周期，记录电表应答和回读，再恢复到15分钟。"""
+    current = capture(f"设置{period}分钟前读取分钟冻结配置",
+                      lambda: app_ops.decoded(app_flows.observe(
+                          app_freezes.read_config(meter, MINUTE_SUBCLASS, chip="管理芯"))))
+    if "exception" in current or not isinstance(current.get("value"), list):
+        print(f"停止{period}分钟边界尝试：未取得可用配置", flush=True)
+        return
+
+    rows = channel_rows(current["value"])
+    if not rows:
+        print(f"停止{period}分钟边界尝试：0号通道没有配置项", flush=True)
+        return
+
+    entries = [(period, oad, depth) for _, oad, depth in rows]
+    capture(f"尝试写入{period}分钟间隔并记录电表应答", lambda:
+            app_flows.observe(app_freezes.write_config(
+                meter, MINUTE_SUBCLASS, entries, channel=CHANNEL, chip="管理芯")))
+    capture(f"回读{period}分钟尝试后的配置", lambda:
+            app_ops.decoded(app_flows.observe(
+                app_freezes.read_config(meter, MINUTE_SUBCLASS, chip="管理芯"))))
+    capture("边界尝试后恢复15分钟间隔", lambda:
+            app_flows.observe(set_minute_period(meter, 15, channel=CHANNEL)))
+    capture("回读边界尝试后的15分钟配置", lambda:
+            app_ops.decoded(app_flows.observe(
+                app_freezes.read_config(meter, MINUTE_SUBCLASS, chip="管理芯"))))
+
+
 def main():
     ensure_utf8_stdout()
     with runlog.run("4_2_minute_freeze_blackbox_collect",
@@ -192,6 +220,8 @@ def main():
                     return
                 for period in PERIODS:
                     collect_period(meter, period)
+                for period in (0, 61):
+                    probe_interval_boundary(meter, period)
             finally:
                 if state is not None:
                     capture("恢复原配置和两芯表钟", lambda: app_ops.require(app_flows.observe(app_flows.restore_state(meter, state)))["data"])

@@ -176,8 +176,7 @@ def read_clock_error_event(ser, pos=1, chip=None, wait=3.0):
     ⚠ 结束时间列若解不出/为全零, 就是"还没补" —— 由 `ce_blank` 统一判, **不猜 0**。
     """
     return {"occur": read_event_row(ser, EVENT_CODE_CLOCK_ERROR, pos, chip=chip, wait=wait, col="发生时间"),
-            "end": read_event_row(ser, EVENT_CODE_CLOCK_ERROR, pos, rcsd=CLOCK_ERROR_RECORD_COLUMNS_END, chip=chip, wait=wait,
-                                  col="结束时间")}
+            "end": read_event_row(ser, EVENT_CODE_CLOCK_ERROR, pos, chip=chip, wait=wait, col="结束时间")}
 
 
 

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """frez_ping —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
 from common.snapdiff import snap_diff
+from meterlib.p698 import FREEZE_SUBCLASS_IMMEDIATE
 from application import objects as _objects698
 
 
@@ -31,7 +32,7 @@ from application.services_debug.frez_year import rec_advanced, rec_row_txt
 
 
 
-FREEZE_SUBCLASS_IMMEDIATE = _objects698.FREEZE_SUBCLASS_IMMEDIATE
+FREEZE_SUBCLASS_IMMEDIATE = FREEZE_SUBCLASS_IMMEDIATE
 
 
 

@@ -356,12 +356,39 @@ class Frames(unittest.TestCase):
         frame = p.encode_frame(b'abc', chip_addr())
         with patch('meterlib.session.time') as clock, \
              patch('meterlib.session.transport.write_bytes') as write:
-            clock.monotonic.side_effect = [1.001, 1.005]
+            clock.monotonic.side_effect = [1.001, 1.0045, 1.005]
             meter._send_frame(frame,'管理芯',True)
         clock.sleep.assert_called_once()
         self.assertAlmostEqual(clock.sleep.call_args.args[0],33/9600-0.001)
         write.assert_called_once_with(meter.ser,b'\xFE'*4+frame,deadline=None)
         self.assertEqual(meter._last_wire_end,1.005)
+
+    def test_buffered_serial_write_leaves_gap_after_wire_end(self):
+        from meterlib import session as session_module
+        frame = p.encode_frame(b'abc', chip_addr())
+        wire = b'\xFE' * 4 + frame
+        for baud, size, parity, stops, elapsed in (
+                (9600, 8, 'E', 1, 0), (19200, 7, 'N', 2, 0),
+                (9600, 8, 'E', 1, .2)):
+            with self.subTest(baud=baud, size=size, parity=parity, stops=stops, elapsed=elapsed):
+                ticks, sends = [100.0], []
+                meter = session(lambda *_: [], frame_gap=.1)
+                meter.ser.baudrate, meter.ser.bytesize = baud, size
+                meter.ser.parity, meter.ser.stopbits = parity, stops
+
+                def write(*args, **kwargs):
+                    sends.append(ticks[0])
+                    ticks[0] += elapsed
+
+                duration = len(wire) * (1 + size + (parity != 'N') + stops) / baud
+                with patch.object(session_module.time, 'monotonic', lambda: ticks[0]), \
+                     patch.object(session_module.time, 'sleep',
+                                  lambda seconds: ticks.__setitem__(0, ticks[0] + seconds)), \
+                     patch.object(session_module.transport, 'write_bytes', write):
+                    meter._send_frame(frame, '管理芯', True)
+                    meter._send_frame(frame, '管理芯', True)
+                # 快速flush须等在线路发送完之后；阻塞flush无需重复累计发送时长。
+                self.assertAlmostEqual(sends[1] - sends[0], max(duration, elapsed) + .1)
 
     def test_control_reserved_bits_and_link_piid(self):
         for ctrl in (0x53, 0x42, 0x47):
@@ -600,6 +627,142 @@ class APDU(unittest.TestCase):
 
 
 class Transactions(unittest.TestCase):
+    def test_response_gap_counts_frames_across_application_pages(self):
+        from meterlib import session as session_module
+        meter = session(lambda *_: [], response_gap=.3)
+        page_frames = [b'first-page-frame', b'last-page-frame']
+        response = {'frame': {'frames': [page_frames[-1]]}, 'frames': page_frames}
+        sleeps = []
+
+        with patch.object(meter, '_exchange_transaction', return_value=response), \
+             patch.object(session_module.time, 'sleep', side_effect=sleeps.append):
+            self.assertIs(meter.exchange(b'\x05', quiet=True), response)
+            self.assertEqual(meter._pending_response_gap, .3)
+            self.assertIs(meter.exchange(b'\x05', quiet=True), response)
+
+        self.assertEqual(sleeps, [.3])
+
+    def test_response_gap_only_follows_segmented_serial_response(self):
+        from meterlib import session as session_module
+        for transport_kind in ('serial', 'ble'):
+            with self.subTest(transport_kind=transport_kind):
+                sleeps = []
+                response_number = [0]
+
+                def respond(_, frame):
+                    if frame.get('segment', (-1,))[0] == 2:
+                        return []
+                    request = p.decode_request(frame['apdu'])
+                    result = normal(request['oad'], (21, response_number[0] + 1), request['piid'])
+                    response_number[0] += 1
+                    apdu = p.encode_response(result)
+                    if response_number[0] == 1:
+                        return [p.encode_segment(apdu[:4], frame['address'], 0, 0),
+                                p.encode_segment(apdu[4:], frame['address'], 1, 1)]
+                    return [p.encode_frame(apdu, frame['address'], 0xC3)]
+
+                meter = session(respond, response_gap=.25)
+                if transport_kind == 'ble':
+                    meter.ser.transport_kind = 'ble'
+                with patch.object(session_module.time, 'sleep', side_effect=sleeps.append):
+                    self.assertEqual(meter.read(OAD, quiet=True), (21, 1))
+                    self.assertEqual(meter._pending_response_gap,
+                                     .25 if transport_kind == 'serial' else 0.0)
+                    self.assertEqual(meter.read(OAD, quiet=True), (21, 2))
+                    self.assertEqual(sleeps.count(.25), 1 if transport_kind == 'serial' else 0)
+                    sleeps.clear()
+                    self.assertEqual(meter.read(OAD, quiet=True), (21, 3))
+                self.assertEqual(sleeps.count(.25), 0)
+                if transport_kind == 'serial':
+                    self.assertEqual(meter.ser.tx[1]['segment'][0], 2)
+                    self.assertEqual(meter.ser.tx[2]['segment'][0], 2)
+                meter._pending_response_gap = .25
+                meter.reset_link_state()
+                self.assertEqual(meter._pending_response_gap, 0.0)
+
+    def test_settlement_bulk_timeout_and_gap_after_final_segment_ack(self):
+        from meterlib import session as session_module
+        keys = [f'{oi:04X}{attr:02X}00' for oi in
+                (0x0010, 0x0020, 0x0050, 0x0060, 0x0070, 0x0080, 0x0110, 0x0120)
+                for attr in (4, 6)] + [
+                    '20310200', '2E600200', '2E610200', '20000200',
+                    '20010200', '20040200', '20050200']
+        # 保留实表曾返回的大费率数值，检查完整收发后不被改写或补零。
+        array = (1, [(21, 164897), (21, 0), (21, 7154598782)] + [(21, 0)] * 10)
+        frozen = {key: array if index < 6 else (1, [(21, index)])
+                  for index, key in enumerate(keys)}
+        for timeout, response_gap in ((3.0, .1), (6.0, 0), (6.0, .1), (6.0, .3)):
+            with self.subTest(timeout=timeout, response_gap=response_gap):
+                ticks, last_ack, pieces, dropped = [100.0], [None], [], []
+
+                def respond(serial, frame):
+                    segment = frame.get('segment')
+                    if segment and segment[0] == 2:
+                        next_index = segment[1] + 1
+                        if next_index < len(pieces):
+                            return [pieces[next_index]]
+                        last_ack[0] = ticks[0]
+                        return []
+                    request = p.decode_request(frame['apdu'])
+                    # 模拟固件：最终确认帧后不足50毫秒收到的下一请求被丢弃。
+                    if last_ack[0] is not None and ticks[0] - last_ack[0] < .05:
+                        dropped.append(request)
+                        return []
+                    if request['operation'] == 'read_batch':
+                        result = dict(service_code=0x85, kind=2, piid=request['piid'],
+                                      values={key: array for key in request['oads']})
+                    else:
+                        self.assertEqual(request['operation'], 'read_record')
+                        columns = [f'{csd[1]:08X}' for csd in request['rcsd']]
+                        values = dict(frozen, **{'20230200': (6, 187), '20210200': (28, STAMP)})
+                        result = dict(service_code=0x85, kind=3, piid=request['piid'],
+                                      oad=request['oad'], columns=columns,
+                                      rows=[{key: values[key] for key in columns}])
+                    apdu = p.encode_response(result)
+                    pieces.clear()
+                    if len(apdu) <= 480:
+                        return [p.encode_frame(apdu, frame['address'], 0xC3)]
+                    parts = [apdu[start:start + 480] for start in range(0, len(apdu), 480)]
+                    pieces.extend(p.encode_segment(part, frame['address'],
+                        0 if index == 0 else 1 if index == len(parts) - 1 else 3, index)
+                        for index, part in enumerate(parts))
+                    return [pieces[0]]
+
+                meter = session(respond, response_gap=response_gap)
+                meter.ser.baudrate = 9600
+                original_read = meter.ser.read
+
+                def read(size):
+                    ticks[0] += .01  # 每次最多5字节，模拟大应答耗时超过3秒。
+                    return original_read(size)
+
+                meter.ser.read = read
+                with patch.object(session_module.time, 'monotonic', lambda: ticks[0]), \
+                     patch.object(session_module.time, 'sleep',
+                                  lambda seconds: ticks.__setitem__(0, ticks[0] + seconds)):
+                    if timeout == 3.0:
+                        with self.assertRaises(p.CommunicationError):
+                            meter.read_batch(keys[:16], timeout=timeout, quiet=True)
+                        continue
+                    current = meter.read_batch(keys[:16], timeout=timeout, quiet=True)
+                    self.assertGreater(ticks[0] - 100.0, 3.0)
+                    self.assertEqual(current, {key: array for key in keys[:16]})
+                    result = app_flows.read_freeze_all_data(meter, p.FREEZE_SUBCLASS_SETTLEMENT,
+                        config=dict(decoded=[(0, key, 12) for key in keys]),
+                        decode_values=False, timeout=timeout, quiet=True)
+                row = result['data']['records'][0]
+                self.assertEqual(row['sequence'], 187)
+                self.assertEqual(row['stamp'], STAMP)
+                if response_gap:
+                    self.assertEqual(dropped, [])
+                    self.assertFalse(result['stopped'], result)
+                    self.assertTrue(row['complete'])
+                    self.assertEqual(row['values'], frozen)
+                else:
+                    self.assertTrue(result['stopped'])
+                    self.assertEqual(len(dropped), 1)
+                    self.assertEqual(set(frozen) - set(row['values']), set(keys[:6]))
+
     def test_transaction_timeout_includes_write_and_all_read_pages(self):
         from meterlib import session as session_module
         for paged in (False, True):
@@ -852,7 +1015,7 @@ class Application(unittest.TestCase):
                     diagnostics=[], error=None, response_choice='Data', dar=None)
         with patch.object(app_freezes, 'read_record', return_value=step) as reader:
             converted = app_ops.record_value_rows(app_freezes.read_record_values(self.meter, 2, [OAD], quiet=True))
-        reader.assert_called_once_with(self.meter, 2, [OAD], pos=1, stamp=None, compact=False,
+        reader.assert_called_once_with(self.meter, 2, [OAD], pos=1, stamp=None, sequence=None, compact=False,
                                       chip='管理芯', timeout=3.0, quiet=True)
         self.assertEqual([row['values'][OAD] for row in converted],
                          [Decimal('0.9973'), Decimal('1.0000')])
@@ -1034,6 +1197,29 @@ class Application(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app_freezes.read_record(self.meter, 2, [OAD], stamp='invalid')
             reader.assert_not_called()
+
+    def test_frozen_record_sequence_selector_distinguishes_same_timestamp(self):
+        requests = []
+        def respond(_, frame):
+            req = p.decode_request(frame['apdu'])
+            requests.append(req)
+            selector = req['rsd']
+            seq = selector[1][1][1] if selector[1][0] == int('20230200', 16) else 150
+            value = record(oad='50050200', seq=seq)
+            value['rows'][0][OAD] = (21, seq * 10000)
+            return [response_frame(dict(service_code=0x85, kind=3, piid=req['piid'], **value))]
+        meter = session(respond)
+        first = app_freezes.read_record(meter, p.FREEZE_SUBCLASS_SETTLEMENT, [OAD],
+                                       stamp=STAMP, quiet=True)
+        second = app_freezes.read_record(meter, p.FREEZE_SUBCLASS_SETTLEMENT, [OAD],
+                                        sequence=149, quiet=True)
+        self.assertFalse(app_ops.failed(first), first)
+        self.assertFalse(app_ops.failed(second), second)
+        self.assertEqual(first['decoded'][0]['seq'], 150)
+        self.assertEqual(second['decoded'][0]['seq'], 149)
+        self.assertEqual(first['decoded'][0]['stamp'], second['decoded'][0]['stamp'])
+        self.assertEqual(second['decoded'][0]['values'][OAD], (21, 1490000))
+        self.assertEqual(requests[1]['rsd'], (1, (int('20230200', 16), (6, 149))))
 
     def test_energy_digits_are_keyword_only_and_six_digits_use_attr08(self):
         with self.assertRaises(TypeError):
@@ -2097,8 +2283,8 @@ with patch.object(transport,'open_com',side_effect=AssertionError('import opened
         self.reject = 20
         with self.assertRaises(ValueError):
             self.events.clear_all_events(self.meter)
-        with self.assertRaises(p.SecurityError):
-            clearing.clear_meter(self.meter, execute=True)
+        with self.assertRaises(ValueError):
+            clearing.clear_meter(self.meter)
         self.assertEqual(self.requests('action'), [])
         result = self.events.clear_all_events(self.meter, execute=True, timetag=self.timetag, quiet=True)
         self.assert_operation(result, 'action', '43000500')
@@ -2113,6 +2299,8 @@ with patch.object(transport,'open_com',side_effect=AssertionError('import opened
 
     def test_single_actions_have_no_implicit_io(self):
         calls = (
+            ('43000300', lambda tag: app_clocks.clear_meter(
+                self.meter, execute=True, timetag=tag, quiet=True)),
             ('43000500', lambda tag: self.events.clear_all_events(
                 self.meter, execute=True, timetag=tag, quiet=True)),
             ('30130100', lambda tag: self.events.clear_event(
@@ -2133,7 +2321,7 @@ with patch.object(transport,'open_com',side_effect=AssertionError('import opened
                     self.assertEqual(len(self.meter.ser.tx), before + 1)
                     self.assertEqual(result['dar'], 0)
                     self.assertEqual(p.decode_request(self.meter.ser.tx[-1]['apdu'])['time_tag'], tag)
-        self.assertEqual(len(self.requests('action')), 10)
+        self.assertEqual(len(self.requests('action')), 12)
         self.assertEqual(self.requests('read'), [])
         self.assertEqual(self.requests('read_batch'), [])
         self.assert_no_clock_io()
@@ -2148,17 +2336,16 @@ with patch.object(transport,'open_com',side_effect=AssertionError('import opened
                 lambda: app_clocks.operate_relay(self.meter, 'on')):
             with self.subTest(call=call), self.assertRaises(ValueError):
                 call()
-        with self.assertRaises(p.SecurityError):
-            clearing.clear_meter(self.meter, execute=True, timetag=self.timetag)
         self.assertEqual(self.meter.ser.tx, [])
 
-    def test_authenticated_meter_clear_is_one_service_with_explicit_tag(self):
+    def test_meter_clear_is_one_service_with_explicit_tag(self):
         from application import meter as clearing
+        from itertools import product
         from types import SimpleNamespace
         response = dict(service_code=0x87, kind=1, piid=1, omd='43000300', dar=0)
-        for tag in (None, self.timetag):
-            with self.subTest(timetag=tag), patch.object(self.meter, 'security',
-                    SimpleNamespace(authenticated=True)), patch.object(
+        for security, tag in product((None, SimpleNamespace(authenticated=True)), (None, self.timetag)):
+            with self.subTest(timetag=tag, security=security), patch.object(self.meter, 'security',
+                    security), patch.object(
                     self.meter, 'exchange', return_value=response) as exchange:
                 result = clearing.clear_meter(self.meter, execute=True, timetag=tag,
                                               chip='管理芯', timeout=0.1, quiet=True)
@@ -2174,6 +2361,58 @@ with patch.object(transport,'open_com',side_effect=AssertionError('import opened
                 self.assertEqual(result['dar'], 0)
                 self.assertNotIn('steps', result)
         self.assertEqual(self.meter.ser.tx, [])
+
+    def test_meter_clear_script_factory_flow_and_timeout_readback(self):
+        import runpy
+        from copy import deepcopy
+        from unittest.mock import MagicMock
+        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_6_1_clear_meter.py'),
+                               run_name='_offline_clear_script')
+        main = script['main']
+        # 清前含空值、拒绝时仍应发送；清零拒绝或超时后仍采集，不重发。
+        for outcome, power_cycle in ((0, False), (20, False), ('timeout', False), (0, True)):
+            with self.subTest(outcome=outcome, power_cycle=power_cycle):
+                calls, saved = [], []
+                meter = MagicMock()
+                meter.__enter__.return_value = meter
+                def factory():
+                    calls.append('enter')
+                    return dict(decoded=True)
+                def leave():
+                    calls.append('exit')
+                    return dict(decoded=True)
+                meter.enter_factory.side_effect = factory
+                meter.exit_factory.side_effect = leave
+                evidence = dict(data=dict(energy={'管理芯': dict(data=[
+                    dict(oi=0x0010, slot=1, energy_2=None, energy_4=None, tail_raw=None)])}),
+                    steps=[], stopped=True, reason='保留原始读取失败')
+                def collect(_meter):
+                    calls.append('collect')
+                    return deepcopy(evidence)
+                def tag(_meter):
+                    calls.append('tag')
+                    return app_ops.collection(self.timetag)
+                def clear(_meter, **kwargs):
+                    calls.append('clear')
+                    self.assertEqual(kwargs, dict(execute=True, timetag=self.timetag))
+                    if outcome == 'timeout':
+                        raise TimeoutError('清零应答超时')
+                    return dict(response_choice='DAR', dar=outcome)
+                with patch.dict(main.__globals__, Meter=MagicMock(return_value=meter)), \
+                        patch.object(app_flows, 'collect_clear_evidence', side_effect=collect), \
+                        patch.object(app_flows, 'read_timetag', side_effect=tag), \
+                        patch.object(app_clocks, 'clear_meter', side_effect=clear), \
+                        patch.object(script['runlog'], 'run', return_value=contextlib.nullcontext()), \
+                        patch.dict(main.__globals__, save_result=lambda path, data: saved.append(deepcopy(data))), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(['--after-power-cycle'] if power_cycle else []), 0)
+                self.assertEqual(calls, ['enter', 'collect', 'exit'] if power_cycle else
+                                 ['enter', 'collect', 'tag', 'clear', 'enter', 'collect', 'exit'])
+                meter.authenticate.assert_not_called()
+                meter.__exit__.assert_called_once()
+                if not power_cycle:
+                    self.assertIn('after', saved[-1])
+                    self.assertEqual(saved[-1]['operation']['ok'], outcome != 'timeout')
 
     def test_raw_configuration_write_has_no_implicit_reads_or_readback(self):
         for tag in (None, self.timetag):

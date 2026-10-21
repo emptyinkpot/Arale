@@ -11,7 +11,7 @@ from common.console import ensure_utf8_stdout
 from application import operations as app_ops, meter as app_clocks, freezes as app_freezes
 from application import services as app_flows
 from application.meter import Meter
-from application.freezes import configured_records
+from meterlib import p698 as p
 
 CHIPS = ('管理芯', '计量芯')
 BASE = ('0010', '0020', '0050', '0060', '0070', '0080', '0110', '0120', '0210', '0220')
@@ -51,7 +51,8 @@ def wait_records(meter, name, subclass, stamp, configs):
                 rows = app_ops.decoded(app_flows.observe(app_freezes.read_record(meter, subclass, (), chip=chip, stamp=stamp)))
                 if rows:
                     print('冻结记录：', name, chip, rows, flush=True)
-                    app_flows.observe(configured_records(meter, subclass, configs[chip], stamp, chip=chip))
+                    print('全部冻结数据：', chip, app_flows.observe(app_flows.read_freeze_all_data(
+                        meter, subclass, stamp=stamp, chip=chip))['data'], flush=True)
                     pending.remove(chip)
             except (ValueError, TimeoutError, RuntimeError) as exc:
                 print('冻结记录读取异常：', name, chip, type(exc).__name__, str(exc), flush=True)
@@ -63,7 +64,7 @@ def wait_records(meter, name, subclass, stamp, configs):
 
 
 def collect_minutes(meter):
-    configs = freeze_values(meter, '分钟', 2)
+    configs = freeze_values(meter, '分钟', p.FREEZE_SUBCLASS_MINUTE)
     state = app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=('计量芯',))))["data"]
     try:
         now = datetime.strptime(app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter))), '%Y-%m-%d %H:%M:%S')
@@ -74,7 +75,7 @@ def collect_minutes(meter):
         stamp = boundary.strftime('%Y-%m-%d %H:%M:%S')
         target = (boundary - timedelta(seconds=25)).strftime('%Y-%m-%d %H:%M:%S')
         print('分钟冻结拨钟目标：', target, 'DAR=', app_ops.dar_value(app_flows.observe(app_clocks.set_clock(meter, target))), flush=True)
-        wait_records(meter, '分钟', 2, stamp, configs)
+        wait_records(meter, '分钟', p.FREEZE_SUBCLASS_MINUTE, stamp, configs)
     finally:
         for row in app_flows.observe(app_flows.restore_state(meter, state, chips=('计量芯',)))["data"]:
             print('恢复回读：', row, flush=True)

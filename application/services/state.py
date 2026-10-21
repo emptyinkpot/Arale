@@ -1,6 +1,8 @@
 """电表运行状态的快照和恢复服务。"""
 import time
+from ast import literal_eval
 from datetime import timedelta
+from pathlib import Path
 from application import meter as clocks, operations as op, freezes as freeze_services
 from .common import _date
 
@@ -34,6 +36,25 @@ def snapshot_state(meter, *, chips=('计量芯', '管理芯'), parameters=(), fr
             return op.collection(state, steps, stopped=True, reason='保存冻结配置失败')
         state['freezes'].append(dict(chip=chip, subclass=sub, entries=step['decoded']))
     return op.collection(state, steps)
+
+
+def save_state(path, state):
+    """保存跨进程恢复用的快照，保留698参数的tuple、bytes类型及已过去的时间。"""
+    payload = dict(state=state, saved_at=time.time(), elapsed=time.monotonic() - state['started'])
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(repr(payload), encoding='utf-8')
+    temporary.replace(path)
+
+
+def load_state(path):
+    """读取save_state的字面量快照；将恢复计时换算到当前进程的单调时钟。"""
+    payload = literal_eval(Path(path).read_text(encoding='utf-8'))
+    state = payload['state']
+    elapsed = payload['elapsed'] + time.time() - payload['saved_at']
+    state['started'] = time.monotonic() - elapsed
+    return state
 
 
 def parameter(state, chip, oad):

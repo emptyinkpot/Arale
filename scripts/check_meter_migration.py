@@ -99,12 +99,16 @@ class OperationRefusals(unittest.TestCase):
         read_clock = Mock(return_value={'decoded': STAMP})
         common = NS(frez_boundary=lambda *a: 60, frez_abs_min=lambda dt: 0,
                     frez_target=lambda *a, **kw: STAMP)
+        freeze_time = NS(frez_boundary=Mock(return_value=60),
+                         frez_abs_min=Mock(return_value=0),
+                         frez_target=Mock(return_value=STAMP))
         env = environment(meter)
         env.update(commands=NS(read_freeze_row=lambda *a, **kw: {'seq': 7}),
                    app_clocks=NS(set_clock=clocks.set_clock, read_clock=read_clock),
                    datetime=datetime, SUB=3, WAIT=3.0, RING_LEAD=50,
                    _defs_frez_hour=NS(HOURFREZ_UNIT_MIN=60),
-                   application=NS(services_debug=NS(frez_common=common)),
+                   application=NS(freezes=freeze_time,
+                                  services_debug=NS(frez_common=common)),
                    time=NS(sleep=Mock(side_effect=AssertionError('拒绝后不得等待冻结'))))
         run = load_function('project/tests/_test_4_3_hour_frez.py', '_fill_one', env)
         row, reason = run(object(), 1, 1, 12)

@@ -36,9 +36,14 @@ class Session:
     def __init__(self, port=None, baud=transport.DEFAULT_BAUD, raw=False, probe=True,
                  fragment_size=512, max_apdu=65536, security=None, *,
                  bytesize=transport.DEFAULT_BYTESIZE, parity=transport.DEFAULT_PARITY,
-                 stopbits=transport.DEFAULT_STOPBITS, match=None):
+                 stopbits=transport.DEFAULT_STOPBITS, match=None, frame_gap=0.0,
+                 response_gap=None):
         self.port, self.baud, self.raw, self.probe = port, baud, raw, probe
         self.bytesize, self.parity, self.stopbits = bytesize, parity, stopbits
+        self.frame_gap = frame_gap  # 串口收发后至下一帧发送前的最小间隔，单位秒。
+        self.response_gap = (profile.get('SERIAL_RESPONSE_GAP', 0.0)
+                             if response_gap is None else response_gap)
+        self._pending_response_gap = 0.0
         self.match = dict(match) if match is not None else None
         if fragment_size is not None and not 1 <= fragment_size <= 16000:
             raise ValueError("分帧长度应为1～16000或None")
@@ -102,6 +107,7 @@ class Session:
             self.security = None
         self.connection = None
         self._send_limit = self._remote_apdu_limit = None
+        self._pending_response_gap = 0.0
         self.buffer.clear()
         self.pending.clear()
         self._segments.clear()
@@ -139,6 +145,7 @@ class Session:
             self.buffer.clear()
             self.pending.clear()
             self._segments.clear()
+            self._pending_response_gap = 0.0
             self.connection = None
             self._send_limit = self._remote_apdu_limit = None
 
@@ -153,7 +160,9 @@ class Session:
     def _send_frame(self, frame, chip, quiet, deadline=None):
         ser = self.require_open()
         baud = getattr(ser, 'baudrate', None) or self.baud or transport.DEFAULT_BAUD
-        gap = 0 if getattr(ser,'transport_kind',None) == 'ble' else 33 / baud - (time.monotonic() - self._last_wire_end)
+        serial_link = getattr(ser, 'transport_kind', None) != 'ble'
+        gap = (0 if not serial_link else
+               max(33 / baud, self.frame_gap) - (time.monotonic() - self._last_wire_end))
         if gap > 0:
             if deadline is not None and time.monotonic() + gap >= deadline:
                 raise TimeoutError('等待帧间隔时事务预算耗尽')
@@ -169,6 +178,7 @@ class Session:
         if trace is not None:
             trace['stage'] = 'write'
             trace['tx_attempts'].append(attempt)
+        sent_at = time.monotonic()
         try:
             transport.write_bytes(ser, wire, deadline=deadline)
         except Exception as exc:
@@ -177,6 +187,14 @@ class Session:
             events.emit('serial.tx.error', **context, **fields, error=attempt['error'],
                         written=attempt['written'])
             raise
+        written_at = time.monotonic()
+        self._last_wire_end = written_at
+        if serial_link and self.frame_gap:
+            # 显式配置的串口帧间隔从线路发送完计时；USB串口flush可能提前返回。
+            bits = (1 + getattr(ser, 'bytesize', self.bytesize)
+                    + (getattr(ser, 'parity', self.parity) != 'N')
+                    + getattr(ser, 'stopbits', self.stopbits))
+            self._last_wire_end = max(written_at, sent_at + len(wire) * bits / baud)
         attempt['completed'] = True
         attempt['written'] = len(wire)
         events.emit('serial.tx', **context, **fields, state='written')
@@ -185,7 +203,6 @@ class Session:
         if trace is not None:
             trace['tx_frames'].append(bytes(wire))
             trace['stage'] = 'receive' 
-        self._last_wire_end = time.monotonic()
 
 
     def _receive_frame(self, deadline, chip, quiet, errors):
@@ -468,6 +485,9 @@ class Session:
     def exchange(self, request, chip='管理芯', timeout=3.0, quiet=False):
         """序列化事务；成功返回及异常均携带相同的收发证据。"""
         with self._lock:
+            if self._pending_response_gap:
+                delay, self._pending_response_gap = self._pending_response_gap, 0.0
+                time.sleep(delay)
             trace = dict(transaction_id=uuid.uuid4().hex, request_apdu=bytes(request), tx_frames=[], tx_attempts=[],
                 rx_frames=[], rx_chunks=[], validation_errors=[], stage='prepare',
                 started=time.monotonic(), timeout=timeout,
@@ -479,6 +499,10 @@ class Session:
                 response = self._exchange_transaction(request,chip,timeout,quiet)
                 trace['stage'] = 'response'
                 response['transaction'] = trace
+                response_frames = response.get('frames') or response.get('frame', {}).get('frames', ())
+                if (getattr(self.ser, 'transport_kind', None) != 'ble'
+                        and len(response_frames) > 1):
+                    self._pending_response_gap = self.response_gap
                 return response
             except Exception as exc:
                 trace['error'] = dict(type=type(exc).__name__,message=str(exc))

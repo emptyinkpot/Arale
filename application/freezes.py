@@ -6,6 +6,79 @@ from application.result import value_item
 from meterlib import p698 as p
 
 
+FREEZE_EPOCH = datetime(2000, 1, 1)
+
+
+def frez_abs_min(value):
+    """将时间转换为自2000-01-01 00:00起的绝对分钟数。"""
+    if not isinstance(value, datetime):
+        raise TypeError('冻结边界时间应为datetime')
+    return int((value.replace(second=0, microsecond=0) - FREEZE_EPOCH).total_seconds() // 60)
+
+
+def frez_boundary(base_minute, period, kmin=3):
+    """返回至少晚于base_minute+kmin的下一个周期边界分钟。"""
+    if type(base_minute) is not int or type(period) is not int or period <= 0:
+        raise ValueError('基准分钟和周期必须为整数，周期须大于0')
+    if type(kmin) is not int or kmin < 0:
+        raise ValueError('边界提前量必须为非负整数')
+    offset = kmin
+    while (base_minute + offset) % period:
+        offset += 1
+    return base_minute + offset
+
+
+def frez_target(now, boundary_minute, sec=5):
+    """生成拨钟目标，使表钟从边界前一分钟自然走到冻结边界。"""
+    if type(boundary_minute) is not int or type(sec) is not int or not 0 <= sec <= 59:
+        raise ValueError('边界分钟须为整数，秒须为0..59')
+    base_minute = frez_abs_min(now)
+    return (now.replace(second=sec, microsecond=0)
+            + timedelta(minutes=(boundary_minute - 1) - base_minute)
+            ).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def frez_step_target(now, period, lead=59):
+    """返回下一个周期边界及拨到边界后的目标时刻。"""
+    if type(lead) is not int or not 0 <= lead <= 59:
+        raise ValueError('边界后秒数须为0..59')
+    boundary = frez_boundary(frez_abs_min(now), period, kmin=1)
+    boundary_time = FREEZE_EPOCH + timedelta(minutes=boundary)
+    target = boundary_time + timedelta(seconds=lead)
+    return boundary_time, target.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def frez_expect_ts(raw):
+    """解析冻结缓存开头的[秒,分,时,日,月,年偏移]时标。"""
+    if raw is None or len(raw) < 6:
+        return None
+    try:
+        value = datetime(2000 + raw[5], raw[4], raw[3], raw[2], raw[1], raw[0])
+    except (TypeError, ValueError):
+        return None
+    return value.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def frez_ts_gap(current, previous):
+    """返回两条冻结记录时标相差的分钟数；记录或时标无效时返回None。"""
+    try:
+        first = datetime.strptime((current or {}).get('ts') or '', '%Y-%m-%d %H:%M:%S')
+        second = datetime.strptime((previous or {}).get('ts') or '', '%Y-%m-%d %H:%M:%S')
+    except (TypeError, ValueError):
+        return None
+    return int((first - second).total_seconds() // 60)
+
+
+def frez_crossed(start, end):
+    """判断两个表钟读数之间是否跨过整分钟；无效读数返回None。"""
+    try:
+        first = datetime.strptime(start or '', '%Y-%m-%d %H:%M:%S')
+        second = datetime.strptime(end or '', '%Y-%m-%d %H:%M:%S')
+    except (TypeError, ValueError):
+        return None
+    return frez_abs_min(second) > frez_abs_min(first)
+
+
 def _subclass(value):
     if type(value) is not int or not 0 <= value <= 255:
         raise ValueError('冻结子类应为0..255整数')
@@ -63,7 +136,7 @@ def write_config(meter, subclass, entries, *, channel=None, timetag=None,
         return operations.collection(data, steps)
     data['unchanged'] = False
     commands = []
-    if subclass == 2:
+    if subclass == p.FREEZE_SUBCLASS_MINUTE:
         value = (p.D_Array, [(p.D_Struct, [(0x12, period), (0x51, int(oad, 16)), (0x12, depth)])
                              for period, oad, depth in expected])
         commands.append(('write', '50020300', value))
@@ -168,8 +241,9 @@ def trigger_instant(meter, delay=0, *, chip='管理芯', timetag=None, timeout=3
 
 
 @recorded
-def read_record(meter, subclass, oads=(), *, pos=1, stamp=None, compact=False,
+def read_record(meter, subclass, oads=(), *, pos=1, stamp=None, sequence=None, compact=False,
                 chip='管理芯', timeout=3.0, quiet=False):
+    """读取冻结记录；sequence指定表内记录序号，pos指定从最新记录倒数的位置。"""
     address = f'50{_subclass(subclass):02X}0200' if type(subclass) is int else subclass
     columns = tuple(dict.fromkeys(('20230200', '20210200',
                                   *(p.oad_bytes(key).hex().upper() for key in oads))))
@@ -177,7 +251,8 @@ def read_record(meter, subclass, oads=(), *, pos=1, stamp=None, compact=False,
         if not isinstance(stamp, str):
             raise ValueError('冻结时标应为YYYY-MM-DD HH:MM:SS字符串')
         datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
-    rsd = (1, ('20210200', (0x1C, stamp))) if stamp is not None else (9, pos)
+    rsd = ((1, ('20230200', (6, sequence))) if sequence is not None else
+           (1, ('20210200', (0x1C, stamp))) if stamp is not None else (9, pos))
     step = operations.read_records(meter, address, rsd=rsd, rcsd=[(0, key) for key in columns],
         compact=compact, chip=chip, timeout=timeout, quiet=quiet)
     if operations.failed(step):
@@ -204,9 +279,28 @@ def read_record(meter, subclass, oads=(), *, pos=1, stamp=None, compact=False,
 
 
 @recorded
-def read_record_values(meter, subclass, oads=(), *, pos=1, stamp=None, scales=None,
+def read_record_row(meter, subclass, pos=1, *, chip='管理芯', timeout=3.0, quiet=False):
+    """读取一条冻结记录，投影出序号、时标和空记录状态；通信证据保留在operation中。"""
+    step = read_record(meter, subclass, pos=pos, chip=chip, timeout=timeout, quiet=quiet)
+    rows = step.get('decoded')
+    response = step.get('response')
+    row = rows[0] if rows else None
+    empty = (step.get('response_choice') == 'Data' and rows == [])
+    reason = (step.get('error') or step.get('diagnostics') or
+              (step.get('dar') if step.get('response_choice') == 'DAR' else None))
+    return dict(seq=row['seq'] if row else None,
+                ts=row['stamp'] if row else None,
+                empty=empty,
+                answered=bool(step.get('rx_frames')) or response is not None,
+                dar=step.get('dar'),
+                reason=reason,
+                operation=step)
+
+
+@recorded
+def read_record_values(meter, subclass, oads=(), *, pos=1, stamp=None, sequence=None, scales=None,
                        metadata=None, compact=False, chip='管理芯', timeout=3.0, quiet=False):
-    step = read_record(meter, subclass, oads, pos=pos, stamp=stamp, compact=compact,
+    step = read_record(meter, subclass, oads, pos=pos, stamp=stamp, sequence=sequence, compact=compact,
                        chip=chip, timeout=timeout, quiet=quiet)
     if operations.failed(step):
         return operations.collection(None, [step], stopped=True, reason='冻结记录读取失败')
@@ -298,16 +392,16 @@ def configured_boundary(subclass, start, *, parameters=None):
     """纯计算；缺少有效配置时抛错，无默认结算日期替代。"""
     parameters = parameters or {}
     start = datetime.strptime(start, '%Y-%m-%d %H:%M:%S') if isinstance(start, str) else start
-    if subclass == 0:
+    if subclass == p.FREEZE_SUBCLASS_IMMEDIATE:
         return start.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    if subclass == 2:
+    if subclass == p.FREEZE_SUBCLASS_MINUTE:
         period = parameters['minute_period']
         if type(period) is not int or not 1 <= period <= 60:
             raise ValueError('分钟周期应为1..60整数')
         return start.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=(start.minute // period + 1) * period)
-    if subclass == 3:
+    if subclass == p.FREEZE_SUBCLASS_HOUR:
         return start.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-    if subclass == 4:
+    if subclass == p.FREEZE_SUBCLASS_DAY:
         return start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     if subclass in (8, 9, 10, 11):
         left, right = parameters[f'40{subclass:02X}0200']
@@ -317,17 +411,17 @@ def configured_boundary(subclass, start, *, parameters=None):
         if target <= start:
             raise p.ReadError('切换时刻已经过去')
         return target
-    dates = [(0, 1, None)] if subclass == 6 else []
+    dates = [(0, 1, None)] if subclass == p.FREEZE_SUBCLASS_MONTH else []
     if subclass in (5, 17):
-        raw = parameters['41160200' if subclass == 5 else '401A0203']
+        raw = parameters['41160200' if subclass == p.FREEZE_SUBCLASS_SETTLEMENT else '401A0203']
         if raw[0] != 1:
             raise p.ProtocolError('结算日期应为array')
         for tag, row in raw[1]:
-            if tag != 2 or len(row) != (2 if subclass == 5 else 3) or any(t != 0x11 for t, _ in row):
+            if tag != 2 or len(row) != (2 if subclass == p.FREEZE_SUBCLASS_SETTLEMENT else 3) or any(t != 0x11 for t, _ in row):
                 raise p.ProtocolError('结算日期结构错误')
             fields = [v for _, v in row]
-            month, day, hour = (None, *fields) if subclass == 5 else fields
-            if month == 99 and subclass == 17:
+            month, day, hour = (None, *fields) if subclass == p.FREEZE_SUBCLASS_SETTLEMENT else fields
+            if month == 99 and subclass == p.FREEZE_SUBCLASS_LADDER_SETTLEMENT:
                 month = None
             if (month is None or 1 <= month <= 12) and 1 <= day <= 28 and 0 <= hour <= 23:
                 dates.append((hour, day, month))

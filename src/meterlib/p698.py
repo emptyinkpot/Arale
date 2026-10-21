@@ -19,6 +19,20 @@ from common import profile, loglabel
 # 1. 链路、服务、数据类型与单位。C_/D_/U_名称对应DLT698App.c的枚举。
 # 帧解析始终校验HCS/FCS；不沿用固件调试版本跳过CRC的开关。
 # 地址支持协议范围；本表Check_ComAddr另有限制：6字节地址、逻辑地址0。
+
+# 冻结对象 OI=0x5000+子类；编号用于698对象寻址，与固件内部ID_FREZ枚举分别映射。
+FREEZE_SUBCLASS_IMMEDIATE = 0  # 瞬时冻结子类号
+FREEZE_SUBCLASS_MINUTE = 2  # 分钟冻结子类号
+FREEZE_SUBCLASS_HOUR = 3  # 小时冻结子类号
+FREEZE_SUBCLASS_DAY = 4  # 日冻结子类号
+FREEZE_SUBCLASS_SETTLEMENT = 5  # 结算日冻结子类号
+FREEZE_SUBCLASS_MONTH = 6  # 月冻结子类号
+FREEZE_SUBCLASS_TIME_ZONE_SWITCH = 8  # 时区切换冻结
+FREEZE_SUBCLASS_TIME_PERIOD_SWITCH = 9  # 时段切换冻结
+FREEZE_SUBCLASS_RATE_SWITCH = 10  # 费率切换冻结
+FREEZE_SUBCLASS_LADDER_SWITCH = 11  # 阶梯切换冻结
+FREEZE_SUBCLASS_LADDER_SETTLEMENT = 17  # 阶梯结算冻结子类号
+
 FRAME_START = 0x68
 FRAME_END = 0x16
 CTRL_DIRECTION = 0x80

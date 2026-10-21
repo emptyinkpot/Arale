@@ -13,6 +13,9 @@ from common import runlog
 from application import services as flows
 
 
+VOLTAGE_OAD = '20000200'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port')
@@ -44,17 +47,23 @@ def main(argv=None):
         return events.read_event_snapshots(meter, codes, positions=args.positions,
                                           timeout=args.timeout)
 
+    def voltage():
+        return operations.value_map(flows.observe(
+            operations.read_values(meter, [VOLTAGE_OAD], chip='管理芯')))
+
     with runlog.run('5_10_relay_on', logdir=str(output.parent)) as logpath:
         report['log'] = logpath
         try:
             meter.open()
             entered = True
             operations.require(step('进入厂内模式', meter.enter_factory(timeout=args.timeout)))
+            step('合闸前读取A相电压', voltage())
             step('合闸前读取', snapshot())
             tag = step('读取ACTION时间标签', flows.read_timetag(meter, timeout=args.timeout))
             operations.require(tag)
             step('发送合闸 ACTION', meter_operations.operate_relay(
                 meter, True, timetag=tag['data'], timeout=args.timeout))
+            step('合闸后读取A相电压', voltage())
             step('合闸后读取', snapshot())
         except (Exception, KeyboardInterrupt) as exc:
             error = report['error'] = dict(type=type(exc).__name__, message=str(exc))
