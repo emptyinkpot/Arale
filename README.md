@@ -153,7 +153,7 @@ pip install -e ".[jlink,cmsis-dap,bluetooth]"
 ### 2. 实机运行命令
 
 ```powershell
-# 推荐：启动全屏交互控制台（默认停在 [3] 测试方案黑盒主力页，自动检测电表连接与串口热插拔，按 c 重测连接，按 l 开关日志）
+# 推荐：启动全屏交互控制台（Enter/a 另开旁置黑窗运行，右侧实时展示步骤流程图与数据/帧流/事件；d 切数据视图，v 切详情，x 终止，c 测连接，l 开关日志）
 .\start.bat
 python start.py
 python start.py --no-log  # 启动时默认关闭日志落盘（可在界面按 l 随时切回）

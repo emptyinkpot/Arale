@@ -17,6 +17,7 @@ import fnmatch
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -146,6 +147,93 @@ _LOCK = threading.RLock()  # 序号、写入和解绑共用锁。
 # 嵌套是真实存在的: 一个脚本里调另一个脚本的 `main()`(带自己的 `runlog.execute`)就会发生。
 _STACK = []
 _bind_error = None      # 绑定失败的原因(str)或 None —— **不静默**: 由收尾报出来
+_TUI_SOCK = None        # 与 start TUI 通信的本地 TCP 连接（懒初始化）
+_TUI_DEAD = False       # 直推通道失败后置 True，避免重复阻塞测试脚本
+
+
+def _tui_compact_step(step_item):
+    if not isinstance(step_item, dict):
+        return step_item
+    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error")
+    out = {k: step_item[k] for k in keep if k in step_item}
+    if "decoded" in step_item and not isinstance(step_item["decoded"], dict):
+        out["decoded"] = step_item["decoded"]
+    return out
+
+
+def _tui_compact_result(res):
+    if not isinstance(res, dict):
+        return res
+    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error", "stopped", "reason", "data")
+    out = {k: res[k] for k in keep if k in res}
+    if "decoded" in res and "data" not in res:
+        dec = res["decoded"]
+        if isinstance(dec, dict) and "values" in dec:
+            out["decoded"] = dec["values"]
+        elif not isinstance(dec, dict) or len(dec) <= 12:
+            out["decoded"] = dec
+    if isinstance(res.get("steps"), list):
+        out["steps"] = [_tui_compact_step(st) for st in res["steps"][:40]]
+    return out
+
+
+def _tui_feed_send(kind, channel=None, fields=None):
+    global _TUI_SOCK, _TUI_DEAD
+    if _TUI_DEAD:
+        return
+    addr = os.environ.get("ARALE_TUI_FEED", "").strip()
+    if not addr:
+        return
+    data = fields or {}
+    if kind in ("serial.tx.attempt", "transaction.begin", "transaction.request"):
+        return
+    if kind == "serial.rx" and data.get("unit") == "chunk":
+        return
+    if kind == "text" and channel == "A":
+        msg = str(data.get("message", ""))
+        if msg.startswith("服务证据："):
+            return
+    payload = {"kind": kind, "channel": channel, "clock": stamp(), "t": round(time.time(), 3)}
+    if kind == "application.result":
+        payload["name"] = data.get("name")
+        payload["result"] = _tui_compact_result(data.get("result"))
+    elif kind == "application.observation":
+        for k in ("name", "address", "detail", "elapsed", "phase"):
+            if k in data:
+                payload[k] = data[k]
+    elif kind in ("serial.tx", "serial.rx", "serial.rx.frame"):
+        for k in ("protocol", "peer", "operation", "n", "hex", "waited", "objects", "service", "port", "transaction_id"):
+            if k in data:
+                payload[k] = data[k]
+    elif kind == "transaction.complete":
+        for k in ("protocol", "peer", "objects", "elapsed", "error", "stage", "transaction_id", "service"):
+            if k in data:
+                payload[k] = data[k]
+    else:
+        for k, v in data.items():
+            if k != "display":
+                payload[k] = v
+    try:
+        raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=_json_default) + "\n").encode("utf-8")
+        if _TUI_SOCK is None:
+            host, port_s = addr.rsplit(":", 1)
+            sock = socket.create_connection((host, int(port_s)), timeout=0.3)
+            sock.settimeout(0.3)
+            _TUI_SOCK = sock
+        _TUI_SOCK.sendall(raw)
+    except Exception:
+        _TUI_DEAD = True
+        if _TUI_SOCK is not None:
+            try:
+                _TUI_SOCK.close()
+            except Exception:
+                pass
+            _TUI_SOCK = None
+
+
+def step(title, detail="", *, status="running", channel="B"):
+    """记录流程步骤节点，供 TUI 实时流程图展示。"""
+    return emit("step", channel=channel, title=str(title), detail=str(detail), status=str(status))
 
 
 def _event_session():
@@ -556,6 +644,7 @@ def emit(kind, *values, channel, **fields):
             fields["path"] = target
         _write_event(kind, channel=channel, **fields,
                      **({"rendered": rendered} if rendered is not None else {}))
+        _tui_feed_send(kind, channel=channel, fields=fields)
         if rendered is not None:
             active = _RUNS[-1] if _RUNS else None
             if active is not None:
@@ -772,6 +861,7 @@ class _RunLog:
         sys.stdout = _Tee(self._console, None, self._writer)
         sys.stderr = _Tee(self._console_err, None, self._writer)
         self._t0 = time.monotonic()
+        _tui_feed_send("run.start", channel="B", fields={"name": self.name, "log_path": self.path, "no_file": self.no_file})
         return self.path
 
     def __exit__(self, exc_type, exc, tb):
@@ -813,6 +903,12 @@ class _RunLog:
                 self._file.write("==== END %s | 耗时 %.1fs%s ====\n"
                                  % (self.name, time.monotonic() - self._t0,
                                     " | 异常: %s" % type(exc).__name__ if exc else ""))
+            _tui_feed_send("run.end", channel="B", fields={
+                "name": self.name,
+                "elapsed": round(time.monotonic() - self._t0, 3),
+                "error": type(exc).__name__ if exc else None,
+                "message": str(exc) if exc else None,
+            })
         finally:
             if self._ev is not None:
                 _unbind_events(self._ev)

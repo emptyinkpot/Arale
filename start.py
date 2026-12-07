@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Arale 全屏 TUI 控制台：查看引擎、下属业务层与多型号测试方案并一键启动。"""
+from __future__ import annotations
 import argparse
 import ast
 from dataclasses import dataclass, field
@@ -7,7 +8,9 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -145,6 +148,742 @@ def _probe_connection_once(model_name: str) -> ConnStatus:
         return ConnStatus(state="fail", detail=msg[:120], checked_at=now)
     except Exception as exc:
         return ConnStatus(state="fail", detail=f"{type(exc).__name__}: {exc}", checked_at=now)
+
+
+_RUNNER_WRAPPER = r"""
+import ctypes, json, os, socket, subprocess, sys, time
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
+cfg = json.loads(sys.argv[1])
+title = cfg.get("title") or "Arale Test"
+feed_addr = cfg.get("feed_addr") or ""
+
+
+def send_feed(payload):
+    if not feed_addr:
+        return
+    try:
+        host, port_s = feed_addr.rsplit(":", 1)
+        with socket.create_connection((host, int(port_s)), timeout=0.5) as s:
+            s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+    except Exception:
+        pass
+
+
+def place_beside_tui():
+    if os.name != "nt":
+        return
+    try:
+        k32 = ctypes.windll.kernel32
+        u32 = ctypes.windll.user32
+        k32.SetConsoleTitleW(f"Arale · {title}")
+        hwnd = k32.GetConsoleWindow()
+        if not hwnd or not u32.IsWindowVisible(hwnd):
+            return
+        tui = cfg.get("tui_rect")
+        wa = cfg.get("wa_rect")
+        if not wa or len(wa) != 4:
+            return
+        wl, wt, wr, wb = wa
+        ww, wh = wr - wl, wb - wt
+        if tui and len(tui) == 4:
+            tl, tt, tr, tb = tui
+            slots = [
+                (tr, wt, wr - tr, wh),  # TUI 右侧空位
+                (wl, wt, tl - wl, wh),  # TUI 左侧空位
+                (wl, tb, ww, wb - tb),  # TUI 下方空位
+                (wl, wt, ww, tt - wt),  # TUI 上方空位
+            ]
+            usable = [s for s in slots if s[2] >= 420 and s[3] >= 260]
+            if usable:
+                x, y, w, h = max(usable, key=lambda s: s[2] * s[3])
+                u32.MoveWindow(hwnd, int(x), int(y), int(w), int(h), True)
+                return
+        w = min(760, max(520, int(ww * 0.44)))  # 无足够空位时贴右下角尽量减少遮挡
+        h = min(680, max(380, int(wh * 0.78)))
+        u32.MoveWindow(hwnd, int(wr - w), int(wb - h), int(w), int(h), True)
+    except Exception:
+        pass
+
+
+place_beside_tui()
+cmd = cfg["cmd"]
+root = cfg["root"]
+env = os.environ.copy()
+if feed_addr:
+    env["ARALE_TUI_FEED"] = feed_addr
+
+print(f"=== Arale 测试黑窗: {title} ===", flush=True)
+print(f"命令: {' '.join(cmd)}", flush=True)
+print(f"日志落盘: {'开启' if cfg.get('save_log', True) else '关闭 (RUNLOG_NO_FILE=1)'}\n", flush=True)
+send_feed({"kind": "runner.start", "title": title, "pid": os.getpid(), "t": round(time.time(), 3)})
+
+t0 = time.monotonic()
+try:
+    proc = subprocess.run(cmd, cwd=root, env=env)
+    rc = proc.returncode
+except KeyboardInterrupt:
+    rc = 130
+except Exception as exc:
+    print(f"\n!! 启动失败: {exc}", flush=True)
+    send_feed({"kind": "exception", "error": type(exc).__name__, "message": str(exc), "t": round(time.time(), 3)})
+    rc = 1
+elapsed = round(time.monotonic() - t0, 3)
+send_feed({"kind": "runner.exit", "returncode": rc, "elapsed": elapsed, "t": round(time.time(), 3)})
+
+print(f"\n=== 执行结束 | 退出码: {rc} | 耗时: {elapsed:.1f}s ===", flush=True)
+print("按任意键关闭此黑窗...", flush=True)
+if msvcrt is not None:
+    while msvcrt.kbhit():
+        msvcrt.getwch()
+    msvcrt.getwch()
+else:
+    try:
+        input()
+    except (EOFError, KeyboardInterrupt):
+        pass
+sys.exit(rc)
+"""
+
+OAD_LABELS = {
+    "0000": "组合有功",
+    "0010": "正向有功",
+    "0020": "反向有功",
+    "0030": "组合无功1",
+    "0040": "组合无功2",
+    "0050": "一象限无功",
+    "0060": "二象限无功",
+    "0070": "三象限无功",
+    "0080": "四象限无功",
+    "0110": "正向基波有功",
+    "0120": "反向基波有功",
+    "0210": "正向谐波有功",
+    "0220": "反向谐波有功",
+    "2000": "电压",
+    "2001": "电流",
+    "2004": "有功功率",
+    "2005": "无功功率",
+    "2006": "视在功率",
+    "2007": "一分钟平均有功功率",
+    "2008": "一分钟平均无功功率",
+    "200A": "功率因数",
+    "200F": "电网频率",
+    "2021": "冻结时间",
+    "2023": "冻结记录序号",
+    "4000": "表钟",
+    "4001": "通信地址",
+    "4008": "时区切换时间",
+    "4009": "时段切换时间",
+    "400C": "时区时段数",
+    "4011": "公共假日",
+    "4012": "周休日特征字",
+    "4013": "周休日时段表",
+    "4014": "当前年时区表",
+    "4015": "备用年时区表",
+    "4016": "当前日时段表",
+    "4017": "备用日时段表",
+    "4018": "当前费率电价",
+    "4019": "备用费率电价",
+    "401A": "当前阶梯电价",
+    "401B": "备用阶梯电价",
+    "4031": "模组信息",
+    "4112": "组合有功特征字",
+    "4113": "组合无功1特征字",
+    "4114": "组合无功2特征字",
+    "4116": "结算日",
+    "4300": "电能表对象",
+    "5000": "瞬时冻结",
+    "5002": "分钟冻结",
+    "5003": "小时冻结",
+    "5004": "日冻结",
+    "5005": "月结算冻结",
+    "5006": "月冻结",
+    "8000": "远程控制",
+    "F201": "RS485端口",
+    "F209": "载波端口",
+}
+
+UNIT_LABELS = {
+    27: "W",
+    31: "var",
+    32: "VA",
+    33: "kWh",
+    35: "kvarh",
+    36: "A",
+    38: "V",
+    44: "Hz",
+}
+
+
+def _oad_label(oad: str) -> str:
+    code = str(oad or "").upper()
+    if len(code) < 4:
+        return code or "-"
+    oi = code[:4]
+    base = OAD_LABELS.get(oi)
+    if not base:
+        if oi.startswith("30"):
+            base = f"事件{oi}"
+        elif oi.startswith("50"):
+            base = f"冻结{oi}"
+        else:
+            return code
+    if oi.startswith(("00", "01", "02")) and len(code) >= 8:
+        attr = code[4:6]
+        sfx = {"02": "2位", "04": "4位", "06": "尾数", "08": "6位", "28": "6位"}.get(attr, "")
+        return f"{base}({sfx})" if sfx else base
+    return base
+
+
+def _short_val(val: Any, limit: int = 44) -> str:
+    if isinstance(val, dict) and "hex" in val and len(val) == 1:
+        text = "0x" + str(val["hex"])
+    elif isinstance(val, (list, tuple)) and len(val) == 2 and isinstance(val[0], int):
+        inner = val[1]
+        if isinstance(inner, (list, tuple)) and len(inner) == 2 and isinstance(inner[1], dict) and "hex" in inner[1]:
+            text = f"bits({inner[0]}) 0x{inner[1]['hex']}"
+        else:
+            text = str(inner)
+    else:
+        text = str(val)
+    text = text.replace("\r", " ").replace("\n", " ")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _get_tui_window_geometry() -> Tuple[Optional[List[int]], Optional[List[int]]]:
+    if os.name != "nt":
+        return None, None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+        k32 = ctypes.windll.kernel32
+        u32 = ctypes.windll.user32
+        wa = RECT()
+        wa_rect = None
+        if u32.SystemParametersInfoW(0x0030, 0, ctypes.byref(wa), 0):  # SPI_GETWORKAREA
+            wa_rect = [wa.left, wa.top, wa.right, wa.bottom]
+        hwnd = k32.GetConsoleWindow()
+        if not hwnd or not u32.IsWindowVisible(hwnd):
+            hwnd = u32.GetForegroundWindow()
+        tui_rect = None
+        if hwnd and u32.IsWindowVisible(hwnd):
+            rc = RECT()
+            if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                tui_rect = [rc.left, rc.top, rc.right, rc.bottom]
+        return tui_rect, wa_rect
+    except Exception:
+        return None, None
+
+
+@dataclass
+class FlowStep:
+    key: str
+    title: str
+    status: str = "running"  # "running" | "ok" | "fail"
+    detail: str = ""
+    started: float = 0.0
+    elapsed: Optional[float] = None
+    count: int = 1
+
+
+@dataclass
+class DataRow:
+    clock: str
+    chip: str
+    oad: str
+    label: str
+    value: str
+    extra: str
+    style: str = "white"
+
+
+@dataclass
+class FrameRow:
+    clock: str
+    direction: str
+    protocol: str
+    target: str
+    length: str
+    hex_str: str
+    style: str = "white"
+    tx_id: str = ""
+
+
+@dataclass
+class EventRow:
+    clock: str
+    tag: str
+    text: str
+    style: str = "white"
+
+
+class LiveRunSession:
+    def __init__(self, plan: PlanInfo, cmd: List[str], save_log: bool):
+        self.plan = plan
+        self.cmd = cmd
+        self.save_log = save_log
+        self.state = "running"  # "running" | "ok" | "fail" | "stopped"
+        self.returncode: Optional[int] = None
+        self.started_at = datetime.now().strftime("%H:%M:%S")
+        self.started_mono = time.monotonic()
+        self.ended_mono: Optional[float] = None
+        self.port: Optional[str] = None
+        self.meter_clock: Optional[str] = None
+        self.in_factory: Optional[bool] = None
+        self.log_path: str = ""
+        self.tx_count = 0
+        self.rx_count = 0
+        self.error_msg = ""
+        self.steps: List[FlowStep] = [
+            FlowStep(key="init", title="启动黑窗测试", status="running", detail=plan.name, started=self.started_mono)
+        ]
+        self.data_rows: List[DataRow] = []
+        self.frame_rows: List[FrameRow] = []
+        self.event_rows: List[EventRow] = []
+        self.seq = 0
+        self._lock = threading.Lock()
+        self._server: Optional[socket.socket] = None
+        self._proc: Optional[subprocess.Popen] = None
+        self._stop_srv = threading.Event()
+        self._frame_by_tid: Dict[str, int] = {}
+
+    @property
+    def is_running(self) -> bool:
+        return self.state == "running"
+
+    def elapsed(self) -> float:
+        end = self.ended_mono if self.ended_mono is not None else time.monotonic()
+        return max(0.0, end - self.started_mono)
+
+    def start(self) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        srv.settimeout(0.25)
+        port = srv.getsockname()[1]
+        self._server = srv
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+
+        tui_rect, wa_rect = _get_tui_window_geometry()
+        cfg = {
+            "cmd": self.cmd,
+            "root": str(ROOT),
+            "title": self.plan.name,
+            "feed_addr": f"127.0.0.1:{port}",
+            "tui_rect": tui_rect,
+            "wa_rect": wa_rect,
+            "save_log": self.save_log,
+        }
+        env = _child_env(self.save_log)
+        env["ARALE_TUI_FEED"] = f"127.0.0.1:{port}"
+        flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if os.name == "nt" else 0
+        self._proc = subprocess.Popen(
+            [sys.executable, "-X", "utf8", "-c", _RUNNER_WRAPPER, json.dumps(cfg, ensure_ascii=False)],
+            cwd=str(ROOT),
+            env=env,
+            creationflags=flags,
+        )
+
+    def _accept_loop(self) -> None:
+        srv = self._server
+        if srv is None:
+            return
+        while not self._stop_srv.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._client_loop, args=(conn,), daemon=True).start()
+
+    def _client_loop(self, conn: socket.socket) -> None:
+        buf = b""
+        try:
+            conn.settimeout(0.5)
+            while not self._stop_srv.is_set():
+                try:
+                    chunk = conn.recv(65536)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    if not raw.strip():
+                        continue
+                    try:
+                        evt = json.loads(raw.decode("utf-8", errors="replace"))
+                        self._handle_event(evt)
+                    except Exception:
+                        pass
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _close_server(self) -> None:
+        self._stop_srv.set()
+        if self._server is not None:
+            try:
+                self._server.close()
+            except Exception:
+                pass
+            self._server = None
+
+    def poll(self) -> bool:
+        changed = False
+        with self._lock:
+            if self.state == "running" and self._proc is not None:
+                rc = self._proc.poll()
+                if rc is not None:
+                    self._finish_locked(rc, time.monotonic() - self.started_mono)
+                    changed = True
+        if not self.is_running and self._server is not None:
+            self._close_server()
+        return changed
+
+    def stop(self) -> None:
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                proc.terminate()
+        with self._lock:
+            if self.state == "running":
+                self.state = "stopped"
+                self.returncode = -1
+                self.ended_mono = time.monotonic()
+                now = self.ended_mono
+                for st in self.steps:
+                    if st.status == "running":
+                        st.status = "fail"
+                        st.elapsed = round(now - st.started, 2)
+                self.steps.append(FlowStep(key="stopped", title="用户手动终止", status="fail", detail="已释放串口", started=now, elapsed=0.0))
+                self._append_event_locked(datetime.now().strftime("%H:%M:%S"), "STOP", "已由 TUI 手动终止黑窗测试进程", "bold red")
+                self.seq += 1
+        self._close_server()
+
+    def _finish_locked(self, rc: int, elapsed: float) -> None:
+        if self.state != "running":
+            return
+        self.returncode = rc
+        self.ended_mono = self.started_mono + max(0.0, elapsed)
+        ok = rc == 0 and not self.error_msg
+        self.state = "ok" if ok else "fail"
+        for st in self.steps:
+            if st.status == "running":
+                st.status = "ok" if ok else "fail"
+                st.elapsed = round(self.ended_mono - st.started, 2)
+        self.steps.append(FlowStep(
+            key="done",
+            title="执行完成" if ok else f"异常结束 (exit={rc})",
+            status="ok" if ok else "fail",
+            detail=f"总耗时 {elapsed:.1f}s · TX {self.tx_count} / RX {self.rx_count}",
+            started=self.ended_mono,
+            elapsed=0.0,
+        ))
+        self.seq += 1
+
+    def _step_locked(self, key: str, title: str, detail: str = "", status: str = "running", elapsed: Optional[float] = None) -> None:
+        now = time.monotonic()
+        if self.steps and self.steps[-1].key == key:
+            cur = self.steps[-1]
+            cur.title = title
+            if detail:
+                cur.detail = detail
+            cur.status = status
+            cur.count += 1
+            cur.elapsed = elapsed if elapsed is not None else round(now - cur.started, 2)
+            return
+        for st in self.steps:
+            if st.status == "running":
+                st.status = "ok"
+                if st.elapsed is None:
+                    st.elapsed = round(now - st.started, 2)
+        self.steps.append(FlowStep(
+            key=key,
+            title=title,
+            status=status,
+            detail=detail,
+            started=now,
+            elapsed=elapsed,
+        ))
+        if len(self.steps) > 40:
+            self.steps = self.steps[-40:]
+
+    def _append_data_locked(self, row: DataRow) -> None:
+        self.data_rows.append(row)
+        if len(self.data_rows) > 400:
+            self.data_rows = self.data_rows[-400:]
+
+    def _append_frame_locked(self, row: FrameRow) -> None:
+        self.frame_rows.append(row)
+        if len(self.frame_rows) > 400:
+            self.frame_rows = self.frame_rows[-400:]
+            self._frame_by_tid.clear()
+        if row.tx_id:
+            self._frame_by_tid[row.tx_id] = len(self.frame_rows) - 1
+
+    def _append_event_locked(self, clock: str, tag: str, text: str, style: str = "white") -> None:
+        self.event_rows.append(EventRow(clock=clock, tag=tag, text=text, style=style))
+        if len(self.event_rows) > 400:
+            self.event_rows = self.event_rows[-400:]
+
+    def _fmt_clock(self, raw: Any) -> str:
+        s = str(raw or "").strip("[]")
+        return s[:8] if len(s) >= 8 else datetime.now().strftime("%H:%M:%S")
+
+    def _handle_event(self, evt: Dict[str, Any]) -> None:
+        kind = str(evt.get("kind") or "")
+        clk = self._fmt_clock(evt.get("clock"))
+        with self._lock:
+            if kind == "runner.start":
+                self._step_locked("init", "启动黑窗测试", f"PID {evt.get('pid', '-')}", status="ok", elapsed=0.0)
+                self._append_event_locked(clk, "RUN", f"黑窗已启动: {self.plan.name}", "bold cyan")
+            elif kind == "runner.exit":
+                rc = int(evt.get("returncode", 0))
+                el = float(evt.get("elapsed", self.elapsed()))
+                self._finish_locked(rc, el)
+                self._append_event_locked(clk, "END", f"退出码 {rc} · 耗时 {el:.1f}s", "bold green" if rc == 0 else "bold red")
+            elif kind == "run.start":
+                self.log_path = str(evt.get("log_path") or "")
+                self._append_event_locked(clk, "LOG", f"运行上下文: {evt.get('name')} ({self.log_path})", "dim")
+            elif kind == "run.end":
+                err = evt.get("error")
+                if err:
+                    self.error_msg = f"{err}: {evt.get('message') or ''}"
+                    self._append_event_locked(clk, "ERR", self.error_msg, "bold red")
+            elif kind == "step":
+                self._step_locked(
+                    f"custom:{evt.get('title')}",
+                    str(evt.get("title") or "步骤"),
+                    str(evt.get("detail") or ""),
+                    status=str(evt.get("status") or "running"),
+                )
+                self._append_event_locked(clk, "STEP", f"{evt.get('title')} {evt.get('detail') or ''}".strip(), "bright_cyan")
+            elif kind == "exception":
+                err = f"{evt.get('error', 'Exception')}: {evt.get('message', '')}"
+                self.error_msg = err
+                if self.steps:
+                    self.steps[-1].status = "fail"
+                    self.steps[-1].detail = err[:60]
+                self._append_event_locked(clk, "ERR", err, "bold red")
+                self._append_data_locked(DataRow(clk, "-", "异常", str(evt.get("error") or "Error"), str(evt.get("message") or "")[:54], "-", "bold red"))
+            elif kind == "text":
+                self._handle_text_locked(clk, str(evt.get("channel") or ""), str(evt.get("message") or ""))
+            elif kind == "application.result":
+                self._handle_app_result_locked(clk, str(evt.get("name") or ""), evt.get("result") or {})
+            elif kind == "application.observation":
+                msg = f"{evt.get('name', '').split('.')[-1]}({evt.get('address') or '-'}) {evt.get('detail') or ''}"
+                self._append_event_locked(clk, "OBS", msg[:110], "white")
+            elif kind in ("serial.tx", "serial.rx", "serial.rx.frame"):
+                self._handle_frame_locked(clk, kind, evt)
+            elif kind == "transaction.complete":
+                tid = str(evt.get("transaction_id") or "")
+                el = evt.get("elapsed")
+                if tid and tid in self._frame_by_tid and el is not None:
+                    idx = self._frame_by_tid[tid]
+                    if 0 <= idx < len(self.frame_rows):
+                        self.frame_rows[idx].length = f"{self.frame_rows[idx].length} {float(el)*1000:.0f}ms"
+            self.seq += 1
+
+    def _handle_text_locked(self, clk: str, channel: str, msg: str) -> None:
+        text = msg.strip()
+        if not text:
+            return
+        if "[串口探测]" in text or "[串口选择]" in text or "[串口]" in text:
+            m_port = re.search(r"(COM\d+)", text)
+            if m_port:
+                self.port = m_port.group(1)
+            m_clk = re.search(r"表钟=([0-9\-: ]+)", text)
+            if m_clk:
+                self.meter_clock = m_clk.group(1).strip()
+            ok_hit = "匹配" in text and "未匹配" not in text or "已自动选择" in text
+            fail_hit = "未匹配" in text or "失败" in text
+            self._step_locked(
+                "serial",
+                "串口探活与连接",
+                f"{self.port or '-'} {('表钟 ' + self.meter_clock) if self.meter_clock else text[:40]}".strip(),
+                status="ok" if ok_hit else ("fail" if fail_hit else "running"),
+            )
+            self._append_event_locked(clk, "COM", text[:110], "green" if ok_hit else ("red" if fail_hit else "cyan"))
+            return
+        if channel == "B":
+            if text.startswith("详细日志："):
+                self.log_path = text.split("：", 1)[1].strip()
+                self._append_event_locked(clk, "LOG", text[:110], "dim")
+                return
+            self._append_event_locked(clk, "INFO", text[:120], "bright_white")
+            if "拨钟" in text:
+                self._step_locked("clock", "表钟调整与等待", text[:52], status="running")
+            elif "恢复回读" in text:
+                m_oad = re.search(r"'oad':\s*'([0-9A-Fa-f]{8})'", text)
+                detail = f"已恢复 {m_oad.group(1)} ({_oad_label(m_oad.group(1))})" if m_oad else "已回读确认"
+                self._step_locked("restore", "恢复电表原态", detail, status="ok")
+            elif "异常" in text or "超时" in text or "失败" in text:
+                self._append_data_locked(DataRow(clk, "-", "提示", "运行告警", text[:56], "-", "bold yellow"))
+        elif text.startswith(("!!", "[调试]")):
+            self._append_event_locked(clk, "DBG", text[:110], "yellow" if text.startswith("[调试]") else "bold red")
+
+    def _handle_frame_locked(self, clk: str, kind: str, evt: Dict[str, Any]) -> None:
+        proto = str(evt.get("protocol") or "-").upper()
+        peer = str(evt.get("peer") or "")
+        n = evt.get("n", 0)
+        hx = str(evt.get("hex") or "")
+        objs = evt.get("objects")
+        target = ",".join(objs[:2]) + (f"+{len(objs)-2}" if isinstance(objs, list) and len(objs) > 2 else "") if isinstance(objs, list) and objs else str(evt.get("operation") or "-")
+        tid = str(evt.get("transaction_id") or "")
+        if kind == "serial.tx":
+            self.tx_count += 1
+            self._append_frame_locked(FrameRow(clk, f"发→{peer}" if peer else "发", proto, target, f"{n}B", hx, "bright_cyan", tid))
+        else:
+            self.rx_count += 1
+            waited = evt.get("waited")
+            ln = f"{n}B {float(waited)*1000:.0f}ms" if waited is not None else f"{n}B"
+            self._append_frame_locked(FrameRow(clk, f"收←{peer}" if peer else "收", proto, target, ln, hx, "bright_green", tid))
+
+    def _handle_app_result_locked(self, clk: str, name: str, res: Dict[str, Any]) -> None:
+        if not isinstance(res, dict):
+            return
+        short_name = name.split(".")[-1] if name else "op"
+        op = str(res.get("operation") or short_name)
+        chip = str(res.get("chip") or "")
+        el = res.get("elapsed")
+        el_s = f"{float(el):.2f}s" if isinstance(el, (int, float)) else "-"
+        dar = res.get("dar")
+        err = res.get("error")
+
+        if short_name == "enter_factory" or op == "enter_factory":
+            ok = res.get("decoded") is True and not err
+            self.in_factory = True if ok else self.in_factory
+            self._step_locked("enter_factory", "进入厂内模式", "已确认进入" if ok else f"失败({err or dar})", "ok" if ok else "fail", el)
+            self._append_data_locked(DataRow(clk, chip or "管理芯", "645-1F", "进入厂内模式", "成功" if ok else "失败", el_s, "bold green" if ok else "bold red"))
+            return
+
+        if short_name == "exit_factory" or op == "exit_factory":
+            ok = res.get("decoded") is True and not err
+            if ok:
+                self.in_factory = False
+            self._step_locked("exit_factory", "退出厂内模式", "已安全退出" if ok else f"失败({err or dar})", "ok" if ok else "fail", el)
+            self._append_data_locked(DataRow(clk, chip or "管理芯", "645-1F", "退出厂内模式", "成功" if ok else "失败", el_s, "green" if ok else "bold red"))
+            return
+
+        data = res.get("data")
+        steps_list = res.get("steps") if isinstance(res.get("steps"), list) else []
+        sum_el = round(sum(float(st.get("elapsed") or 0.0) for st in steps_list if isinstance(st, dict)), 2) if steps_list else None
+        if isinstance(data, dict):
+            # 1) read_values: data = {"items": {oad: {value, scale, unit, raw}}}
+            if isinstance(data.get("items"), dict) and data["items"]:
+                items = data["items"]
+                st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list else "管理芯")
+                self._step_locked(f"read_vals:{st_chip}", f"读取工程量数据 ({st_chip})", f"共 {len(items)} 项", "ok", sum_el)
+                for oad, info in items.items():
+                    if not isinstance(info, dict):
+                        continue
+                    unit = UNIT_LABELS.get(info.get("unit"), "")
+                    val_str = f"{info.get('value', '-')}" + (f" {unit}" if unit else "")
+                    raw_v = info.get("raw")
+                    sc = info.get("scale")
+                    extra = f"raw={raw_v[1] if isinstance(raw_v, list) and len(raw_v) == 2 else raw_v}" + (f" (1e{sc})" if sc is not None else "")
+                    self._append_data_locked(DataRow(clk, st_chip, str(oad), _oad_label(str(oad)), val_str, extra, "bright_white"))
+                return
+
+            # 2) read_freeze_all_data: data = {"subclass": ..., "records": [...]}
+            if isinstance(data.get("records"), list) and "subclass" in data:
+                recs = data["records"]
+                st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list else "管理芯")
+                self._step_locked(f"freeze_all:{st_chip}", f"采集全量冻结数据 ({st_chip})", f"{len(recs)} 条记录", "ok", sum_el)
+                for rec in recs:
+                    if not isinstance(rec, dict):
+                        continue
+                    vals = rec.get("values") or {}
+                    pairs = []
+                    for k, v in list(vals.items())[:4]:
+                        vv = v.get("value") if isinstance(v, dict) else v
+                        pairs.append(f"{_oad_label(k)}={vv}")
+                    more = f" +{len(vals)-4}项" if len(vals) > 4 else ""
+                    self._append_data_locked(DataRow(
+                        clk, st_chip, f"冻结#{rec.get('sequence', '-')}",
+                        f"时标 {rec.get('stamp', '-')}",
+                        " ".join(pairs) + more,
+                        f"ch={rec.get('channel', 0)}",
+                        "bright_green",
+                    ))
+                return
+
+            # 3) snapshot_state
+            if "clocks" in data and "parameters" in data:
+                n_p = len(data.get("parameters") or [])
+                n_c = len(data.get("clocks") or {})
+                self._step_locked("snapshot", "保存电表原态", f"表钟 {n_c} / 参数 {n_p} 项", "ok", sum_el)
+                for p in (data.get("parameters") or [])[:10]:
+                    if isinstance(p, dict):
+                        self._append_data_locked(DataRow(clk, str(p.get("chip") or "管理芯"), str(p.get("oad") or "-"), _oad_label(str(p.get("oad") or "")), _short_val(p.get("value")), "原态快照", "cyan"))
+                return
+
+            # 4) read_raw_values: {oad: [tag, val]} 合并进同组读取节点，避免流程图过碎
+            if short_name == "read_raw_values" and data:
+                st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list else "管理芯")
+                self._step_locked(f"read_vals:{st_chip}", f"读取电表数据 ({st_chip})", f"原始 {len(data)} 项", "ok", sum_el)
+                return
+
+        # 5) 单步操作: read / write / action / set_clock / read_clock
+        addr = str(res.get("address") or "-")
+        if op == "write":
+            ok = dar in (0, None) and not err
+            self._step_locked(f"write:{addr[:4]}", f"写入参数 {addr}", f"DAR={dar if dar is not None else 'OK'}", "ok" if ok else "fail", el)
+            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"写 {_oad_label(addr)}", f"DAR={dar}" if dar is not None else "OK", el_s, "green" if ok else "bold red"))
+        elif op == "action":
+            ok = dar in (0, None) and not err
+            self._step_locked(f"action:{addr[:4]}", f"执行动作 {addr}", f"DAR={dar if dar is not None else 'OK'}", "ok" if ok else "fail", el)
+            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"动作 {_oad_label(addr)}", f"DAR={dar}" if dar is not None else "OK", el_s, "bright_yellow" if ok else "bold red"))
+        elif op == "read" and addr == "40000200":
+            val = _short_val(res.get("decoded"))
+            self.meter_clock = val
+            self._step_locked("read_clock", f"读取表钟 ({chip or '管理芯'})", val, "ok", el)
+        elif op == "read" and addr != "-":
+            self._step_locked(f"read:{addr[:4]}", f"读取对象 {addr}", _oad_label(addr), "ok" if not err else "fail", el)
+            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, _oad_label(addr), _short_val(res.get("decoded")), el_s, "white" if not err else "bold red"))
+        elif isinstance(data, list) and "restore" in name:
+            self._step_locked("restore", "恢复电表原态", f"已恢复 {len(data)} 项", "ok")
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "state": self.state,
+                "returncode": self.returncode,
+                "started_at": self.started_at,
+                "elapsed": self.elapsed(),
+                "port": self.port,
+                "meter_clock": self.meter_clock,
+                "in_factory": self.in_factory,
+                "log_path": self.log_path,
+                "tx_count": self.tx_count,
+                "rx_count": self.rx_count,
+                "error_msg": self.error_msg,
+                "steps": list(self.steps),
+                "data_rows": list(self.data_rows),
+                "frame_rows": list(self.frame_rows),
+                "event_rows": list(self.event_rows),
+                "seq": self.seq,
+            }
 
 ENGINE_META = {
     "meterlib": ("通信协议引擎", "DL/T645-07、DL/T698.45、BLE 与串口传输会话"),
@@ -554,11 +1293,93 @@ class StartApp:
         self.plan_tabs = [("tests_com", "黑盒主力"), ("tests", "白盒参考"), ("scripts", "实机运维")]
         self.plan_idx = 0
         self.plan_filter = ""
-        self.status = "就绪 · 方向键选择，Enter 直接启动测试方案"
+        self.status = "就绪 · 方向键选择，Enter 新开黑窗运行并在右侧实时监控"
+        self.status_style = "bright_yellow"
         self.last_runs: Dict[str, Tuple[int, float, str]] = {}
+        self.active_run: Optional[LiveRunSession] = None
+        self.sessions: Dict[str, LiveRunSession] = {}
+        self.right_mode = "monitor"  # "monitor" | "detail"
+        self.data_views = [("data", "结构化数据"), ("frames", "原始帧流"), ("events", "事件日志")]
+        self.data_view_idx = 0
+        self.data_scroll = 0  # 0=自动跟随最新，>0=向上回翻行数
         self._rebuild_engine_rows()
 
+    def set_status(self, msg: str, style: str = "bright_yellow") -> None:
+        self.status = msg
+        self.status_style = style
+
+    def has_active_run(self) -> bool:
+        return self.active_run is not None and self.active_run.is_running
+
+    def start_plan(self, plan: PlanInfo, extra_args: Optional[List[str]] = None) -> bool:
+        if self.has_active_run():
+            self.set_status("当前已有测试占用串口，请先等待或按 x 终止", "bold red")
+            return False
+        self.wait_conn_check()  # 确保后台探活释放串口后再启动黑窗测试
+        cmd = plan.cmd + list(extra_args or [])
+        sess = LiveRunSession(plan, cmd, self.save_log)
+        sess.start()
+        self.active_run = sess
+        self.sessions[plan.rel_path] = sess
+        self.right_mode = "monitor"
+        self.data_scroll = 0
+        self.set_status(f"已另开黑窗运行: {plan.name}（右侧实时监控，按 x 终止）", "bold bright_green")
+        return True
+
+    def stop_active_run(self) -> bool:
+        if not self.has_active_run() or self.active_run is None:
+            self.set_status("当前没有运行中的测试任务", "dim")
+            return False
+        plan = self.active_run.plan
+        self.active_run.stop()
+        self.last_runs[plan.rel_path] = (-1, self.active_run.elapsed(), datetime.now().strftime("%H:%M"))
+        self.active_run = None
+        self.trigger_conn_check()
+        self.set_status(f"已终止 {plan.name} 并释放串口", "bold red")
+        return True
+
+    def poll_active_run(self) -> bool:
+        sess = self.active_run
+        if sess is None:
+            return False
+        sess.poll()
+        if not sess.is_running:
+            rc = sess.returncode if sess.returncode is not None else -1
+            el = sess.elapsed()
+            self.last_runs[sess.plan.rel_path] = (rc, el, datetime.now().strftime("%H:%M"))
+            self.active_run = None
+            self.catalog = scan_workspace()
+            self._rebuild_engine_rows()
+            self.trigger_conn_check()
+            self.set_status(
+                f"{sess.plan.name} 运行结束: 退出码 {rc} ({el:.1f}s)",
+                "bold green" if rc == 0 else "bold red",
+            )
+            return True
+        return False
+
+    def jump_to_active_run(self) -> bool:
+        sess = self.active_run
+        if sess is None:
+            return False
+        self.view = "plans"
+        self.plan_filter = ""
+        for idx, (k, _) in enumerate(self.plan_tabs):
+            if k == sess.plan.kind:
+                self.plan_tab_idx = idx
+                break
+        plans = self.visible_plans()
+        for idx, p in enumerate(plans):
+            if p.rel_path == sess.plan.rel_path:
+                self.plan_idx = idx
+                self.right_mode = "monitor"
+                self.set_status(f"已定位运行中方案: {p.name}", "bright_cyan")
+                return True
+        return False
+
     def trigger_conn_check(self) -> None:
+        if self.has_active_run():
+            return
         if self._conn_thread is not None and self._conn_thread.is_alive():
             return
         model = self.current_model()
@@ -671,14 +1492,18 @@ class StartApp:
         left = Text("⚡ Arale · start 控制台   ", style="bold bright_cyan")
         left.append("型号: ", style="dim")
         left.append(m_txt, style="bold bright_green")
-        conn = self.conn_snapshot()
-        left.append("   电表: ", style="dim")
-        if conn.state == "ok":
-            left.append(f"● {conn.port} 已连通", style="bold bright_green")
-        elif conn.state == "checking":
-            left.append("◌ 检测中...", style="bold bright_yellow")
+        if self.has_active_run() and self.active_run is not None:
+            left.append("   ▶ 运行中: ", style="bold bright_yellow")
+            left.append(f"{self.active_run.plan.name} ({self.active_run.elapsed():.1f}s)", style="bold yellow")
         else:
-            left.append("✖ 未连通", style="bold bright_red")
+            conn = self.conn_snapshot()
+            left.append("   电表: ", style="dim")
+            if conn.state == "ok":
+                left.append(f"● {conn.port} 已连通", style="bold bright_green")
+            elif conn.state == "checking":
+                left.append("◌ 检测中...", style="bold bright_yellow")
+            else:
+                left.append("✖ 未连通", style="bold bright_red")
         left.append("   日志: ", style="dim")
         left.append("产生" if self.save_log else "不产生", style="bold bright_green" if self.save_log else "bold bright_yellow")
         grid = Table.grid(expand=True)
@@ -713,29 +1538,29 @@ class StartApp:
             hints.append(" 退出", style="dim")
         else:
             hints.append("Enter", style="bold green")
-            hints.append(" 启动 · ", style="dim")
+            hints.append(" 黑窗运行 · ", style="dim")
             hints.append("a", style="bold green")
-            hints.append(" 带参启动 · ", style="dim")
-            hints.append("n", style="bold green")
-            hints.append(" 新窗口跑 · ", style="dim")
-            hints.append("t", style="bold yellow")
-            hints.append(" 黑盒/白盒/运维 · ", style="dim")
-            hints.append("m", style="bold yellow")
-            hints.append(" 切型号 · ", style="dim")
+            hints.append(" 带参 · ", style="dim")
+            hints.append("x", style="bold red")
+            hints.append(" 终止 · ", style="dim")
+            hints.append("d", style="bold cyan")
+            hints.append(" 数据/帧流/事件 · ", style="dim")
+            hints.append("v", style="bold cyan")
+            hints.append(" 看板/详情 · ", style="dim")
+            hints.append("[/]", style="bold cyan")
+            hints.append(" 翻页 · ", style="dim")
+            hints.append("t/m/f", style="bold yellow")
+            hints.append(" 切换/筛选 · ", style="dim")
             hints.append("l", style="bold yellow")
             hints.append(f" 日志:{'开' if self.save_log else '关'} · ", style="dim")
             hints.append("c", style="bold cyan")
             hints.append(" 测连接 · ", style="dim")
-            hints.append("f", style="bold yellow")
-            hints.append(" 筛选 · ", style="dim")
-            hints.append("1/2/3", style="bold cyan")
-            hints.append(" 切页 · ", style="dim")
             hints.append("q", style="bold red")
             hints.append(" 退出", style="dim")
         grid = Table.grid(expand=True)
         grid.add_column(ratio=1)
         grid.add_column(justify="right")
-        grid.add_row(hints, Text(self.status, style="bright_yellow"))
+        grid.add_row(hints, Text(self.status, style=self.status_style))
         return Panel(grid, box=box.ROUNDED, border_style="bright_black", padding=(0, 1))
 
     def _render_engines(self, height: int) -> Tuple[Panel, Panel]:
@@ -838,7 +1663,142 @@ class StartApp:
         right = Panel(body, title="业务能力与调用详情", box=box.ROUNDED, border_style="bright_blue")
         return left, right
 
-    def _render_plans(self, height: int) -> Tuple[Panel, Panel]:
+    def _render_plan_monitor(self, plan: PlanInfo, sess: LiveRunSession, height: int) -> Layout:
+        snap = sess.snapshot()
+        state = snap["state"]
+        badge_map = {
+            "running": ("● 运行中", "bold bright_yellow", "yellow"),
+            "ok": ("✔ 已完成", "bold bright_green", "green"),
+            "fail": (f"✖ 异常(E{snap['returncode']})", "bold bright_red", "red"),
+            "stopped": ("■ 已终止", "bold red", "red"),
+        }
+        badge_txt, badge_style, border_style = badge_map.get(state, ("● 状态", "white", "cyan"))
+
+        meta = Text()
+        meta.append(f"{plan.name}  ", style="bold bright_white")
+        meta.append(f"{badge_txt} {snap['elapsed']:.1f}s", style=badge_style)
+        meta.append(f"  |  串口: {snap['port'] or '-'}", style="cyan")
+        if snap["meter_clock"]:
+            meta.append(f"  |  表钟: {snap['meter_clock']}", style="bright_white")
+        if snap["in_factory"] is not None:
+            meta.append("  |  厂内: ", style="dim")
+            meta.append("是" if snap["in_factory"] else "否", style="bold yellow" if snap["in_factory"] else "green")
+        meta.append(f"  |  帧: TX {snap['tx_count']} / RX {snap['rx_count']}", style="bright_cyan")
+
+        sub = Text()
+        sub.append(f"启动 {snap['started_at']}  ·  ", style="dim")
+        sub.append(f"日志: {snap['log_path'] or ('开启' if sess.save_log else '不落盘')}", style="dim")
+        if snap["error_msg"]:
+            sub.append(f"  ·  错误: {snap['error_msg'][:60]}", style="bold red")
+        summary_panel = Panel(Group(meta, sub), title="实时运行监控（v 切详情 / x 终止 / d 切数据视图）", box=box.ROUNDED, border_style=border_style, padding=(0, 1))
+
+        body_h = max(12, height - 10)
+        flow_h = max(7, min(14, int(body_h * 0.42)))
+        data_h = max(6, body_h - flow_h)
+
+        steps: List[FlowStep] = snap["steps"]
+        avail = max(3, flow_h - 2)  # Panel 上下边框占 2 行
+        if state == "running":
+            avail = max(2, avail - 2)  # 预留末尾“等待中”2 行
+        max_steps = max(2, (avail + 1) // 2)
+        if len(steps) > max_steps:
+            max_steps = max(2, (avail - 1 + 1) // 2)  # 预留顶部“已折叠”1 行，保证末步完整可见
+        vis_steps = steps[-max_steps:]
+        flow_lines: List[Text] = []
+        if len(steps) > len(vis_steps):
+            flow_lines.append(Text(f"  ⋮ 已折叠前 {len(steps) - len(vis_steps)} 步", style="dim"))
+        for idx, st in enumerate(vis_steps):
+            icon, icon_style = {
+                "ok": ("✔", "bold bright_green"),
+                "running": ("▶", "bold bright_yellow"),
+                "fail": ("✖", "bold bright_red"),
+            }.get(st.status, ("○", "dim"))
+            ln = Text()
+            ln.append(f" {icon} ", style=icon_style)
+            ln.append(st.title, style="bold bright_white" if st.status == "running" else ("bold red" if st.status == "fail" else "white"))
+            if st.count > 1:
+                ln.append(f" ×{st.count}", style="dim cyan")
+            if st.detail:
+                ln.append(f"  —  {st.detail[:52]}", style="bright_yellow" if st.status == "running" else ("red" if st.status == "fail" else "dim"))
+            if st.elapsed is not None:
+                ln.append(f"  ({st.elapsed:.2f}s)", style="dim")
+            flow_lines.append(ln)
+            if idx < len(vis_steps) - 1:
+                flow_lines.append(Text(" │", style="dim cyan"))
+        if state == "running":
+            flow_lines.append(Text(" │", style="dim"))
+            flow_lines.append(Text(" ○ 后续步骤 / 收尾等待中...", style="dim"))
+        flow_panel = Panel(Group(*flow_lines), title=f"步骤流程图 ({len(steps)} 步)", box=box.ROUNDED, border_style="cyan", padding=(0, 1))
+
+        view_key, _ = self.data_views[self.data_view_idx]
+        dtab = Text()
+        for idx, (_, label) in enumerate(self.data_views):
+            if idx == self.data_view_idx:
+                dtab.append(f" {label} ", style="bold black on bright_cyan")
+            else:
+                dtab.append(f" {label} ", style="dim")
+            dtab.append(" ")
+        max_rows = max(4, data_h - 5)
+
+        if view_key == "data":
+            rows = snap["data_rows"]
+            total = len(rows)
+            scroll = min(self.data_scroll, max(0, total - max_rows))
+            end = total - scroll
+            start = max(0, end - max_rows)
+            tbl = Table(box=None, expand=True, show_header=True, header_style="bold dim", pad_edge=False)
+            tbl.add_column("时刻", width=8, no_wrap=True)
+            tbl.add_column("芯片", width=6, no_wrap=True)
+            tbl.add_column("OAD/项", width=10, no_wrap=True)
+            tbl.add_column("含义", width=14, no_wrap=True)
+            tbl.add_column("数值 / 结果", ratio=1, no_wrap=True)
+            tbl.add_column("原始 / 耗时", width=18, justify="right", no_wrap=True)
+            for r in rows[start:end]:
+                tbl.add_row(r.clock, r.chip, r.oad, r.label, r.value, r.extra, style=r.style)
+            content = Group(dtab, tbl if rows else Text("等待业务数据返回...", style="dim"))
+        elif view_key == "frames":
+            rows = snap["frame_rows"]
+            total = len(rows)
+            scroll = min(self.data_scroll, max(0, total - max_rows))
+            end = total - scroll
+            start = max(0, end - max_rows)
+            tbl = Table(box=None, expand=True, show_header=True, header_style="bold dim", pad_edge=False)
+            tbl.add_column("时刻", width=8, no_wrap=True)
+            tbl.add_column("方向", width=8, no_wrap=True)
+            tbl.add_column("协议", width=4, no_wrap=True)
+            tbl.add_column("对象", width=12, no_wrap=True)
+            tbl.add_column("长度/耗时", width=12, justify="right", no_wrap=True)
+            tbl.add_column("HEX 帧摘要", ratio=1, no_wrap=True)
+            for r in rows[start:end]:
+                tbl.add_row(r.clock, r.direction, r.protocol, r.target, r.length, r.hex_str[:46], style=r.style)
+            content = Group(dtab, tbl if rows else Text("等待串口帧收发...", style="dim"))
+        else:
+            rows = snap["event_rows"]
+            total = len(rows)
+            scroll = min(self.data_scroll, max(0, total - max_rows))
+            end = total - scroll
+            start = max(0, end - max_rows)
+            lines = []
+            for r in rows[start:end]:
+                ln = Text()
+                ln.append(f"{r.clock} ", style="dim")
+                ln.append(f"[{r.tag:<4}] ", style="bold cyan")
+                ln.append(r.text, style=r.style)
+                lines.append(ln)
+            content = Group(dtab, *(lines or [Text("等待运行事件...", style="dim")]))
+
+        scroll_tag = f"自动跟随 · 共 {total} 条" if scroll == 0 else f"已上翻 -{scroll} 行（按 0 回底部）· 共 {total} 条"
+        data_panel = Panel(content, title=f"数据产出 ({scroll_tag})", box=box.ROUNDED, border_style="bright_blue", padding=(0, 1))
+
+        right_layout = Layout(name="right_monitor")
+        right_layout.split_column(
+            Layout(summary_panel, size=4),
+            Layout(flow_panel, size=flow_h),
+            Layout(data_panel, ratio=1),
+        )
+        return right_layout
+
+    def _render_plans(self, height: int) -> Tuple[Panel, Any]:
         items = self.visible_plans()
         tab_kind, tab_label = self.plan_tabs[self.plan_tab_idx]
         max_rows = max(6, height - 8)
@@ -857,16 +1817,21 @@ class StartApp:
         table = Table(box=None, expand=True, show_header=True, header_style="bold dim", pad_edge=False)
         table.add_column("", width=2)
         table.add_column("方案脚本", ratio=1, no_wrap=True)
-        table.add_column("最近记录", justify="right", width=11)
+        table.add_column("状态/记录", justify="right", width=11)
+        active_rel = self.active_run.plan.rel_path if self.has_active_run() and self.active_run else None
         for idx in range(start, end):
             plan = items[idx]
             selected = idx == self.plan_idx
-            style = "bold black on bright_green" if selected else "white"
+            is_act = plan.rel_path == active_rel
+            style = "bold black on bright_green" if selected else ("bold bright_yellow" if is_act else "white")
             last = plan.last_log
-            if plan.rel_path in self.last_runs:
+            if is_act and self.active_run is not None:
+                last = f"● {self.active_run.elapsed():.0f}s"
+            elif plan.rel_path in self.last_runs:
                 rc, _, ts = self.last_runs[plan.rel_path]
                 last = f"{'OK' if rc == 0 else f'E{rc}'} {ts}"
-            table.add_row("▶" if selected else " ", plan.name, last, style=style)
+            mark = "▶" if selected else ("●" if is_act else " ")
+            table.add_row(mark, plan.name, last, style=style)
 
         model = self.current_model()
         m_name = model.name if model else "-"
@@ -878,16 +1843,25 @@ class StartApp:
             return left, right
 
         plan = items[self.plan_idx]
+        sess = self.sessions.get(plan.rel_path)
+        if sess is not None and self.right_mode == "monitor":
+            return left, self._render_plan_monitor(plan, sess, height)
+
         run_info = Text("本次会话尚未运行", style="dim")
         if plan.rel_path in self.last_runs:
             rc, elapsed, ts = self.last_runs[plan.rel_path]
             color = "bold green" if rc == 0 else "bold red"
-            run_info = Text(f"最近运行 @ {ts} · 退出码 {rc} · 耗时 {elapsed:.1f}s", style=color)
+            run_info = Text(f"最近运行 @ {ts} · 退出码 {rc} · 耗时 {elapsed:.1f}s（按 v 查看流程与数据）", style=color)
 
         chip_str = ", ".join(f"{k}=0x{v:02X}" for k, v in model.chips.items()) if model else "-"
         cmd_preview = "python " + (f"-m {plan.name}" if "-m" in plan.cmd else plan.rel_path)
         conn = self.conn_snapshot()
-        if conn.state == "ok":
+        if self.has_active_run() and self.active_run is not None:
+            conn_line = Text(
+                f"串口占用中: {self.active_run.plan.name} ({self.active_run.elapsed():.1f}s) · 按 g 跳回实时看板 / 按 x 终止",
+                style="bold bright_yellow",
+            )
+        elif conn.state == "ok":
             conn_line = Text(f"电表连接: 正常 ({conn.port} | 表钟 {conn.clock or '-'} | 检测 {conn.checked_at}，按 c 重测)", style="bold green")
         elif conn.state == "checking":
             conn_line = Text("电表连接: 正在自动检测串口与管理芯表钟应答...", style="bright_yellow")
@@ -919,7 +1893,7 @@ class StartApp:
             Text("  " + (", ".join(a.replace("application.", "") for a in plan.apps[:10]) or "(直接调用引擎/白盒)"), style="white"),
             Text(f"涉及引擎: {', '.join(plan.engines) or '-'}", style="dim"),
         )
-        right = Panel(body, title="选中测试方案详情（Enter 立即运行 / a 带参运行）", box=box.ROUNDED, border_style="bright_blue")
+        right = Panel(body, title="选中测试方案详情（Enter 另开黑窗运行 / a 带参运行）", box=box.ROUNDED, border_style="bright_blue")
         return left, right
 
     def render(self, console: Console) -> Layout:
@@ -933,11 +1907,15 @@ class StartApp:
         )
         if self.view == "engines":
             left, right = self._render_engines(height)
+            layout["body"].split_row(Layout(left, ratio=45), Layout(right, ratio=55))
         elif self.view == "apps":
             left, right = self._render_apps(height)
+            layout["body"].split_row(Layout(left, ratio=45), Layout(right, ratio=55))
         else:
             left, right = self._render_plans(height)
-        layout["body"].split_row(Layout(left, ratio=45), Layout(right, ratio=55))
+            right_node = right if isinstance(right, Layout) else Layout(right)
+            right_node.ratio = 62
+            layout["body"].split_row(Layout(left, ratio=38), right_node)
         return layout
 
 
@@ -960,61 +1938,18 @@ def _child_env(save_log: bool) -> Dict[str, str]:
     return env
 
 
-def _run_plan_foreground(console: Console, plan: PlanInfo, ask_args: bool, save_log: bool) -> Tuple[int, float]:
-    extra: List[str] = []
+def _ask_extra_args(console: Console, plan: PlanInfo) -> Optional[List[str]]:
     console.clear()
-    log_tag = "[green]产生日志[/]" if save_log else "[yellow]不产生日志 (RUNLOG_NO_FILE=1)[/]"
-    console.print(Panel(
-        f"[bold bright_green]{plan.title}[/]\n[dim]{plan.rel_path}[/]  |  {log_tag}",
-        title="启动测试方案",
-        border_style="green",
-    ))
-    if ask_args:
-        if plan.cli_flags:
-            console.print(f"[cyan]可用参数参考：[/]{' '.join(plan.cli_flags)}")
-        try:
-            raw = input("追加命令行参数（直接回车 = 不追加，输入 :cancel 取消）：").strip()
-        except (EOFError, KeyboardInterrupt):
-            return 130, 0.0
-        if raw == ":cancel":
-            return 0, 0.0
-        if raw:
-            extra = shlex.split(raw, posix=False)
-    cmd = plan.cmd + extra
-    console.print(f"[dim]执行命令: {' '.join(cmd)}[/]\n")
-    started = time.monotonic()
+    console.print(Panel(f"[bold bright_green]{plan.title}[/]\n[dim]{plan.rel_path}[/]", title="带参另开黑窗运行", border_style="green"))
+    if plan.cli_flags:
+        console.print(f"[cyan]可用参数参考：[/]{' '.join(plan.cli_flags)}")
     try:
-        proc = subprocess.run(cmd, cwd=str(ROOT), env=_child_env(save_log))
-        rc = proc.returncode
-    except KeyboardInterrupt:
-        rc = 130
-    elapsed = time.monotonic() - started
-    color = "green" if rc == 0 else "red"
-    console.print(f"\n[{color}]=== 执行结束 | 退出码: {rc} | 耗时: {elapsed:.1f}s ===[/]")
-    console.print("[dim]按任意键返回 start 控制台...[/]")
-    if msvcrt is not None:
-        while msvcrt.kbhit():
-            msvcrt.getwch()
-        msvcrt.getwch()
-    else:
-        try:
-            input()
-        except (EOFError, KeyboardInterrupt):
-            pass
-    return rc, elapsed
-
-
-def _launch_plan_new_window(plan: PlanInfo, save_log: bool) -> None:
-    cmd_str = subprocess.list2cmdline(plan.cmd)
-    env = _child_env(save_log)
-    if os.name == "nt":
-        subprocess.Popen(
-            ["cmd", "/k", f"chcp 65001 >nul & cd /d \"{ROOT}\" & {cmd_str}"],
-            env=env,
-            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-        )
-    else:
-        subprocess.Popen(plan.cmd, cwd=str(ROOT), env=env)
+        raw = input("追加命令行参数（直接回车 = 不追加，输入 :cancel 取消）：").strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    if raw == ":cancel":
+        return None
+    return shlex.split(raw, posix=False) if raw else []
 
 
 def _print_once(console: Console, catalog: WorkspaceCatalog) -> int:
@@ -1063,6 +1998,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     while True:
         last_size = console.size
         last_conn_seq = app.conn_snapshot().seq
+        last_run_seq = app.active_run.seq if app.active_run else -1
+        last_tick = time.monotonic()
         with Live(app.render(console), console=console, screen=True, auto_refresh=False, transient=True) as live:
             while True:
                 need_redraw = False
@@ -1072,93 +2009,144 @@ def main(argv: Optional[List[str]] = None) -> int:
                     if low in ("q", "\x03"):
                         return 0
                     elif low == "1":
-                        app.view, app.status, need_redraw = "engines", "视图: 底层引擎", True
+                        app.view, need_redraw = "engines", True
+                        app.set_status("视图: 底层引擎")
                     elif low == "2":
-                        app.view, app.status, need_redraw = "apps", "视图: 通用业务层", True
+                        app.view, need_redraw = "apps", True
+                        app.set_status("视图: 通用业务层")
                     elif low == "3":
-                        app.view, app.status, need_redraw = "plans", "视图: 测试方案", True
+                        app.view, need_redraw = "plans", True
+                        app.set_status("视图: 测试方案")
                     elif low in ("UP", "k"):
                         app.move(-1)
+                        app.data_scroll = 0
                         need_redraw = True
                     elif low in ("DOWN", "j"):
                         app.move(1)
+                        app.data_scroll = 0
                         need_redraw = True
                     elif low == "PGUP":
                         app.move(-8)
+                        app.data_scroll = 0
                         need_redraw = True
                     elif low == "PGDN":
                         app.move(8)
+                        app.data_scroll = 0
                         need_redraw = True
                     elif low == "r":
                         app.catalog = scan_workspace()
                         app._rebuild_engine_rows()
-                        app.trigger_conn_check()
-                        app.status, need_redraw = f"已重新扫描并重测连接 ({app.catalog.scanned_at})", True
+                        if not app.has_active_run():
+                            app.trigger_conn_check()
+                        app.set_status(f"已重新扫描 ({app.catalog.scanned_at})")
+                        need_redraw = True
                     elif low == "c":
-                        app.trigger_conn_check()
-                        app.status, need_redraw = "正在重新检测电表连接...", True
+                        if app.has_active_run():
+                            app.set_status("当前已有测试占用串口，请先等待或按 x 终止", "bold red")
+                        else:
+                            app.trigger_conn_check()
+                            app.set_status("正在重新检测电表连接...")
+                        need_redraw = True
                     elif low == "l":
                         app.save_log = not app.save_log
-                        app.status = "已开启日志落盘（默认）" if app.save_log else "已关闭日志落盘（仅终端显示）"
+                        app.set_status("已开启日志落盘（默认）" if app.save_log else "已关闭日志落盘（仅终端显示）")
+                        need_redraw = True
+                    elif low == "x":
+                        app.stop_active_run()
+                        need_redraw = True
+                    elif low == "g":
+                        if app.jump_to_active_run():
+                            need_redraw = True
+                    elif low == "v" and app.view == "plans":
+                        app.right_mode = "detail" if app.right_mode == "monitor" else "monitor"
+                        app.set_status("右侧视图: 实时运行看板" if app.right_mode == "monitor" else "右侧视图: 方案静态详情")
+                        need_redraw = True
+                    elif low == "d" and app.view == "plans":
+                        app.data_view_idx = (app.data_view_idx + 1) % len(app.data_views)
+                        app.data_scroll = 0
+                        app.right_mode = "monitor"
+                        app.set_status(f"数据视图: {app.data_views[app.data_view_idx][1]}", "bright_cyan")
+                        need_redraw = True
+                    elif low == "[" and app.view == "plans":
+                        app.data_scroll += 6
+                        need_redraw = True
+                    elif low == "]" and app.view == "plans":
+                        app.data_scroll = max(0, app.data_scroll - 6)
+                        need_redraw = True
+                    elif low == "0" and app.view == "plans":
+                        app.data_scroll = 0
                         need_redraw = True
                     elif low == "e" and app.view == "apps":
                         app.app_filter_idx = (app.app_filter_idx + 1) % len(app.app_filters)
                         app.app_idx = 0
-                        app.status, need_redraw = f"业务过滤: {app.app_filters[app.app_filter_idx]}", True
+                        app.set_status(f"业务过滤: {app.app_filters[app.app_filter_idx]}")
+                        need_redraw = True
                     elif low == "t" and app.view == "plans":
                         app.plan_tab_idx = (app.plan_tab_idx + 1) % len(app.plan_tabs)
                         app.plan_idx = 0
-                        app.status, need_redraw = f"方案分组: {app.plan_tabs[app.plan_tab_idx][1]}", True
+                        app.data_scroll = 0
+                        app.set_status(f"方案分组: {app.plan_tabs[app.plan_tab_idx][1]}")
+                        need_redraw = True
                     elif low == "m" and app.view == "plans" and app.catalog.models:
                         app.model_idx = (app.model_idx + 1) % len(app.catalog.models)
                         app.plan_idx = 0
                         cur = app.current_model()
-                        app.trigger_conn_check()
-                        app.status, need_redraw = f"切换型号: {cur.name if cur else '-'}（正在重测连接）", True
+                        if not app.has_active_run():
+                            app.trigger_conn_check()
+                        app.set_status(f"切换型号: {cur.name if cur else '-'}")
+                        need_redraw = True
                     elif low == "f" and app.view == "plans":
                         pending_action = ("filter", None)
                         break
                     elif low == "\x1b" and app.view == "plans" and app.plan_filter:
                         app.plan_filter = ""
                         app.plan_idx = 0
-                        app.status, need_redraw = "已清空筛选", True
+                        app.set_status("已清空筛选")
+                        need_redraw = True
                     elif low in ("\r", "\n"):
                         if app.view == "engines" and app.engine_rows:
                             eng, _ = app.engine_rows[app.engine_idx]
                             app.view = "apps"
                             app.app_filter_idx = app.app_filters.index(eng) if eng in app.app_filters else 0
                             app.app_idx = 0
-                            app.status, need_redraw = f"已定位 [{eng}] 下属业务层", True
+                            app.set_status(f"已定位 [{eng}] 下属业务层")
+                            need_redraw = True
                         elif app.view == "plans":
                             plans = app.visible_plans()
                             if plans:
-                                pending_action = ("run", plans[app.plan_idx])
-                                break
+                                app.start_plan(plans[app.plan_idx])
+                                need_redraw = True
                     elif low == "a" and app.view == "plans":
                         plans = app.visible_plans()
                         if plans:
-                            pending_action = ("run_args", plans[app.plan_idx])
-                            break
-                    elif low == "n" and app.view == "plans":
-                        plans = app.visible_plans()
-                        if plans:
-                            plan = plans[app.plan_idx]
-                            app.wait_conn_check()
-                            _launch_plan_new_window(plan, app.save_log)
-                            app.status, need_redraw = f"已在新窗口启动: {plan.name}", True
+                            if app.has_active_run():
+                                app.set_status("当前已有测试占用串口，请先等待或按 x 终止", "bold red")
+                                need_redraw = True
+                            else:
+                                pending_action = ("run_args", plans[app.plan_idx])
+                                break
                     key = _read_key()
 
                 if pending_action is not None:
                     break
+                if app.poll_active_run():
+                    need_redraw = True
                 now_m = time.monotonic()
-                if now_m - last_port_poll >= 2.0:  # 仅查询系统串口清单，不打开串口，零冲突
+                if not app.has_active_run() and now_m - last_port_poll >= 2.0:  # 运行中暂停热插拔探测，避免抢占串口
                     last_port_poll = now_m
                     cur_ports = _list_com_devices()
                     if cur_ports != last_ports:
                         last_ports = cur_ports
                         app.trigger_conn_check()
-                        app.status = "检测到串口热插拔变动，正在自动重测连接..."
+                        app.set_status("检测到串口热插拔变动，正在自动重测连接...")
                         need_redraw = True
+                cur_run_seq = app.active_run.seq if app.active_run else -1
+                if cur_run_seq != last_run_seq:
+                    last_run_seq = cur_run_seq
+                    need_redraw = True
+                elif app.has_active_run() and now_m - last_tick >= 0.5:  # 运行中每 0.5s 刷新耗时计时
+                    last_tick = now_m
+                    need_redraw = True
                 cur_seq = app.conn_snapshot().seq
                 if cur_seq != last_conn_seq:
                     last_conn_seq = cur_seq
@@ -1182,17 +2170,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 kw = app.plan_filter
             app.plan_filter = kw
             app.plan_idx = 0
-            app.status = f"筛选: '{kw}'" if kw else "已清空筛选"
-        elif action in ("run", "run_args") and target is not None:
-            app.wait_conn_check()  # 避免与后台探活抢占同一串口
-            rc, elapsed = _run_plan_foreground(console, target, ask_args=(action == "run_args"), save_log=app.save_log)
-            app.last_runs[target.rel_path] = (rc, elapsed, datetime.now().strftime("%H:%M"))
-            app.catalog = scan_workspace()
-            app._rebuild_engine_rows()
-            last_ports = _list_com_devices()
-            last_port_poll = time.monotonic()
-            app.trigger_conn_check()
-            app.status = f"上次运行 {target.name}: 退出码 {rc} ({elapsed:.1f}s)"
+            app.set_status(f"筛选: '{kw}'" if kw else "已清空筛选")
+        elif action == "run_args" and target is not None:
+            extra = _ask_extra_args(console, target)
+            if extra is not None:
+                app.start_plan(target, extra_args=extra)
+            else:
+                app.set_status("已取消带参启动")
 
 
 if __name__ == "__main__":
