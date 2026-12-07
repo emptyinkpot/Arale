@@ -5,9 +5,8 @@ import importlib
 _LAZY = {
     "snap_diff": "snapdiff",
     "guard_argv": "cli",
-    "profile": "profile",      # 模块本身
-    "machspec": "machspec",    # 本机调试配置槽
-    "cardslot": "cardslot",    # Slot 机制
+    "profile": "config",       # 表项目配置槽
+    "machspec": "config",      # 本机白盒调试配置槽
     "jsonc": "jsonc",          # 带注释 JSON 读取
     "runlog": "runlog",        # 统一日志
     "winpnp": "winpnp",        # Windows 设备树查询

@@ -57,9 +57,13 @@ from swdbg import probe_cmsis  # 两端的 backend 名与异常类; 只取名字
 from swdbg import probe_jlink
 from swdbg import probesel   # 「该用哪一支探针」的唯一定义处
 
-DEVICE = machspec.get("DEVICE")   # 泛型即可(FM33A0610 = Cortex-M0 r0p0 / armv6s-m; IAR 的 .jlink 也写这个)
-IFACE = machspec.get("IFACE")
-SPEED = machspec.get("SPEED")     # kHz, 必须显式, 见文件头铁律 1
+_RUNTIME_ATTRS = ("DEVICE", "IFACE", "SPEED")
+
+
+def __getattr__(name):
+    if name in _RUNTIME_ATTRS:
+        return machspec.get(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ---- Cortex-M0 调试寄存器(只读查状态用) ----
 DHCSR = 0xE000EDF0        # bit1 C_HALT / bit17 S_HALT
@@ -101,17 +105,13 @@ class Probe(object):
     调试控制(下断点/go/复位)不属于白盒观测通路, 若将来要, 另开 at_breakpoint 层并单独评审。
     """
 
-    def __init__(self, serial_no=jlink.FROM_CARD, device=DEVICE, speed=SPEED, iface=IFACE,
+    def __init__(self, serial_no=jlink.FROM_CARD, device=None, speed=None, iface=None,
                  probe=None):
         self.serial_no = serial_no
-        # `probe=(backend, ident)` —— **已经选好了**的那一支(由 `probesel.pick()` 得出的结论)。
-        # 给它是为了"别重挑一遍": 挑选时要**真开一次会话读 CPUID**, 而 gdb 那条路
-        # (`breakpoint.Session`) 每做一次收尾复核都要读一次 DHCSR —— 每次都重挑等于每次都多开一次
-        # 会话, 且可能与刚放下的 server 抢探针。默认 None = 照常自己判。
         self.probe = probe
-        self.device = device
-        self.speed = speed
-        self.iface = iface
+        self.device = machspec.get("DEVICE") if device is None else device
+        self.speed = machspec.get("SPEED") if speed is None else speed
+        self.iface = machspec.get("IFACE") if iface is None else iface
         self.backend = None            # 连上之后才知道("jlink" / "cmsis-dap")
         self._drv = None
         self.close_ok = None

@@ -44,19 +44,6 @@ def ensure_utf8_stdout():
         pass
 
 
-def show_step(label, stream=None):
-    stream = stream or sys.stdout
-    emit('text', '[步骤] %s' % label, stream=stream, channel='A')
-
-
-def show_result(label, value, check=None, stream=None):
-    stream = stream or sys.stdout
-    if check is None:
-        emit('text', '%s：%s' % (label, value), stream=stream, channel='A')
-    else:
-        emit('text', '%s：%s 核对：%s' % (label, value, check), stream=stream, channel='A')
-
-
 VERDICT = {True: "PASS", False: "FAIL", None: "TBD"}
 
 
@@ -257,11 +244,6 @@ def pairing(name):
     读日志的人用的; 机器只认那个号。
     """
     return _Pairing(name)
-
-
-def current_pairing():
-    """当前配对号(int) —— 没在配对里 ⇒ None。"""
-    return _PAIR[-1][0] if _PAIR else None
 
 
 def _write_event(kind, **fields):

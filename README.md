@@ -27,7 +27,7 @@
                             │
                             ▼
 第 1 层：中立基础层（src/common/）
-         runlog / judge / cardslot / profile / machspec / cli / jsonc / snapdiff / winpnp
+         runlog / judge / config（profile & machspec） / cli / jsonc / snapdiff / winpnp
 ```
 
 依赖规则：
@@ -51,7 +51,7 @@
 │   └── launch.json                        VS Code 调试配置
 │
 ├── src/                                   底层引擎
-│   ├── common/                            中立基础模块（runlog / judge / cardslot / profile / machspec / cli / jsonc / snapdiff / winpnp）
+│   ├── common/                            中立基础模块（runlog / judge / config / cli / jsonc / snapdiff / winpnp）
 │   ├── meterlib/                          通信协议与传输引擎（frame / transport / ble / p645 / p698 / session）
 │   └── swdbg/                             SWD / GDB 调试引擎（probesel / probe* / breakpoint / gdbinit / elf / resolve / csrc / ctext / gdbvalue / probe_guard / jlink / restore / selfcheck）
 │
@@ -70,10 +70,11 @@
 │   ├── rs485.py                           RS485 端口读写
 │   ├── modules.py                         模组列表、版本与对象权限读取
 │   ├── services/                          纯电表跨领域编排（clocks / freezes / events / rates / clearing / parameters / bluetooth / state / common）
-│   └── debug/                             通用白盒调试封装与本机配置（gdb / swd / compose / observations / bench / config / environment）
+│   └── debug/                             通用白盒调试封装与配置加载器（gdb / swd / compose / observations / bench / config / environment）
 │
 ├── project/                               多型号表项目与日常测试方案
 │   ├── __init__.py                        多型号入口（默认激活 ez315，支持 project.use("<型号>") 切换）
+│   ├── debug_host.json                    本机白盒调试工具路径与探针配置（可用 MENGXI_DEBUG_CONFIG 覆盖）
 │   └── ez315/                             EZ315 型号项目
 │       ├── __init__.py                    加载 ez315_fm33a0610.meta.json
 │       ├── ez315_fm33a0610.meta.json      表号、双芯地址、RAM 变量表与固件路径

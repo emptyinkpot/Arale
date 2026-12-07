@@ -11,14 +11,20 @@ from common import profile, runlog
 from meterlib import transport, p698
 
 
-def chip_addr(chip='管理芯'):
+def chip_addr(chip=None):
     if isinstance(chip, (bytes, bytearray)):
         address = bytes(chip)
         p698.decode_address(address)
         return address
-    afs = {'管理芯': profile.get('MANAGE_AF'), '计量芯': profile.get('METER_AF')}
+    afs = dict(profile.get('CHIP_AF') or {})
+    if not afs:
+        manage, meter = profile.get('MANAGE_AF'), profile.get('METER_AF')
+        if manage is not None:
+            afs['管理芯'] = manage
+        if meter is not None:
+            afs['计量芯'] = meter
     if chip is None:
-        chip = '管理芯'
+        chip = profile.get('DEFAULT_CHIP') or (next(iter(afs)) if afs else None)
     if isinstance(chip, int):
         af = chip
     elif chip in afs:

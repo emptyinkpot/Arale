@@ -1,0 +1,21 @@
+{
+  "MACHINE": "win11-c07751",
+  "OS": "Windows 11 Pro 10.0.26200",
+  "GDB": "E:\\programfile\\gdb-multiarch\\mingw64\\bin\\gdb-multiarch.exe",
+  "GDB_SERVER": "C:\\Program Files\\SEGGER\\JLink_V818\\JLinkGDBServerCL.exe",
+  "JLINK": "C:\\Program Files\\SEGGER\\JLink_V818\\JLink.exe",
+  "ARM_TOOLCHAIN": "E:\\programfile\\gcc-arm-none-eabi\\bin",
+  "JLINK_SN": 609788888,
+  "DEVICE": "Cortex-M0",
+  "IFACE": "SWD",
+  "SPEED": 1000,
+  "GDB_PORT": 2331,
+  "PROBE": null,
+  "DAP_UID": null,
+  "DAP_TARGET": "cortex_m",
+  "DAP_VIDPID": [3368, 516],
+  "MENGXI_ROOT": "E:\\My Work\\MengXi",
+  "MANAGE_CHIP_DIR": "EZ315-FM33A0610EV-APP",
+  "METER_CHIP_DIR": "EZ315-8611",
+  "HAS_JLINK": true
+}

@@ -87,13 +87,13 @@ from swdbg.probe_guard import ProbeBusyError, acquire
 from swdbg import probe_cmsis  # 只为 CMSIS-DAP 那一端的 backend 名
 from swdbg import probesel    # 「该用哪支探针」的唯一定义处(两端通吃)
 
-JLINK = machspec.get("JLINK")     # J-Link Commander(本模块用它发包)
-DEVICE = machspec.get("DEVICE")   # 泛型即可, 依据 IAR 的 *_Debug.jlink 也写 Cortex-M0(见 probe_cmsis.py)
-IFACE = machspec.get("IFACE")
-SPEED = machspec.get("SPEED")     # kHz
-# CMSIS-DAP 端的目标名(取卡带)。⚠ 不是 `DEVICE` —— 那个 "Cortex-M0" 是 **J-Link 的泛型器件名**,
-# 管理芯实为 SecurCore SC000(CPUID 0x410CC300), pyOCD 要的是 `cortex_m`。见 probe_cmsis.py 文件头。
-DAP_TARGET = machspec.get("DAP_TARGET")
+_RUNTIME_ATTRS = ("JLINK", "DEVICE", "IFACE", "SPEED", "DAP_TARGET")
+
+
+def __getattr__(name):
+    if name in _RUNTIME_ATTRS:
+        return machspec.get(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ---- 管理芯的调试寄存器(这颗核是 SecurCore SC000 / ARMv6-M, 调试寄存器与 Cortex-M0 同址) ----
 DHCSR = 0xE000EDF0        # bit1 C_HALT / bit17 S_HALT
@@ -158,14 +158,15 @@ def run_jlink(script_lines):
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(script_lines) + "\n")
-        p = subprocess.Popen([JLINK, "-CommanderScript", path],
+        jlink_exe = machspec.get("JLINK")
+        p = subprocess.Popen([jlink_exe, "-CommanderScript", path],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, errors="replace")
         out, _ = p.communicate()
         r = type("Result", (), {"returncode": p.returncode, "stdout": out or ""})
         return r.returncode in (0, 1), r.stdout
     except FileNotFoundError:
-        return False, "找不到 J-Link: %s" % JLINK
+        return False, "找不到 J-Link: %s" % machspec.get("JLINK")
     finally:
         try:
             os.unlink(path)
@@ -233,7 +234,7 @@ class _Unreachable(RuntimeError):
 
 def _jl_head():
     """J-Link Commander 的连接 + 只读现场那一段(读与清、复核都用它, 免得三处各写一份)。"""
-    head = ["si %s" % IFACE, "speed %d" % SPEED, "device %s" % DEVICE, "connect"]
+    head = ["si %s" % machspec.get("IFACE"), "speed %d" % machspec.get("SPEED"), "device %s" % machspec.get("DEVICE"), "connect"]
     head += ["mem32 0x%08X 1" % a for a in (DHCSR,) + UNIT_REPORT]
     return head
 
@@ -254,10 +255,12 @@ def _dap_session(ident):
     for name in ("pyocd", "pyocd.core", "pyocd.probe", "pyocd.target"):
         logging.getLogger(name).setLevel(logging.ERROR)   # 它自己的 INFO/WARN 混进日志会搅逐行校验
     opts = {"connect_mode": "attach", "resume_on_disconnect": True}
+    dap_target = machspec.get("DAP_TARGET")
+    speed = machspec.get("SPEED")
     try:
         sess = ConnectHelper.session_with_chosen_probe(
             blocking=False, unique_id=ident, auto_open=False,
-            target_override=DAP_TARGET, frequency=int(SPEED) * 1000, options=opts)
+            target_override=dap_target, frequency=int(speed) * 1000, options=opts)
     except Exception as exc:
         raise _Unreachable("开会话失败(uid=%s): %s" % (ident, exc))
     if sess is None:
@@ -269,7 +272,7 @@ def _dap_session(ident):
             sess.close()
         except Exception:
             pass
-        raise _Unreachable("连不上目标(uid=%s, %d kHz): %s" % (ident, SPEED, exc))
+        raise _Unreachable("连不上目标(uid=%s, %d kHz): %s" % (ident, speed, exc))
     return sess
 
 
@@ -341,7 +344,7 @@ def _clear_and_go(backend, ident, stale_fpb, stale_dwt):
                 sess.close()          # 关会话即放行(resume_on_disconnect)
             except Exception:
                 pass
-    rest = ["si %s" % IFACE, "speed %d" % SPEED, "device %s" % DEVICE, "connect"]
+    rest = ["si %s" % machspec.get("IFACE"), "speed %d" % machspec.get("SPEED"), "device %s" % machspec.get("DEVICE"), "connect"]
     if stale_fpb:
         rest.append("w4 0x%08X 0x00000002" % FP_CTRL)
         for a in stale_fpb:
@@ -360,7 +363,7 @@ def _resolve_probe(probe):
         return backend, ident, ["用已选定的探针: %s 端 %s(本次不再重挑)" % (backend, ident)]
     # 恢复动作本身会在 _read_state/_clear_and_go 中真实连接；不要在选探针时
     # 先开关一次 J-Link，避免恢复工具反而制造新的占用状态。
-    return probesel.pick(speed=SPEED, verify_target=False)
+    return probesel.pick(speed=machspec.get("SPEED"), verify_target=False)
 
 
 def _release_debug_locked(clean_stray=True, check_only=False, probe=None):
@@ -423,9 +426,10 @@ def _release_debug_locked(clean_stray=True, check_only=False, probe=None):
     #   去拦自己(DAP 端一个都用不上), 反之亦然 —— 与 `breakpoint.Session.__init__` 同一条。
     try:
         if backend == probe_cmsis.BACKEND:
-            machspec.ready(DAP_UID=ident, DAP_TARGET=DAP_TARGET, SPEED=SPEED)
+            machspec.ready(DAP_UID=ident, DAP_TARGET=machspec.get("DAP_TARGET"), SPEED=machspec.get("SPEED"))
         else:
-            machspec.ready(JLINK=JLINK, DEVICE=DEVICE, IFACE=IFACE, SPEED=SPEED)
+            machspec.ready(JLINK=machspec.get("JLINK"), DEVICE=machspec.get("DEVICE"),
+                           IFACE=machspec.get("IFACE"), SPEED=machspec.get("SPEED"))
     except RuntimeError as e:
         d["fatal"], d["reason"] = "no_machine", "机器条件不齐: %s" % e
         return False, d
@@ -556,7 +560,7 @@ def main(argv=None):
     # 两支探针的现场长得不一样, 复盘时要一眼看得出这一趟底下是谁。
     runlog.emit("text", "=" * 62, channel='B')
     runlog.emit("text", "管理芯调试状态恢复  (卡带 PROBE=%s, SPEED=%s kHz)"
-          % (machspec.get("PROBE") or "自动找两端", SPEED), channel='B')
+          % (machspec.get("PROBE") or "自动找两端", machspec.get("SPEED")), channel='B')
     runlog.emit("text", "=" * 62, channel='B')
 
     ok, d = release_debug(clean_stray=not args.keep_servers, check_only=args.check)

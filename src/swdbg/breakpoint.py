@@ -159,27 +159,22 @@ from swdbg import probesel     # 「该用哪支探针」的唯一定义处(两�
 from common import machspec
 from swdbg.probe_guard import acquire
 
-GDB_SERVER = machspec.get("GDB_SERVER")
-# gdb —— 必须是**带 Python scripting 的多架构 gdb**(2026-09-11 换):
-# ARM 官方那份 manifest 明写 `--with-python=no`, `python print(1)` 直接答 "Python scripting is not
-# supported in this copy of GDB" —— 于是 `_install_hook_stop`(喂狗钩子) 装不上, 只能退到"python 侧
-# 每次停住补喂", 按 judge 口径属**降级**。MSYS2 的 gdb-multiarch 是 `--enable-targets=all`
-# `--with-python` 编的(见 `--configuration`), 反汇编/`info scope` 与旧 ARM gdb **逐字节一致**
-# (2026-09-11 实测对照), 是等价替换而非另起炉灶。
-# ⚠ 取的是 `gdb-multiarch.exe`(31MB, 带全目标)**不是** 同目录的 `gdb.exe`(10.5MB, 只有 x86 宿主目标,
-#   载 ARM 的 .out 后架构停在 `i386`、`set architecture arm` 报 Undefined —— 两者同名同目录, 极易拿错)。
-#   这两条能力(gdb_substr)由 `machine/env_check.py` 第 4 节**实测**守着, 不靠这句注释。
-GDB = machspec.get("GDB")
-DEVICE = machspec.get("DEVICE")   # 泛型即可(FM33A0610 = Cortex-M0 r0p0 / armv6s-m)
-IFACE = machspec.get("IFACE")
-SPEED = machspec.get("SPEED")  # kHz —— 必须显式(见 probe.py 铁律 1: 不给速度会往 RAM 下自测代码)
-PORT = machspec.get("GDB_PORT")   # GDB Server 监听口; 与 VS Code cortex-debug 抢口时换
-# ---- CMSIS-DAP 端(2026-09-20 起第二支探针)----
-# 目标名走 pyOCD 的 `-t`, **不借用上面的 `DEVICE`**: `DEVICE` 那个 "Cortex-M0" 是 **J-Link 的泛型
-# 器件名**, 而 pyOCD 按目标名去加载目标类, 要的是 `cortex_m`(通用 Cortex-M)。
-# ⚠ 别把 `DEVICE` 直接喂给 pyOCD —— 管理芯不是 M0, 是 **SecurCore SC000**(CPUID 0x410CC300),
-#   见 `swdbg/probe_cmsis.py` 文件头; pyOCD 的 `cortex_m0` 目标是给真 M0 的。
-DAP_TARGET = machspec.get("DAP_TARGET")
+_RUNTIME_ATTRS = {
+    "GDB_SERVER": "GDB_SERVER",
+    "GDB": "GDB",
+    "DEVICE": "DEVICE",
+    "IFACE": "IFACE",
+    "SPEED": "SPEED",
+    "PORT": "GDB_PORT",
+    "DAP_TARGET": "DAP_TARGET",
+}
+
+
+def __getattr__(name):
+    key = _RUNTIME_ATTRS.get(name)
+    if key is not None:
+        return machspec.get(key)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ⚠ 连表前核机器条件走 `common.machspec.ready(...)`(机制在中立层, 一处实现) —— 见 Session.__init__。
 #   不在这儿再写一个: "核哪几项"各引擎不同(probe 压根不用 gdb), 清单在调用处, 机制只该有一份。
@@ -223,7 +218,7 @@ def gdb_version(exe=None):
 
     `exe=None` ⇒ 用当前卡带的 GDB(见 `_machine_ready`: 真取不到它是要报错的那种事)。
     """
-    exe = exe or GDB
+    exe = exe or machspec.get("GDB")
     try:
         r = subprocess.run([exe, "--version"], stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, timeout=20)
@@ -836,9 +831,16 @@ class Session(object):
         port          GDB Server 端口(默认 2331; 与 VS Code 抢口时换)。
     """
 
-    def __init__(self, out=None, watchdog=None, inject_allow=(), port=PORT,
-                 server=GDB_SERVER, gdb=GDB, serial_no=jlink.FROM_CARD, device=DEVICE,
-                 speed=SPEED, iface=IFACE, quiet=False, mi_async=True, dap_target=DAP_TARGET):
+    def __init__(self, out=None, watchdog=None, inject_allow=(), port=None,
+                 server=None, gdb=None, serial_no=jlink.FROM_CARD, device=None,
+                 speed=None, iface=None, quiet=False, mi_async=True, dap_target=None):
+        port = machspec.get("GDB_PORT") if port is None else port
+        server = machspec.get("GDB_SERVER") if server is None else server
+        gdb = machspec.get("GDB") if gdb is None else gdb
+        device = machspec.get("DEVICE") if device is None else device
+        speed = machspec.get("SPEED") if speed is None else speed
+        iface = machspec.get("IFACE") if iface is None else iface
+        dap_target = machspec.get("DAP_TARGET") if dap_target is None else dap_target
         if not out:
             raise GdbError("必须显式传 out=<.out 路径>(本模块不认画像, 见文件头)")
         if not os.path.isfile(out):
