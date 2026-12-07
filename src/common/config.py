@@ -76,6 +76,7 @@ class Slot:
     def __init__(self, default_source, label="配置", howto=None):
         self.obj = None
         self.tried = False
+        self.last_error = None
         self.default_source = default_source
         self.label = label
         self.howto = howto or "请先调用 configure(...) 装配配置"
@@ -83,10 +84,12 @@ class Slot:
     def configure(self, mod):
         self.obj = mod
         self.tried = True
+        self.last_error = None
 
     def clear(self):
         self.obj = None
         self.tried = False
+        self.last_error = None
 
     def set_default_source(self, source):
         self.default_source = source
@@ -101,15 +104,18 @@ class Slot:
         pkg, attr = src
         try:
             self.obj = getattr(importlib.import_module(pkg), attr)
-        except Exception:
+            self.last_error = None
+        except Exception as exc:
             self.obj = None
+            self.last_error = f"{type(exc).__name__}: {exc}"
         return self.obj
 
     def current(self):
         if self.obj is None:
             self.bootstrap()
         if self.obj is None:
-            raise RuntimeError(f"{self.label}未装配：{self.howto}")
+            extra = f"（自举错误: {self.last_error}）" if self.last_error else ""
+            raise RuntimeError(f"{self.label}未装配：{self.howto}{extra}")
         return self.obj
 
     def Proxy(self):

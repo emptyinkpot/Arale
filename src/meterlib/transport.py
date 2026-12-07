@@ -485,6 +485,15 @@ def _open_port(device, settings, raw):
             raise fallback_error from error
 
 
+def _ensure_worker_pythonpath():
+    src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root_dir = os.path.dirname(src_dir)
+    existing = [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p]
+    wanted = [p for p in (root_dir, src_dir) if p not in existing]
+    if wanted:
+        os.environ['PYTHONPATH'] = os.pathsep.join(wanted + existing)
+
+
 def _probe_worker(connection, device, probe_fn, settings, raw):
     """在独立进程完成打开、读钟和关闭，允许终止阻塞的驱动调用。"""
     ser = None
@@ -492,7 +501,7 @@ def _probe_worker(connection, device, probe_fn, settings, raw):
         ser = _open_port(device, settings, raw)
         result = probe_fn(ser)
     except Exception as exc:
-        result = False, str(exc)
+        result = False, '%s: %s' % (type(exc).__name__, exc)
     finally:
         if ser is not None:
             try:
@@ -505,6 +514,7 @@ def _probe_worker(connection, device, probe_fn, settings, raw):
 
 
 def _probe_port(device, probe_fn, settings, raw=False):
+    _ensure_worker_pythonpath()  # 确保 spawn 子进程能找到当前仓的 src 与 project
     context = multiprocessing.get_context('spawn')
     receiver, sender = context.Pipe(duplex=False)
     worker = context.Process(target=_probe_worker,
@@ -512,13 +522,14 @@ def _probe_port(device, probe_fn, settings, raw=False):
     started = time.monotonic()
     worker.start()
     sender.close()
+    budget = _HANDSHAKE_TIMEOUT + 3.0  # 预留 Windows spawn 进程启动开销
     try:
-        if receiver.poll(max(0, _HANDSHAKE_TIMEOUT - (time.monotonic() - started))):
+        if receiver.poll(max(0, budget - (time.monotonic() - started))):
             try:
                 return receiver.recv()
             except EOFError:
-                return False, '探测进程退出，未返回结果'
-        return False, '完整串口探测超过%.1f秒（打开、通信或关闭未完成）' % _HANDSHAKE_TIMEOUT
+                return False, '探测进程退出，未返回结果(exit=%s)' % worker.exitcode
+        return False, '完整串口探测超过%.1f秒（打开、通信或关闭未完成）' % budget
     finally:
         receiver.close()
         if worker.is_alive():
@@ -560,7 +571,8 @@ def _resolve_com(match, probe, settings, raw):
     if len(passed) == 1:
         device = passed[0]
         return device, True, results[device][1]
-    msg = ('自动识别串口失败: 全部候选探活失败' if not passed else
+    detail = '; '.join('%s: %s' % (device, res[1]) for device, res in results.items())
+    msg = ('自动识别串口失败: 全部候选探活失败 (%s)' % detail if not passed else
            '自动识别串口失败: 多个端口应答: %s' % ' '.join(passed))
     runlog.record('SERIAL-PORT', subsystem='serial', text=msg,
                     tried=['%s: %s' % (device, result[1]) for device, result in results.items()],

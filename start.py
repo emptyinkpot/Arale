@@ -10,8 +10,9 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import threading
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from rich import box
 from rich.console import Console, Group
@@ -27,6 +28,123 @@ except ImportError:
     msvcrt = None  # type: ignore
 
 ROOT = Path(__file__).resolve().parent
+SRC_DIR = ROOT / "src"
+
+_PROBE_SCRIPT = r"""
+import json, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+model_name = sys.argv[2] if len(sys.argv) > 2 else ''
+sys.path[:0] = [str(root), str(root / 'src')]
+import project
+if model_name:
+    try:
+        project.use(model_name)
+    except Exception:
+        pass
+from meterlib import transport, session
+out = {'ok': False, 'port': None, 'clock': None, 'ports': [], 'detail': '', 'errors': []}
+try:
+    hits = transport.candidates({})
+    out['ports'] = [f"{h['device']}({h['desc']})" for h in hits]
+    if not hits:
+        out['detail'] = '未检测到串口设备，请检查 USB-485 线与驱动'
+    else:
+        settings = transport._serial_kw()
+        passed = []
+        for h in hits:
+            dev = h['device']
+            ser = None
+            try:
+                ser = transport._open_port(dev, settings, False)
+                ok, why = session._probe_clock(ser)
+            except Exception as exc:
+                ok, why = False, f'{type(exc).__name__}: {exc}'
+            finally:
+                if ser is not None:
+                    try:
+                        ser.close()
+                    except Exception:
+                        pass
+                    time.sleep(0.2)
+            if ok:
+                passed.append((dev, why))
+            else:
+                out['errors'].append(f'{dev}: {why}')
+        if len(passed) == 1:
+            dev, why = passed[0]
+            out['ok'] = True
+            out['port'] = dev
+            out['clock'] = why.replace('应答表钟=', '').strip()
+            out['detail'] = f'{dev} 已连通 ({why})'
+        elif len(passed) > 1:
+            out['detail'] = '多个串口同时应答: ' + ', '.join(d for d, _ in passed)
+        else:
+            out['detail'] = '串口已发现但表未应答: ' + '; '.join(out['errors'][:2])
+except Exception as exc:
+    out['detail'] = f'{type(exc).__name__}: {exc}'
+print(json.dumps(out, ensure_ascii=False))
+"""
+
+
+@dataclass
+class ConnStatus:
+    state: str = "checking"  # "checking" | "ok" | "fail"
+    port: Optional[str] = None
+    clock: Optional[str] = None
+    ports: List[str] = field(default_factory=list)
+    detail: str = "正在检测串口与电表通信..."
+    checked_at: str = "-"
+    seq: int = 0
+
+
+def _list_com_devices() -> Tuple[str, ...]:
+    try:
+        import serial.tools.list_ports
+        return tuple(sorted(p.device for p in serial.tools.list_ports.comports()))
+    except Exception:
+        return ()
+
+
+def _ensure_pythonpath_env(env: Dict[str, str]) -> Dict[str, str]:
+    existing = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    wanted = [str(ROOT), str(SRC_DIR)]
+    merged = [p for p in wanted if p not in existing] + existing
+    env["PYTHONPATH"] = os.pathsep.join(merged)
+    return env
+
+
+def _probe_connection_once(model_name: str) -> ConnStatus:
+    env = _ensure_pythonpath_env(os.environ.copy())
+    env["RUNLOG_NO_FILE"] = "1"
+    now = datetime.now().strftime("%H:%M:%S")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", _PROBE_SCRIPT, str(ROOT), model_name],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        if proc.returncode == 0 and lines:
+            data = json.loads(lines[-1])
+            return ConnStatus(
+                state="ok" if data.get("ok") else "fail",
+                port=data.get("port"),
+                clock=data.get("clock"),
+                ports=list(data.get("ports") or []),
+                detail=data.get("detail") or ("通信正常" if data.get("ok") else "连接失败"),
+                checked_at=now,
+            )
+        err = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip().splitlines()
+        msg = err[-1] if err else f"探测失败(exit={proc.returncode})"
+        return ConnStatus(state="fail", detail=msg[:120], checked_at=now)
+    except Exception as exc:
+        return ConnStatus(state="fail", detail=f"{type(exc).__name__}: {exc}", checked_at=now)
 
 ENGINE_META = {
     "meterlib": ("通信协议引擎", "DL/T645-07、DL/T698.45、BLE 与串口传输会话"),
@@ -423,6 +541,9 @@ class StartApp:
         self.catalog = catalog
         self.view = "plans"  # "engines" | "apps" | "plans"
         self.save_log = save_log  # 默认产生日志，按 l 切换
+        self.conn = ConnStatus()
+        self._conn_lock = threading.Lock()
+        self._conn_thread: Optional[threading.Thread] = None
         self.engine_rows: List[Tuple[str, Optional[ModuleInfo]]] = []
         self.engine_idx = 0
         self.app_filter_idx = 0
@@ -436,6 +557,40 @@ class StartApp:
         self.status = "就绪 · 方向键选择，Enter 直接启动测试方案"
         self.last_runs: Dict[str, Tuple[int, float, str]] = {}
         self._rebuild_engine_rows()
+
+    def trigger_conn_check(self) -> None:
+        if self._conn_thread is not None and self._conn_thread.is_alive():
+            return
+        model = self.current_model()
+        m_name = model.name if model else ""
+        with self._conn_lock:
+            seq = self.conn.seq + 1
+            self.conn = ConnStatus(
+                state="checking",
+                ports=list(self.conn.ports),
+                detail="正在检测串口与电表应答...",
+                checked_at=self.conn.checked_at,
+                seq=seq,
+            )
+
+        def worker() -> None:
+            res = _probe_connection_once(m_name)
+            with self._conn_lock:
+                res.seq = self.conn.seq + 1
+                self.conn = res
+
+        t = threading.Thread(target=worker, daemon=True)
+        self._conn_thread = t
+        t.start()
+
+    def wait_conn_check(self) -> None:
+        t = self._conn_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=8.0)
+
+    def conn_snapshot(self) -> ConnStatus:
+        with self._conn_lock:
+            return self.conn
 
     def _rebuild_engine_rows(self) -> None:
         rows: List[Tuple[str, Optional[ModuleInfo]]] = []
@@ -516,9 +671,16 @@ class StartApp:
         left = Text("⚡ Arale · start 控制台   ", style="bold bright_cyan")
         left.append("型号: ", style="dim")
         left.append(m_txt, style="bold bright_green")
+        conn = self.conn_snapshot()
+        left.append("   电表: ", style="dim")
+        if conn.state == "ok":
+            left.append(f"● {conn.port} 已连通", style="bold bright_green")
+        elif conn.state == "checking":
+            left.append("◌ 检测中...", style="bold bright_yellow")
+        else:
+            left.append("✖ 未连通", style="bold bright_red")
         left.append("   日志: ", style="dim")
         left.append("产生" if self.save_log else "不产生", style="bold bright_green" if self.save_log else "bold bright_yellow")
-        left.append(f"   扫描: {self.catalog.scanned_at}", style="dim")
         grid = Table.grid(expand=True)
         grid.add_column(ratio=1)
         grid.add_column(justify="right")
@@ -562,6 +724,8 @@ class StartApp:
             hints.append(" 切型号 · ", style="dim")
             hints.append("l", style="bold yellow")
             hints.append(f" 日志:{'开' if self.save_log else '关'} · ", style="dim")
+            hints.append("c", style="bold cyan")
+            hints.append(" 测连接 · ", style="dim")
             hints.append("f", style="bold yellow")
             hints.append(" 筛选 · ", style="dim")
             hints.append("1/2/3", style="bold cyan")
@@ -722,6 +886,14 @@ class StartApp:
 
         chip_str = ", ".join(f"{k}=0x{v:02X}" for k, v in model.chips.items()) if model else "-"
         cmd_preview = "python " + (f"-m {plan.name}" if "-m" in plan.cmd else plan.rel_path)
+        conn = self.conn_snapshot()
+        if conn.state == "ok":
+            conn_line = Text(f"电表连接: 正常 ({conn.port} | 表钟 {conn.clock or '-'} | 检测 {conn.checked_at}，按 c 重测)", style="bold green")
+        elif conn.state == "checking":
+            conn_line = Text("电表连接: 正在自动检测串口与管理芯表钟应答...", style="bright_yellow")
+        else:
+            ports_hint = (" | 串口: " + ", ".join(conn.ports[:2])) if conn.ports else ""
+            conn_line = Text(f"电表连接: 异常 — {conn.detail}{ports_hint} (按 c 重测)", style="bold red")
         log_mode = Text(
             "日志落盘: 开启（默认产生 .log / .json / .jsonl，按 l 关闭）"
             if self.save_log
@@ -732,6 +904,7 @@ class StartApp:
             Text(plan.title, style="bold bright_green"),
             Text(f"路径: {plan.rel_path} ({plan.lines} 行)", style="dim"),
             Text(f"命令: {cmd_preview}", style="bright_cyan"),
+            conn_line,
             log_mode,
             run_info,
             Text(""),
@@ -779,7 +952,7 @@ def _read_key() -> Optional[str]:
 
 
 def _child_env(save_log: bool) -> Dict[str, str]:
-    env = os.environ.copy()
+    env = _ensure_pythonpath_env(os.environ.copy())
     if save_log:
         env.pop("RUNLOG_NO_FILE", None)
     else:
@@ -882,10 +1055,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _print_once(console, catalog)
 
     app = StartApp(catalog, save_log=not args.no_log)
+    last_ports = _list_com_devices()  # 记录当前串口列表，用于无入侵热插拔检测
+    last_port_poll = time.monotonic()
+    app.trigger_conn_check()
     pending_action: Optional[Tuple[str, Optional[PlanInfo]]] = None
 
     while True:
         last_size = console.size
+        last_conn_seq = app.conn_snapshot().seq
         with Live(app.render(console), console=console, screen=True, auto_refresh=False, transient=True) as live:
             while True:
                 need_redraw = False
@@ -915,7 +1092,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                     elif low == "r":
                         app.catalog = scan_workspace()
                         app._rebuild_engine_rows()
-                        app.status, need_redraw = f"已重新扫描 ({app.catalog.scanned_at})", True
+                        app.trigger_conn_check()
+                        app.status, need_redraw = f"已重新扫描并重测连接 ({app.catalog.scanned_at})", True
+                    elif low == "c":
+                        app.trigger_conn_check()
+                        app.status, need_redraw = "正在重新检测电表连接...", True
                     elif low == "l":
                         app.save_log = not app.save_log
                         app.status = "已开启日志落盘（默认）" if app.save_log else "已关闭日志落盘（仅终端显示）"
@@ -932,7 +1113,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         app.model_idx = (app.model_idx + 1) % len(app.catalog.models)
                         app.plan_idx = 0
                         cur = app.current_model()
-                        app.status, need_redraw = f"切换型号: {cur.name if cur else '-'}", True
+                        app.trigger_conn_check()
+                        app.status, need_redraw = f"切换型号: {cur.name if cur else '-'}（正在重测连接）", True
                     elif low == "f" and app.view == "plans":
                         pending_action = ("filter", None)
                         break
@@ -961,12 +1143,26 @@ def main(argv: Optional[List[str]] = None) -> int:
                         plans = app.visible_plans()
                         if plans:
                             plan = plans[app.plan_idx]
+                            app.wait_conn_check()
                             _launch_plan_new_window(plan, app.save_log)
                             app.status, need_redraw = f"已在新窗口启动: {plan.name}", True
                     key = _read_key()
 
                 if pending_action is not None:
                     break
+                now_m = time.monotonic()
+                if now_m - last_port_poll >= 2.0:  # 仅查询系统串口清单，不打开串口，零冲突
+                    last_port_poll = now_m
+                    cur_ports = _list_com_devices()
+                    if cur_ports != last_ports:
+                        last_ports = cur_ports
+                        app.trigger_conn_check()
+                        app.status = "检测到串口热插拔变动，正在自动重测连接..."
+                        need_redraw = True
+                cur_seq = app.conn_snapshot().seq
+                if cur_seq != last_conn_seq:
+                    last_conn_seq = cur_seq
+                    need_redraw = True
                 if console.size != last_size:
                     last_size = console.size
                     need_redraw = True
@@ -988,10 +1184,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             app.plan_idx = 0
             app.status = f"筛选: '{kw}'" if kw else "已清空筛选"
         elif action in ("run", "run_args") and target is not None:
+            app.wait_conn_check()  # 避免与后台探活抢占同一串口
             rc, elapsed = _run_plan_foreground(console, target, ask_args=(action == "run_args"), save_log=app.save_log)
             app.last_runs[target.rel_path] = (rc, elapsed, datetime.now().strftime("%H:%M"))
             app.catalog = scan_workspace()
             app._rebuild_engine_rows()
+            last_ports = _list_com_devices()
+            last_port_poll = time.monotonic()
+            app.trigger_conn_check()
             app.status = f"上次运行 {target.name}: 退出码 {rc} ({elapsed:.1f}s)"
 
 
