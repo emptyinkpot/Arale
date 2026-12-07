@@ -7,7 +7,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
 from common import runlog
-from common.console import ensure_utf8_stdout
 from application import operations as app_ops, meter as app_clocks, freezes as app_freezes
 from application import services as app_flows
 from application.meter import Meter
@@ -22,9 +21,9 @@ def current_values(meter):
         attrs = ('0401', '0601') if chip == '管理芯' else ('0401', '0801')
         oads = [oi + attr for oi in BASE + ('0000', '0030', '0040') for attr in attrs]
         try:
-            print('当前电量：', chip, app_ops.value_map(app_flows.observe(app_ops.read_values(meter, oads, chip=chip))), flush=True)
+            runlog.emit("text", '当前电量：', chip, app_ops.value_map(app_flows.observe(app_ops.read_values(meter, oads, chip=chip))), flush=True, channel='B')
         except (ValueError, TimeoutError, RuntimeError) as exc:
-            print('当前电量读取异常：', chip, type(exc).__name__, str(exc), flush=True)
+            runlog.emit("text", '当前电量读取异常：', chip, type(exc).__name__, str(exc), flush=True, channel='B')
 
 
 def freeze_values(meter, name, subclass, stamp=None):
@@ -34,9 +33,9 @@ def freeze_values(meter, name, subclass, stamp=None):
         try:
             config = app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, subclass, chip=chip)))
             configs[chip] = [item for item in config if item[1][:4] in BASE + ('0000', '0030', '0040')]
-            print('冻结配置：', name, chip, config, flush=True)
+            runlog.emit("text", '冻结配置：', name, chip, config, flush=True, channel='B')
         except (ValueError, TimeoutError, RuntimeError) as exc:
-            print('冻结配置读取异常：', name, chip, type(exc).__name__, str(exc), flush=True)
+            runlog.emit("text", '冻结配置读取异常：', name, chip, type(exc).__name__, str(exc), flush=True, channel='B')
     return configs
 
 
@@ -50,17 +49,17 @@ def wait_records(meter, name, subclass, stamp, configs):
                     continue
                 rows = app_ops.decoded(app_flows.observe(app_freezes.read_record(meter, subclass, (), chip=chip, stamp=stamp)))
                 if rows:
-                    print('冻结记录：', name, chip, rows, flush=True)
-                    print('全部冻结数据：', chip, app_flows.observe(app_flows.read_freeze_all_data(
-                        meter, subclass, stamp=stamp, chip=chip))['data'], flush=True)
+                    runlog.emit("text", '冻结记录：', name, chip, rows, flush=True, channel='B')
+                    runlog.emit("text", '全部冻结数据：', chip, app_flows.observe(app_flows.read_freeze_all_data(
+                        meter, subclass, stamp=stamp, chip=chip))['data'], flush=True, channel='B')
                     pending.remove(chip)
             except (ValueError, TimeoutError, RuntimeError) as exc:
-                print('冻结记录读取异常：', name, chip, type(exc).__name__, str(exc), flush=True)
+                runlog.emit("text", '冻结记录读取异常：', name, chip, type(exc).__name__, str(exc), flush=True, channel='B')
                 pending.remove(chip)
         if pending:
             time.sleep(3)
     if pending:
-        print('冻结记录读取等待超时：', name, stamp, sorted(pending), flush=True)
+        runlog.emit("text", '冻结记录读取等待超时：', name, stamp, sorted(pending), flush=True, channel='B')
 
 
 def collect_minutes(meter):
@@ -74,32 +73,36 @@ def collect_minutes(meter):
             boundary += timedelta(minutes=1)
         stamp = boundary.strftime('%Y-%m-%d %H:%M:%S')
         target = (boundary - timedelta(seconds=25)).strftime('%Y-%m-%d %H:%M:%S')
-        print('分钟冻结拨钟目标：', target, 'DAR=', app_ops.dar_value(app_flows.observe(app_clocks.set_clock(meter, target))), flush=True)
+        runlog.emit("text", '分钟冻结拨钟目标：', target, 'DAR=', app_ops.dar_value(app_flows.observe(app_clocks.set_clock(meter, target))), flush=True, channel='B')
         wait_records(meter, '分钟', p.FREEZE_SUBCLASS_MINUTE, stamp, configs)
     finally:
         for row in app_flows.observe(app_flows.restore_state(meter, state, chips=('计量芯',)))["data"]:
-            print('恢复回读：', row, flush=True)
+            runlog.emit("text", '恢复回读：', row, flush=True, channel='B')
 
 
 def main():
     with Meter() as meter:
         try:
             entered = app_ops.decoded(app_flows.observe(meter.enter_factory())) is True
-            print('进入厂内：', entered, flush=True)
+            runlog.emit("text", '进入厂内：', entered, flush=True, channel='B')
             if not entered:
                 raise RuntimeError('未确认进入厂内模式，停止后续修改')
-            print('组合规则原始值：', app_flows.observe(app_ops.read_raw_values(meter, ('41120200', '41130200', '41140200')))['data'], flush=True)
+            runlog.emit("text", '组合规则原始值：', app_flows.observe(app_ops.read_raw_values(meter, ('41120200', '41130200', '41140200')))['data'], flush=True, channel='B')
             current_values(meter)
             try:
                 collect_minutes(meter)
             except (ValueError, TimeoutError, RuntimeError) as exc:
-                print('分钟冻结采集异常：', type(exc).__name__, str(exc), flush=True)
+                runlog.emit("text", '分钟冻结采集异常：', type(exc).__name__, str(exc), flush=True, channel='B')
         finally:
-            print('退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True)
+            runlog.emit("text", '退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True, channel='B')
+
+
+def _run(log):
+    runlog.emit("text", '详细日志：', log, channel='B')
+    return main()
 
 
 if __name__ == '__main__':
-    ensure_utf8_stdout()
-    with runlog.run('1_2_energy_mirror_com', logdir=str(Path(__file__).resolve().parent / 'log')) as log:
-        print('详细日志：', log)
-        main()
+    raise SystemExit(runlog.execute(
+        '1_2_energy_mirror_com', _run,
+        logdir=str(Path(__file__).resolve().parent / 'log')) or 0)

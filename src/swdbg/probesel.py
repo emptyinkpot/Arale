@@ -30,7 +30,7 @@ from __future__ import print_function
 
 
 
-from common import faultlog
+from common import runlog
 from common import machspec
 from swdbg import probe_cmsis
 from swdbg import probe_jlink
@@ -60,7 +60,7 @@ def _declared_backend():
     if want not in BACKENDS:
         msg = ("卡带 `PROBE` 写的是 %r, 不认识。只能写: %s(或 None = 自动找两端)。"
                % (want, " / ".join(BACKENDS)))
-        faultlog.record("PROBE-SELECT", subsystem="probe", text=msg,
+        runlog.record("PROBE-SELECT", subsystem="probe", text=msg,
                    snapshot={"PROBE": want, "可用": list(BACKENDS)},
                    next_step="改 machine/<机器名>.py 的 PROBE 字段")
         raise ProbeSelectError(msg)
@@ -110,7 +110,7 @@ def candidates(declared=None):
             notes.append("%s 端: 枚举本身跑不了 —— %s" % (be, exc))
             # 枚举层自己报错 ≠ 没插探针: 前者是驱动/DLL 的事, 后者是台面的事, 处置完全不同。
             # 这两个码分开写在这里, 就是为了让台账不把"驱动坏了"记成"没插探针"。
-            faultlog.record("PROBE-ENUM", subsystem="probe", exc=exc,
+            runlog.record("PROBE-ENUM", subsystem="probe", exc=exc,
                        snapshot={"backend": be},
                        next_step="J-Link 端 python -m swdbg.jlink --doctor")
             continue
@@ -157,12 +157,12 @@ def candidates(declared=None):
     # 等于没有台账。只有"最后真的一支都不剩"才是这次跑不动的根因。
     if not out:
         if seen == 0:
-            faultlog.record("PROBE-ABSENT", subsystem="probe",
+            runlog.record("PROBE-ABSENT", subsystem="probe",
                        text="两端都没枚举到探针(看过的每一端都是 0 支)",
                        tried=notes, snapshot={"declared": declared},
                        next_step="插上探针; 若它插着却看不见, 查 USB 设备树而不是改卡带")
         else:
-            faultlog.record("PROBE-SELECT", subsystem="probe",
+            runlog.record("PROBE-SELECT", subsystem="probe",
                        text="枚举到探针, 但全被卡带的钉子排除在外",
                        tried=notes + pinned_out,
                        snapshot={"declared": declared, "枚举到的支数": seen},
@@ -201,7 +201,7 @@ def verify(backend, ident, speed=None, device=None, iface=None, trace=None):
     except Exception as exc:
         # ⚠ `splitlines()[0][:160]` 这一刀只许切**给人看的那一行**。原文整串进台账 —— 2026-09-20
         #   白盒死掉那趟, 断在多行异常的第二行上的 `(原错误: …)` 就是这么没进日志的, 事后只能靠嘴对。
-        faultlog.record(exc=exc, subsystem="probe",
+        runlog.record(exc=exc, subsystem="probe",
                    tried=["开一次最小会话读 CPUID 0x%08X" % PROBE_CPUID],
                    snapshot={"backend": backend, "ident": str(ident), "speed": speed,
                              "device": device},
@@ -216,7 +216,7 @@ def verify(backend, ident, speed=None, device=None, iface=None, trace=None):
     # 读到 CPUID 但没有确认会话已释放，不能把这个候选交给下一场；否则它可能仍占着
     # 探针，下一次 open 反而报“通信超时/被占用”。验证连接的关闭也是验证契约的一部分。
     if close_error is not None:
-        faultlog.record("PROBE-LINK", subsystem="probe", exc=close_error,
+        runlog.record("PROBE-LINK", subsystem="probe", exc=close_error,
                    tried=["CPUID 证明后的会话关闭"],
                    snapshot={"backend": backend, "ident": str(ident)},
                    next_step="确认没有其他进程占用探针后重试")
@@ -264,7 +264,7 @@ def pick(declared=None, speed=None, device=None, iface=None, trace=None,
         msg = ("枚举到 %d 支探针, 生产连接不允许在未证明时猜测; "
                "请指定 PROBE + JLINK_SN / DAP_UID, 或用 --doctor 做 CPUID 证明。\n"
                % len(cands) + "\n".join("  · %s" % r for r in report))
-        faultlog.record("PROBE-SELECT", subsystem="probe", text=msg,
+        runlog.record("PROBE-SELECT", subsystem="probe", text=msg,
                    tried=report, snapshot={"候选数": len(cands)},
                    next_step="指定 machine/<机器名>.py 的 PROBE 与 JLINK_SN / DAP_UID")
         raise ProbeSelectError(msg)
@@ -296,7 +296,7 @@ def pick(declared=None, speed=None, device=None, iface=None, trace=None,
                  "别把它当第一刀。")
         # 这一条是**结论**, 不是根因(根因已由上面的 candidates 逐端记过)。两笔都要有:
         # 根因那笔说的是"哪一端出了什么事", 这笔说的是"所以这一趟用不了探针", 复盘时先看这笔。
-        faultlog.record("PROBE-LINK", subsystem="probe", text=msg, tried=report,
+        runlog.record("PROBE-LINK", subsystem="probe", text=msg, tried=report,
                    snapshot={"候选数": len(cands), "speed": speed, "device": device},
                    next_step="python -m swdbg.jlink --doctor")
         raise ProbeSelectError(msg)
@@ -304,7 +304,7 @@ def pick(declared=None, speed=None, device=None, iface=None, trace=None,
            + "\n".join("  · %s:%s" % (c["backend"], c["desc"]) for c in proven)
            + "\n→ 在 `machine/<机器名>.py` 里点名: `PROBE` 选哪一端, "
              "再用 `JLINK_SN` / `DAP_UID` 选那一端的哪一支(不点名就不猜)。")
-    faultlog.record("PROBE-SELECT", subsystem="probe", text=msg, tried=report,
+    runlog.record("PROBE-SELECT", subsystem="probe", text=msg, tried=report,
                snapshot={"候选数": len(cands), "证明通过": len(proven)},
                next_step="在 machine/<机器名>.py 里点名 PROBE + JLINK_SN / DAP_UID")
     raise ProbeSelectError(msg)
@@ -333,7 +333,7 @@ def doctor(declared=None, speed=None, log=print):
 def main(argv=None):
     """CLI: 只做真探针的事 —— `--doctor` 报"选得出/选不出、为什么"。"""
     import argparse
-    from common.console import ensure_utf8_stdout
+    from common.runlog import ensure_utf8_stdout
     ensure_utf8_stdout()
     ap = argparse.ArgumentParser(
         prog="python -m swdbg.probesel",

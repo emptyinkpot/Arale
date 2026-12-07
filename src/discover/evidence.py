@@ -41,6 +41,8 @@ import sys
 import time
 
 
+from common import runlog
+
 from swdbg.probe import Probe                        # 只读通路(绝不停核, 见其文件头铁律)
 
 # 判定词。**"读失败"必须与"静止"分开** —— 把读不到当成稳定态是最典型的假通过。
@@ -127,9 +129,9 @@ def summarize(verdicts):
 
 
 # ============================ 独立 CLI ============================
-# 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 迁自 meterlib)。
+# 控制台 UTF-8 编码统一由 common/runlog.py 提供。
 # 本包只依赖 common(不是 meterlib), 故可直接引 —— 原先各内联一份的理由(它住在协议层)已消失。
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 
 
 def main(argv=None):
@@ -149,27 +151,27 @@ def main(argv=None):
     try:
         blocks = elf.symbols(out=args.out or None, pattern=args.pattern or None)
     except Exception as e:
-        print("!! 取符号失败: %s" % e)
+        runlog.emit('text', "!! 取符号失败: %s" % e, channel='B')
         return 2
     blocks = [(b.name, b.addr, b.size) for b in blocks]
     if args.limit:
         blocks = blocks[:args.limit]
     if not blocks:
-        print("!! 没有符号可采(检查 --out / 正则)")
+        runlog.emit('text', "!! 没有符号可采(检查 --out / 正则)", channel='B')
         return 2
 
-    print("== 活体采样 %d 个符号 x %d 轮 (gap=%.2fs, 表在跑, 只读不停核) =="
-          % (len(blocks), args.rounds, args.gap))
+    runlog.emit('text', "== 活体采样 %d 个符号 x %d 轮 (gap=%.2fs, 表在跑, 只读不停核) =="
+          % (len(blocks), args.rounds, args.gap), channel='B')
     try:
         got = classify(blocks, rounds=args.rounds, gap=args.gap,
-                       progress=lambda i, n: print("   [%d/%d] 采样…" % (i, n)))
+                       progress=lambda i, n: runlog.emit('text', "   [%d/%d] 采样…" % (i, n), channel='B'))
     except Exception as e:
-        print("!! 连表失败(J-Link/表在不在?): %s" % e)
+        runlog.emit('text', "!! 连表失败(J-Link/表在不在?): %s" % e, channel='B')
         return 2
     tally, lines = summarize(got)
     for ln in lines:
-        print(ln)
-    print("   -- 汇总: %s --" % "  ".join("%s=%d" % (k, v) for k, v in sorted(tally.items())))
+        runlog.emit('text', ln, channel='B')
+    runlog.emit('text', "   -- 汇总: %s --" % "  ".join("%s=%d" % (k, v) for k, v in sorted(tally.items())), channel='B')
     return 0
 
 

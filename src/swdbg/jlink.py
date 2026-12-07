@@ -26,6 +26,7 @@ swdbg/jlink.py —— 「该用哪支 J-Link」的**唯一解析器**(枚举 + �
     没声明     → **恰好一支**才认; 0 支 / 多支都抛(多支时把 SN 列出来让人选)
 **绝不"取第一个"** —— 那会把"确定错"换成"看着一样错"。
 """
+from common import runlog
 import argparse
 
 from common.probe_guard import acquire
@@ -495,7 +496,7 @@ def main(argv=None):
 
     ⚠ 这里**没有** `--selftest` 这一类: 本仓不给离线/模拟入口, 结论只能来自实物。
     """
-    from common.console import ensure_utf8_stdout
+    from common.runlog import ensure_utf8_stdout
     ensure_utf8_stdout()
     ap = argparse.ArgumentParser(
         prog="python -m swdbg.jlink",
@@ -514,8 +515,8 @@ def main(argv=None):
         d = diagnose(deep=not a.shallow)
         if a.json:
             import json
-            print(json.dumps({k: v for k, v in d.items() if k != "nodes"},
-                             ensure_ascii=False, indent=2))
+            runlog.emit("text", json.dumps({k: v for k, v in d.items() if k != "nodes"},
+                             ensure_ascii=False, indent=2), channel='B')
             return 0 if d["state"] == "OK" else 2
         return doctor(deep=not a.shallow)
     ap.print_help()                    # 没有离线自检可跑了: 不给参数就打用法

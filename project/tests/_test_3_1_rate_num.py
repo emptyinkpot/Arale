@@ -1,3 +1,5 @@
+from common import runlog
+
 from application import operations as app_ops
 # -*- coding: utf-8 -*-
 """在证什么: 费率参数(时区表 / 时段表 / 费率数)被管理芯**读对、用对** —— ④a 费率数上限 12 生效且 13 被
@@ -13,7 +15,7 @@ from application import operations as app_ops
 """
 from application.meter import Meter
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -126,7 +128,7 @@ def part_rate(ctx):
         try:
             inj_at = ctx.g.inject_anchor(INJ_FUNC, INJ_CALLEE)
         except Exception as exc:
-            print("   !! 注入点推不出(%s) ⇒ ④b 注入观测这一半不做" % exc)
+            runlog.emit('text', "   !! 注入点推不出(%s) ⇒ ④b 注入观测这一半不做" % exc, channel='B')
         # ② 的两个注入点: `VerRd_EEprom` 里 `Read_EEprom` 的**两个**调用点。用**复数形**
         # `inject_anchors` —— 单数形只回第一处, 而这里主份/备用份两处都要打坏
         # (双份+双 CRC 的结构, 只坏一处会被另一处救回来 ⇒ 造不出"读失败")。
@@ -136,10 +138,10 @@ def part_rate(ctx):
             if len(_aa) >= 2:
                 inj_ee = {"at": _aa[0], "watch": _aa[1]}
             else:
-                print("   !! %s 里只推出 %d 处 `call %s`(要主份+备用份两处)"
-                      " ⇒ ② 注入这一半不做" % (INJ_EE_FUNC, len(_aa), INJ_EE_CALLEE))
+                runlog.emit('text', "   !! %s 里只推出 %d 处 `call %s`(要主份+备用份两处)"
+                      " ⇒ ② 注入这一半不做" % (INJ_EE_FUNC, len(_aa), INJ_EE_CALLEE), channel='B')
         except Exception as exc:
-            print("   !! ② 注入点推不出(%s) ⇒ ② 注入这一半不做" % exc)
+            runlog.emit('text', "   !! ② 注入点推不出(%s) ⇒ ② 注入这一半不做" % exc, channel='B')
     if not ctx.waived:
         # 断[A] 旁证: 拿一次"等值写费率数"当扳机, 证 ID_TaskRate 的汇合点**真走到了**
         # Calculate_RateNo 的调用点, 并顺带给出重算**前**的四元组快照。
@@ -159,15 +161,15 @@ def part_rate(ctx):
 
     # ---- 白盒(断点观测)本次做不做 —— 大声说明, 不让"没取证"悄悄混进结论 ----
     if bp is None and not ctx.waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(判过的只是对外行为, 内部指令路径未取证)")
+        runlog.emit('text', "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(判过的只是对外行为, 内部指令路径未取证)", channel='B')
     elif bp is None:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(内部指令路径未取证)")
+        runlog.emit('text', "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(内部指令路径未取证)", channel='B')
 
     # ---- 前置: 读表上当前配置(费率参数 / 生效时段表号 / 那张表的内容) ----
     # ② 的期望值全部**从表上读**, 不从常量来 —— 常量写死的话, 表被改过配置就会判成固件错。
     def _why(line):
-        print("      · %s" % line)
+        runlog.emit('text', "      · %s" % line, channel='B')
 
     orig = commands.read_rate_para(ctx.ser, wait=WAIT)
     _why("基线费率参数: %s" % {k: orig.get(k) for k in
@@ -223,7 +225,7 @@ def part_rate(ctx):
         ctx.ser, inj=ctx.inject(), at=inj_at, watch=("prev", "Calculate_RateNo", "Fetch_CRC", 1), mirror=("g_RatePara[0]", "g_RatePara[1]", "g_RatePara[2]", "g_RatePara[3]",           "g_RatePara[4]", "g_RatePara[5]", "g_RatePara[6]", "g_RatePara[7]"), read_mirror=_mirror8)
     ctx.take(r4b)
     for line in l4b:
-        print("      · %s" % line)
+        runlog.emit('text', "      · %s" % line, channel='B')
 
     # ---- ⚠ 次序是承重的: ① 必须排在 ② 之前 ----
     # ② 的兜底会把**整块** EEPROM 费率参数写成出厂默认, 会把 ① 写进去的那个 0xFF 冲掉;

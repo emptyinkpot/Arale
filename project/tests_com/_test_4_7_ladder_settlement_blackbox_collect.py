@@ -17,7 +17,6 @@ from application.meter import Meter
 from meterlib.p698 import FREEZE_SUBCLASS_LADDER_SETTLEMENT
 from application.objects import SETTLEMENT_ENERGY_OAD
 from common import runlog
-from common.console import ensure_utf8_stdout
 
 
 CHIP = "管理芯"
@@ -41,7 +40,7 @@ def capture(label, func, *args, **kwargs):
             dar=getattr(exc, "dar", None),
         )
     result["answered_at"] = datetime.datetime.now().isoformat(timespec="milliseconds")
-    print(result, flush=True)
+    runlog.emit("text", result, flush=True, channel='B')
     return result
 
 
@@ -91,7 +90,7 @@ def read_record(meter, position, stage):
 def read_records(meter, stage, depth):
     """从最新记录向前读取配置深度，并额外探读下一条位置。"""
     positions = tuple(range(1, min(depth, MAX_POSITION) + 2))
-    print(
+    runlog.emit("text",
         {
             "label": f"{stage}读取范围",
             "subclass": FREEZE_SUBCLASS_LADDER_SETTLEMENT,
@@ -99,7 +98,7 @@ def read_records(meter, stage, depth):
             "value_oad": SETTLEMENT_ENERGY_OAD,
             "positions": positions,
         },
-        flush=True,
+        flush=True, channel='B',
     )
     return [read_record(meter, position, stage) for position in positions]
 
@@ -128,7 +127,7 @@ def run_mode(meter, mode, groups, original_parameter, depth):
     parameter_result = read_ladder_parameter(meter, f"{stage}写入前")
     raw = parameter_result.get("value")
     if not isinstance(raw, tuple):
-        print({"label": f"{stage}无法取得参数，跳过配置和拨钟"}, flush=True)
+        runlog.emit("text", {"label": f"{stage}无法取得参数，跳过配置和拨钟"}, flush=True, channel='B')
         return
     configured = capture(
         f"{stage}写入阶梯结算日期",
@@ -145,7 +144,7 @@ def run_mode(meter, mode, groups, original_parameter, depth):
     )
     target = boundary.get("value")
     if not isinstance(target, str):
-        print({"label": f"{stage}没有取得未来结算时间，跳过拨钟"}, flush=True)
+        runlog.emit("text", {"label": f"{stage}没有取得未来结算时间，跳过拨钟"}, flush=True, channel='B')
         return
     read_energy(meter, f"{stage}结算前")
     capture(
@@ -178,15 +177,13 @@ def main():
     args = parser.parse_args()
     if args.wait_seconds < 0:
         parser.error("--wait-seconds不能小于0")
-
-    ensure_utf8_stdout()
-    with runlog.run(
+    with runlog.execute(
         "4_7_ladder_settlement_blackbox_collect",
         logdir=str(Path(__file__).resolve().parent / "log"),
     ) as log:
-        print("详细日志：", log, flush=True)
-        print("本脚本通过698连续采集指定日期模式和每月固定日期模式；", flush=True)
-        print("脚本保存应答和读回数据，不自动输出通过或失败结论。", flush=True)
+        runlog.emit("text", "详细日志：", log, flush=True, channel='B')
+        runlog.emit("text", "本脚本通过698连续采集指定日期模式和每月固定日期模式；", flush=True, channel='B')
+        runlog.emit("text", "脚本保存应答和读回数据，不自动输出通过或失败结论。", flush=True, channel='B')
         with Meter() as meter:
             entered = False
             try:
@@ -200,9 +197,9 @@ def main():
 
                 before_config = read_configuration(meter, "测试前")
                 rows = configuration_rows(before_config)
-                print({"label": "测试前配置明细", "value": rows}, flush=True)
+                runlog.emit("text", {"label": "测试前配置明细", "value": rows}, flush=True, channel='B')
                 if not rows:
-                    print("未取得可用配置，停止记录读取。", flush=True)
+                    runlog.emit("text", "未取得可用配置，停止记录读取。", flush=True, channel='B')
                     return
 
                 target = next(
@@ -210,24 +207,24 @@ def main():
                     None,
                 )
                 if target is None:
-                    print(
+                    runlog.emit("text",
                         {
                             "label": "配置中未发现阶梯结算用电量对象",
                             "required_oad": SETTLEMENT_ENERGY_OAD,
                         },
-                        flush=True,
+                        flush=True, channel='B',
                     )
                     return
 
                 depth = target["depth"]
-                print(
+                runlog.emit("text",
                     {
                         "label": "测试前阶梯结算记录存储信息",
                         "period": target["period"],
                         "depth": depth,
                         "oad": target["oad"],
                     },
-                    flush=True,
+                    flush=True, channel='B',
                 )
                 clock_before = capture("测试前管理芯表钟", lambda: app_ops.decoded(
                     app_flows.observe(app_clocks.read_clock(meter, chip=CHIP))))
@@ -236,7 +233,7 @@ def main():
                 parameter_before = read_ladder_parameter(meter, "测试前")
                 original_parameter = parameter_before.get("value")
                 if not isinstance(original_parameter, tuple):
-                    print({"label": "未取得当前阶梯参数，跳过两个模式"}, flush=True)
+                    runlog.emit("text", {"label": "未取得当前阶梯参数，跳过两个模式"}, flush=True, channel='B')
                     return
                 now = datetime.datetime.fromisoformat(clock_before["value"])
                 first = (now.month, min(now.day + 1, 28), (now.hour + 1) % 24)

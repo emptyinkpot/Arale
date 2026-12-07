@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 
-# 虚拟环境(pyproject.toml 定了装法: python -m venv .venv; 每台机器自己建一份, 不入库)
+# 本仓统一使用本机 Python；忽略遗留或临时创建的虚拟环境
 .venv/
 
 # 可编辑安装生成的元数据目录(pip install -e . 每次会重建)

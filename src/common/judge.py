@@ -78,7 +78,7 @@
 # 本模块顶部原先一个 import 都没有(要用的全在函数里 import), 这一条为什么破例放顶部:
 # 它是「本次结论」这一路机器的**写出口**, 而本模块的存在理由就是"结论只有一个出口" ——
 # 埋进函数体里只会让"结论还从哪儿出去过"变得要翻代码才知道。
-from common import events
+from common import runlog
 
 SERIAL = "串口"
 DEBUG = "断点"
@@ -415,7 +415,7 @@ class Judge:
                   obs=(JS.SERIAL, JS.DEBUG), skipped=[(JS.DEBUG, "用户指定只做黑盒")])
         J.add("写回==所写", ok, "读到 %s" % got, crit="②a", falsify="…")
         J.extend(CB.disp_digit_scale(got))                 # 库动词返回的记录
-        for line in J.summary(): print(line)
+        for line in J.summary(): runlog.emit("text", line)
         return J.exit_code()
     """
 
@@ -479,10 +479,10 @@ class Judge:
         code = EXIT[status]
         if not self._verdict_sent:
             self._verdict_sent = True
-            events.emit("verdict", title=self.title, status=status, exit_code=code,
+            runlog.emit("verdict", title=self.title, status=status, exit_code=code,
                         reason=reason, degradations=len(self.degradations),
                         counts={k: sum(c["state"] == k for c in cs)
-                                for k in ("满足", STATUS_FAIL, "未证")})
+                                for k in ("满足", STATUS_FAIL, "未证")}, channel='A')
         return code
 
     def summary(self):

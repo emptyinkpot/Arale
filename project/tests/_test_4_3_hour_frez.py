@@ -1,3 +1,5 @@
+from common import runlog
+
 from meterlib.p698 import FREEZE_SUBCLASS_HOUR
 from application import operations as app_ops, meter as app_clocks
 from application import objects as _objects698
@@ -180,7 +182,7 @@ def part_hour_frez(ctx):
     ⚠ 观测一律 attach(**禁用 launch**: launch 会复位表、RAM 态清零); 见 CLAUDE.md 调试链纪律 1。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n===== 4-3 小时冻结: 拨到整点前等自然分钟步进 → 断点看写库 → 698 读回 =====")
+    runlog.emit('text', "\n===== 4-3 小时冻结: 拨到整点前等自然分钟步进 → 断点看写库 → 698 读回 =====", channel='B')
 
     # ---- ⑧ 冻结对象表第 2 行(FLASH 常量表, 探针按符号地址读; 不停核) ----
     # ⚠ 探针那一次读排在开会话**之前** —— 探针与 gdb 会话抢同一支 J-Link, 用完即关(`with Probe()`)。
@@ -191,7 +193,7 @@ def part_hour_frez(ctx):
                 fb = pb.read_symbol('TAB_FrezObj', CURRENT.OUT_PATH)
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
-            print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
+            runlog.emit('text', "   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc, channel='B')
     rows_ob = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
     ok_ob, why_ob = application.services_debug.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag="4-3 小时冻结行")
     J.add("⑧ TAB_FrezObj 第 2 行翻出的 OAD == 规范要的那 2 项(正向有功总电能、反向有功总电能)",
@@ -199,7 +201,7 @@ def part_hour_frez(ctx):
           crit="⑧", falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
 
     # ---- 前置 · AA80 读小时冻结的存储信息(排边界整点要用 prd; 拿不到就排不出, 别拿 1 硬猜) ----
-    print("\n[前置] AA80 读小时冻结的存储信息(%s[%d]) ..." % (_defs_frez_common.FREZ_STORE_BLOCK, IDX))
+    runlog.emit('text', "\n[前置] AA80 读小时冻结的存储信息(%s[%d]) ..." % (_defs_frez_common.FREZ_STORE_BLOCK, IDX), channel='B')
     store = application.services_debug.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [IDX],
                                      clamp=_defs_frez_common.FREZ_STORE_CLAMP, tag="小时存储信息")
     info = (store or {}).get(IDX) or {}
@@ -214,12 +216,12 @@ def part_hour_frez(ctx):
     if not prd or prd == 0xFFFF:
         _stop_unproven(ctx, "小时通道(表项 %d)的周期读不到或不可用(prd=%s) ⇒ 排不出边界整点"
                             % (IDX, prd))
-    print("   表项 %d: prd=%d 小时 depth=%s size=%s" % (IDX, prd, info.get("depth"), info.get("size")))
+    runlog.emit('text', "   表项 %d: prd=%d 小时 depth=%s size=%s" % (IDX, prd, info.get("depth"), info.get("size")), channel='B')
 
     # ---- 前置 · 进厂内(记录读回受安全判定管)+ 现最新一条(基线) ----
     ctx.enter_factory()
     pre = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    print("   基线: 小时冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.services_debug.frez_year.rec_row_txt(pre)))
+    runlog.emit('text', "   基线: 小时冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.services_debug.frez_year.rec_row_txt(pre)), channel='B')
 
     # ---- 开调试会话(断点观测)。台面没接 J-Link ⇒ None, 白盒那几条如实记"没做成" ----
     ctx.session()
@@ -229,8 +231,8 @@ def part_hour_frez(ctx):
     g = ctx.g
     have_wb = g is not None
     if not have_wb:
-        print("\n   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(黑盒只能答『记录有没有推进、时标对不对』, 答不了『写点判的是不是整点』)")
+        runlog.emit('text', "\n   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(黑盒只能答『记录有没有推进、时标对不对』, 答不了『写点判的是不是整点』)", channel='B')
 
     # ---- 拨钟到第一个整点前 1 分钟(:05 发 ⇒ 55s 后自然分钟步进正好落到整点那一分钟) ----
     now = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
@@ -242,8 +244,8 @@ def part_hour_frez(ctx):
         _stop_unproven(ctx, "表钟读不出来(%r) ⇒ 排不出边界整点" % now)
     b1 = application.freezes.frez_boundary(application.freezes.frez_abs_min(now_dt), prd * _defs_frez_hour.HOURFREZ_UNIT_MIN)
     tgt = application.freezes.frez_target(now_dt, b1)
-    print("\n[拨钟] 表钟=%s → 目标=%s(整点边界 = 绝对分钟数 %d, 整除 %d = prd %d 小时)"
-          % (now, tgt, b1, prd * _defs_frez_hour.HOURFREZ_UNIT_MIN, prd))
+    runlog.emit('text', "\n[拨钟] 表钟=%s → 目标=%s(整点边界 = 绝对分钟数 %d, 整除 %d = prd %d 小时)"
+          % (now, tgt, b1, prd * _defs_frez_hour.HOURFREZ_UNIT_MIN, prd), channel='B')
     app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt, chip='计量芯', timeout=WAIT))
 
     # ---- ①②③ 等自然分钟步进停在整点写库 ----
@@ -252,8 +254,8 @@ def part_hour_frez(ctx):
     r_g = r_w = None
     if have_wb:
         bp_g, bp_w = _arm_both(ctx)
-        print("\n[等] 自然分钟步进走到整点写库(断[A] %s → 断[B] %s, 至多 %.0fs) ..."
-              % (breakpoint.text(("prev", "Check_HourFrez", "Prep_ObjData", 1)), breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), HIT_TIMEOUT))
+        runlog.emit('text', "\n[等] 自然分钟步进走到整点写库(断[A] %s → 断[B] %s, 至多 %.0fs) ..."
+              % (breakpoint.text(("prev", "Check_HourFrez", "Prep_ObjData", 1)), breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), HIT_TIMEOUT), channel='B')
         r_g, r_w = _wait_both(ctx, bp_g, bp_w, "4-3 第一个整点")
         vg = (r_g or {}).get("vars") or {}
         vw = (r_w or {}).get("vars") or {}
@@ -261,12 +263,12 @@ def part_hour_frez(ctx):
         frez_num = (r_w or {}).get("frezNum")
         prd_bp = (r_w or {}).get("period")
         buff = (r_w or {}).get("buff") or b""
-        print("   现场: %s / %s | normal=%s frezNum=%s stInfo.u16Period=%s buff=%s"
+        runlog.emit('text', "   现场: %s / %s | normal=%s frezNum=%s stInfo.u16Period=%s buff=%s"
               % ((r_g or {}).get("detail") or "断[A] 没停到",
                  (r_w or {}).get("detail") or "断[B] 没停到", normal, frez_num, prd_bp,
-                 " ".join("%02X" % x for x in buff[:6]) if buff else "读不到"))
+                 " ".join("%02X" % x for x in buff[:6]) if buff else "读不到"), channel='B')
     else:
-        print("\n[等] 无调试会话 ⇒ 写库点这一半不做(不假装等过)")
+        runlog.emit('text', "\n[等] 无调试会话 ⇒ 写库点这一半不做(不假装等过)", channel='B')
 
     # ---- ① 驱动源: 自然分钟步进 ⇒ normal == TRUE(0xAA = 170) ----
     # ⚠ `int` 不是 `bool`: 0 也是"读到了值", 拿 `if normal:` 判会把"读到 0"当成"没读到"。
@@ -326,8 +328,8 @@ def part_hour_frez(ctx):
     # ---- ⑤ 非整点的那些分钟里不落库(否定期望) ----
     if have_wb:
         c0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
-        print("\n[等] 否定期望: %.0fs 窗口里 %s 不该命中(窗口比一个整分间隔长) ..."
-              % (NEG_WIN, breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1))))
+        runlog.emit('text', "\n[等] 否定期望: %.0fs 窗口里 %s 不该命中(窗口比一个整分间隔长) ..."
+              % (NEG_WIN, breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1))), channel='B')
         r5 = breakpoint.expect_no_hit(g, ("prev", "Check_HourFrez", "Write_FrezData", 1), NEG_WIN, vars=("frezNum", "stInfo", "buff"),
                               label="4-3 非整点不落库(否定期望)",
                               falsify=application.services_debug.frez_hour.HOURFREZ_FALSIFY["⑤"])
@@ -361,8 +363,8 @@ def part_hour_frez(ctx):
         else:
             b2 = b1 + prd * _defs_frez_hour.HOURFREZ_UNIT_MIN
             tgt2 = application.freezes.frez_target(d2, b2)
-            print("\n[拨钟] 第二个整点: 表钟=%s → 目标=%s(整点边界 %d = 上一个 + prd 小时)"
-                  % (now2, tgt2, b2))
+            runlog.emit('text', "\n[拨钟] 第二个整点: 表钟=%s → 目标=%s(整点边界 %d = 上一个 + prd 小时)"
+                  % (now2, tgt2, b2), channel='B')
             app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt2, chip='计量芯', timeout=WAIT))
             bp_g2, bp_w2 = _arm_both(ctx)
             r_g2, r_w2 = _wait_both(ctx, bp_g2, bp_w2, "4-3 第二个整点")
@@ -403,7 +405,7 @@ def part_hour_frez(ctx):
             # 月末那一分钟的绝对小时数是不是 prd 的整数倍 —— prd != 1 时可能不是, 那时这条**证不了**
             # (固件按"绝对小时数整除 prd"挑边界, 月末整点不一定是它的边界)。记"没做成", 不记 FAIL。
             on_grid = b3 % (prd * _defs_frez_hour.HOURFREZ_UNIT_MIN) == 0
-            print("\n[拨钟] 月末: 表钟=%s → 目标=%s(边界分钟数 %d)" % (now3, tgt3, b3))
+            runlog.emit('text', "\n[拨钟] 月末: 表钟=%s → 目标=%s(边界分钟数 %d)" % (now3, tgt3, b3), channel='B')
             if not on_grid:
                 J.add("⑦ 跨月跨日那条 %s 仍命中且时标 == 次月 1 日 00:00:00" % breakpoint.text(("prev", "Check_HourFrez", "Write_FrezData", 1)), None,
                       "本表 prd=%d 小时 ⇒ 月末整点不是它的边界(绝对分钟数不整除 %d), 这条本次证不了"
@@ -449,11 +451,11 @@ def part_hour_frez(ctx):
         row, why = _fill_one(ser, prd, k, RING_FILL)
         ring_log.append(why)
         if row is None or row.get("seq") is None:
-            print("   [环回 %d/%d] %s" % (k, RING_FILL, why))
+            runlog.emit('text', "   [环回 %d/%d] %s" % (k, RING_FILL, why), channel='B')
             break
         filled = k
         if k == 1 or k % 25 == 0 or k == RING_FILL:
-            print("   [环回 %d/%d] %s" % (k, RING_FILL, why))
+            runlog.emit('text', "   [环回 %d/%d] %s" % (k, RING_FILL, why), channel='B')
     top = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
     oldest = commands.read_freeze_row(ser, SUB, RING_FILL, wait=WAIT, empty_ok=True)
     over = commands.read_freeze_row(ser, SUB, RING_FILL + 1, wait=WAIT, empty_ok=True)

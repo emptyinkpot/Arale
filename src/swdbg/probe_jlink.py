@@ -28,7 +28,7 @@ from __future__ import print_function
 import atexit
 
 
-from common import faultlog  # 故障台账: 连不上目标那一笔要连 SN 与 VTref 一起落账
+from common import runlog
 from common.probe_guard import acquire
 from swdbg import jlink      # 探针解析(枚举+判据); 本模块不直接信卡带那个 SN 死值
 
@@ -310,8 +310,8 @@ class JLinkDriver(object):
                           diagnose_brief(connect_error=connect_exc, vtarget=vtarget)))
                 # ★ 全仓唯一在同一处同时握着 **SN 与 VTref** 的地方 —— 这两个数正是"那一刻
                 #   链路什么状态"要的证据: 有电压说明表和线都好、病灶在别处; 读不到才轮到查线。
-                #   原话(`connect_exc`)整串进台账, `msg` 只切屏上那一行给人看(规矩见 faultlog)。
-                faultlog.record("PROBE-LINK", subsystem="probe", exc=connect_exc,
+                #   原话(`connect_exc`)整串进台账, `msg` 只切屏上那一行给人看(规矩见 runlog)。
+                runlog.record("PROBE-LINK", subsystem="probe", exc=connect_exc,
                            text=msg,
                            tried=["普通 connect(@%s, %d kHz)" % (self.iface, self.speed),
                                   "复位下连接" if vtarget is not None

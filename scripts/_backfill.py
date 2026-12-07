@@ -29,7 +29,9 @@ _p = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isdir(os.path.join(_p, "src")) and os.path.dirname(_p) != _p:
     _p = os.path.dirname(_p)
 
-from common.console import ensure_utf8_stdout       # noqa: E402
+from common import runlog
+
+from common.runlog import ensure_utf8_stdout       # noqa: E402
 from common.runlog import strip_ts                  # noqa: E402
 # 「这一份是不是一次实测」的**读法与判据**都借 `common.runlog`(scan + 它里面的 real_run_of),
 # 本文件不再自留一份 —— 理由见 `_read_log()` 里那段 ⚠。这里只 import 那个读侧入口。
@@ -212,22 +214,22 @@ def main(argv):
         elif a == "--print-only":
             print_only = True
         elif a in ("-h", "--help"):
-            print(__doc__)
+            runlog.emit('text', __doc__, channel='B')
             return 0
         elif a.startswith("-"):
-            print("!! 未识别参数 %r(只认 <编号> --log <路径> --no-gates --print-only)" % a)
+            runlog.emit('text', "!! 未识别参数 %r(只认 <编号> --log <路径> --no-gates --print-only)" % a, channel='B')
             return 2
         elif item is None:
             item = a
         else:
-            print("!! 多给了一个位置参数 %r" % a)
+            runlog.emit('text', "!! 多给了一个位置参数 %r" % a, channel='B')
             return 2
         i += 1
     if not item or not log:
-        print("!! 用法: python scripts/_backfill.py <编号> --log <日志路径> [--no-gates|--print-only]")
+        runlog.emit('text', "!! 用法: python scripts/_backfill.py <编号> --log <日志路径> [--no-gates|--print-only]", channel='B')
         return 2
     if not os.path.isfile(log):
-        print("!! 日志不存在: %s" % log)
+        runlog.emit('text', "!! 日志不存在: %s" % log, channel='B')
         return 2
 
     from common import profile
@@ -236,8 +238,8 @@ def main(argv):
 
     info = _read_log(log)
     if info["name"] is None:
-        print("!! 这份日志里没有 `==== RUN …` 头 —— 它不是走 `run_subitem` 跑出来的日志, "
-              "本工具认不出它的时间/项/结论。**不猜**, 请人工回填。")
+        runlog.emit('text', "!! 这份日志里没有 `==== RUN …` 头 —— 它不是走 `run_subitem` 跑出来的日志, "
+              "本工具认不出它的时间/项/结论。**不猜**, 请人工回填。", channel='B')
         return 2
     # **实测记录的检查**: 没有"开的是真串口"那一行的日志, 一律不当实测记录。
     # 依据是 `application.execution._serial_note` 写下的串口凭据，必须包含成功探活。
@@ -252,16 +254,16 @@ def main(argv):
     # 强凭据要求桥指纹和成功探活；只有串口自述的日志拒绝回填。
     _lvl = proof_level(info["serial"])
     if _lvl:
-        print("凭据成色: %s —— %s" % (_lvl, info["serial"]))
+        runlog.emit('text', "凭据成色: %s —— %s" % (_lvl, info["serial"]), channel='B')
     if info["real_run"] is not True:
         # `False`(有凭据说不是真跑)与 `None`(凭据一条都没读到)在这里**处置相同**(都拒收),
         # 但话要说清是哪种 —— 前者是"这份日志自报干跑", 后者是"判不出来, 要人看"。
-        print("!! 这份日志%s(读到的是: %s) —— **不能当实测记录回填**。"
+        runlog.emit('text', "!! 这份日志%s(读到的是: %s) —— **不能当实测记录回填**。"
               % ("自报不是一次实测" if info["real_run"] is False else "里读不到『开的是真串口』的凭据",
-                 info["serial"] or "什么凭据都没有"))
-        print("   两种可能, 都得人工看一眼再决定, 本工具不替你猜:")
-        print("     · 干跑/假串口的日志 —— 那就**根本不该出现在 `log/`**, 更不该进 §10.6;")
-        print("     · 别的来路的日志 —— 核过再手填。")
+                 info["serial"] or "什么凭据都没有"), channel='B')
+        runlog.emit('text', "   两种可能, 都得人工看一眼再决定, 本工具不替你猜:", channel='B')
+        runlog.emit('text', "     · 干跑/假串口的日志 —— 那就**根本不该出现在 `log/`**, 更不该进 §10.6;", channel='B')
+        runlog.emit('text', "     · 别的来路的日志 —— 核过再手填。", channel='B')
         return 2
 
     # ---- 跑次名 ↔ 子项: 这一份**是不是这个子项**跑出来的 ----
@@ -270,28 +272,28 @@ def main(argv):
     # 登记的是同一件事, 但这里从源码抠, 不 import 那个脚本。
     declared, tests_dir = _declared_run_names(item)
     if not declared:
-        print("!! 认不出子项 %s 的脚本声明了哪个跑次名(在 %s 里找 `_test_%s*.py` 的 "
+        runlog.emit('text', "!! 认不出子项 %s 的脚本声明了哪个跑次名(在 %s 里找 `_test_%s*.py` 的 "
               "`run_subitem(..., name=…)`) —— **不敢替你认**, 人工核过再手填。"
-              % (item, tests_dir, item.replace("-", "_")))
+              % (item, tests_dir, item.replace("-", "_")), channel='B')
         return 2
     if info["name"] not in declared:
-        print("!! 这份日志的跑次名 %r **不是子项 %s 的** —— %s 的脚本声明的是: %s。**拒收**。"
+        runlog.emit('text', "!! 这份日志的跑次名 %r **不是子项 %s 的** —— %s 的脚本声明的是: %s。**拒收**。"
               % (info["name"], item, item,
-                 ", ".join("%s(%s)" % (n, f) for n, f in sorted(declared.items()))))
-        print("   这一份属于哪个子项, 就按哪个编号回填; 若它本来就不是本仓的跑次, 更不该进 §10.6。")
+                 ", ".join("%s(%s)" % (n, f) for n, f in sorted(declared.items()))), channel='B')
+        runlog.emit('text', "   这一份属于哪个子项, 就按哪个编号回填; 若它本来就不是本仓的跑次, 更不该进 §10.6。", channel='B')
         return 2
-    print("跑次名核对: %r ← %s" % (info["name"], declared[info["name"]]))
+    runlog.emit('text', "跑次名核对: %r ← %s" % (info["name"], declared[info["name"]]), channel='B')
 
     sub = _subitem_of(item)
     if sub is None:
-        print("!! 册子 `_suite.py` 的 ITEMS 里没有编号 %r —— 先把它登记进去再回填。" % item)
+        runlog.emit('text', "!! 册子 `_suite.py` 的 ITEMS 里没有编号 %r —— 先把它登记进去再回填。" % item, channel='B')
         return 2
 
     with open(doc, "r", encoding="utf-8") as f:
         lines = f.read().splitlines()
     bounds = _find_row_bounds(lines)
     if bounds is None:
-        print("!! 总纲里找不到 §10.6 的表结构(### 10.6 + `| 时间 | 项 |` 表头), **不猜位置**, 人工回填")
+        runlog.emit('text', "!! 总纲里找不到 §10.6 的表结构(### 10.6 + `| 时间 | 项 |` 表头), **不猜位置**, 人工回填", channel='B')
         return 2
     first, last, _body = bounds
 
@@ -315,47 +317,47 @@ def main(argv):
         (info["ts"] or "")[:16], item, sub, shown, verdict,
         info["range"] or "(未读到)", info["crit_line"] or "(未读到判据行)")
 
-    print("== _backfill: 子项 %s | 日志 %s ==" % (item, logbase))
-    print("   日志读出的: 名字=%s 时间=%s 范围=%s 判据行=%s 串口=%s"
+    runlog.emit('text', "== _backfill: 子项 %s | 日志 %s ==" % (item, logbase), channel='B')
+    runlog.emit('text', "   日志读出的: 名字=%s 时间=%s 范围=%s 判据行=%s 串口=%s"
           % (info["name"], info["ts"], info["range"],
-             "有" if info["crit_line"] else "没有", info["serial"]))
-    print("   退出码行: %s" % (info["verdict"] or "(没读到 —— 那行是 run_subitem 出的, 老日志没有)"))
+             "有" if info["crit_line"] else "没有", info["serial"]), channel='B')
+    runlog.emit('text', "   退出码行: %s" % (info["verdict"] or "(没读到 —— 那行是 run_subitem 出的, 老日志没有)"), channel='B')
     if info["abnormal"]:
-        print("   !! 这份日志末尾有异常 —— 那一轮**没跑完**, 更要如实记")
-    print("   将追加到总纲 §10.6: %s" % ("(跳过 —— 这份日志已记过)" if already else new_row))
+        runlog.emit('text', "   !! 这份日志末尾有异常 —— 那一轮**没跑完**, 更要如实记", channel='B')
+    runlog.emit('text', "   将追加到总纲 §10.6: %s" % ("(跳过 —— 这份日志已记过)" if already else new_row), channel='B')
 
     if print_only:
-        print("\n--print-only: 一个文件都没改, 检查也没跑")
+        runlog.emit('text', "\n--print-only: 一个文件都没改, 检查也没跑", channel='B')
         return 0
     elif already:
-        print("\n== §10.6 已记过这份日志, 不重复追加(幂等)")
+        runlog.emit('text', "\n== §10.6 已记过这份日志, 不重复追加(幂等)", channel='B')
     else:
         lines[last:last] = [new_row]
         with open(doc, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-        print("\n== 已追加一行到总纲 §10.6(%s)" % doc)
+        runlog.emit('text', "\n== 已追加一行到总纲 §10.6(%s)" % doc, channel='B')
 
     # ---- 本次判据汇总: 照抄日志里那一块, 由人写进结论 ----
-    print("\n== 子项 %s 本次的判据汇总(照抄日志同名块, 工具不代写结论) ==" % item)
+    runlog.emit('text', "\n== 子项 %s 本次的判据汇总(照抄日志同名块, 工具不代写结论) ==" % item, channel='B')
     for ln in info["summary"]:
-        print("     %s" % ln)
+        runlog.emit('text', "     %s" % ln, channel='B')
 
     if no_gates:
-        print("\n--no-gates: 检查没跑")
+        runlog.emit('text', "\n--no-gates: 检查没跑", channel='B')
         return 0
-    print("\n== 派生检查 ==")
+    runlog.emit('text', "\n== 派生检查 ==", channel='B')
     bad = []
     for nm, rc, tail in _run_gates():
-        print("   %-18s 退出码 %d  %s" % (nm, rc, "OK" if rc == 0 else "红"))
+        runlog.emit('text', "   %-18s 退出码 %d  %s" % (nm, rc, "OK" if rc == 0 else "红"), channel='B')
         if rc != 0:
             bad.append(nm)
             for ln in tail.splitlines():
-                print("        | %s" % ln)
+                runlog.emit('text', "        | %s" % ln, channel='B')
     if bad:
-        print("\n!! 有检查红了: %s —— 照上面那几行逐条看; 先分清是『仓里真不一致』还是"
-              "『这道检查自己没跑起来(路径/解释器)』" % ", ".join(bad))
+        runlog.emit('text', "\n!! 有检查红了: %s —— 照上面那几行逐条看; 先分清是『仓里真不一致』还是"
+              "『这道检查自己没跑起来(路径/解释器)』" % ", ".join(bad), channel='B')
         return 1
-    print("== 检查全绿 ==")
+    runlog.emit('text', "== 检查全绿 ==", channel='B')
     return 0
 
 

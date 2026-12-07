@@ -81,7 +81,7 @@ import tempfile
 # ---- 机器条件(= **这台机器**的事实) ----
 # **单一事实源在 `machine/` 装机卡带**(2026-09-11 收敛, 见 machine/env_check.py)。原先本文件与
 # breakpoint.py / probe.py 各抄一份, 换一台电脑要满仓找。方向: swdbg → common.machspec。
-from common import loglabel   # 字形(含调试行 `[调试] [探针] …`)的唯一定义处
+from common import runlog
 from common import machspec
 from common.probe_guard import ProbeBusyError, acquire
 from swdbg import probe_cmsis  # 只为 CMSIS-DAP 那一端的 backend 名
@@ -554,90 +554,90 @@ def main(argv=None):
 
     # 横幅先说"这台机器上该找哪一端"(卡带 `PROBE`), 再在 `[2/4]` 报**实际用的是哪一支** ——
     # 两支探针的现场长得不一样, 复盘时要一眼看得出这一趟底下是谁。
-    print("=" * 62)
-    print("管理芯调试状态恢复  (卡带 PROBE=%s, SPEED=%s kHz)"
-          % (machspec.get("PROBE") or "自动找两端", SPEED))
-    print("=" * 62)
+    runlog.emit("text", "=" * 62, channel='B')
+    runlog.emit("text", "管理芯调试状态恢复  (卡带 PROBE=%s, SPEED=%s kHz)"
+          % (machspec.get("PROBE") or "自动找两端", SPEED), channel='B')
+    runlog.emit("text", "=" * 62, channel='B')
 
     ok, d = release_debug(clean_stray=not args.keep_servers, check_only=args.check)
 
     if args.keep_servers:
-        print("[1/4] 按要求跳过进程清理")
+        runlog.emit("text", "[1/4] 按要求跳过进程清理", channel='B')
     elif d["stray"]:
-        print("[1/4] 发现残留调试进程(未强杀): %s" % ", ".join(d["stray"]))
+        runlog.emit("text", "[1/4] 发现残留调试进程(未强杀): %s" % ", ".join(d["stray"]), channel='B')
     else:
-        print("[1/4] 无残留调试进程")
+        runlog.emit("text", "[1/4] 无残留调试进程", channel='B')
 
     if d["fatal"] == "probe_busy":
-        print("[2/4] 探针正在被另一个会话占用，未执行恢复: %s" % d["reason"])
+        runlog.emit("text", "[2/4] 探针正在被另一个会话占用，未执行恢复: %s" % d["reason"], channel='B')
         return 1
     if d["fatal"] in ("no_probe", "no_machine"):
-        print("[2/4] %s" % d["reason"])
+        runlog.emit("text", "[2/4] %s" % d["reason"], channel='B')
         return 1
     if d["fatal"] == "jlink_failed":
-        print("[2/4] 连接失败: %s" % d["reason"])
+        runlog.emit("text", "[2/4] 连接失败: %s" % d["reason"], channel='B')
         return 1
     if d["fatal"] == "unreachable":
-        print("[2/4] %s" % d["reason"])
-        print("-" * 62)
+        runlog.emit("text", "[2/4] %s" % d["reason"], channel='B')
+        runlog.emit("text", "-" * 62, channel='B')
         for line in d["raw_tail"]:
-            print("   " + line)
+            runlog.emit("text", "   " + line, channel='B')
         return 1
     if d["fatal"] == "no_dhcsr":
-        print("[2/4] %s 原始输出尾部:" % d["reason"])
+        runlog.emit("text", "[2/4] %s 原始输出尾部:" % d["reason"], channel='B')
         for line in d["raw_tail"]:
-            print("   " + line)
+            runlog.emit("text", "   " + line, channel='B')
         return 1
 
-    print("[2/4] 探针 = %s 端 / %s" % (d["backend"], d["ident"]))
+    runlog.emit("text", "[2/4] 探针 = %s 端 / %s" % (d["backend"], d["ident"]), channel='B')
     # 探针**怎么选出来的**逐条记账 —— 来源格是 `[探针]`, 与 `[SWD]`(连上之后读了什么)分工不同:
     # 没有这一段的话, 日志里只剩上面那一行结论, 过程(枚举到几支、哪一支读 CPUID 证明了)不留痕。
     for _line in (d.get("probe_report") or []):
-        print("   %s" % loglabel.debug_line(loglabel.DEBUG_PROBE, _line))
+        runlog.emit("debug", source=runlog.DEBUG_PROBE, message=_line, channel='A')
 
-    print("[2/4] DHCSR = 0x%08X  ->  %s"
+    runlog.emit("text", "[2/4] DHCSR = 0x%08X  ->  %s"
           % (d["dhcsr_before"],
-             "核心处于 HALT(表不会应答串口)" if d["was_halted"] else "核心运行中(正常)"))
+             "核心处于 HALT(表不会应答串口)" if d["was_halted"] else "核心运行中(正常)"), channel='B')
     if d["stale_fpb"] or d["stale_dwt"]:
-        print("      调试单元里有残留: FPB %d 槽%s / DWT %d 槽%s"
+        runlog.emit("text", "      调试单元里有残留: FPB %d 槽%s / DWT %d 槽%s"
               % (len(d["stale_fpb"]),
                  ("(%s)" % ", ".join("0x%08X" % a for a in d["stale_fpb"])) if d["stale_fpb"] else "",
                  len(d["stale_dwt"]),
-                 ("(%s)" % ", ".join("0x%08X" % a for a in d["stale_dwt"])) if d["stale_dwt"] else ""))
+                 ("(%s)" % ", ".join("0x%08X" % a for a in d["stale_dwt"])) if d["stale_dwt"] else ""), channel='B')
 
     if not d["was_halted"] and not d["stale_fpb"] and not d["stale_dwt"]:
-        print("[3/4] 无需恢复")
-        print("[4/4] ✅ 核心已在运行、调试单元也是空的，串口应可正常收发")
+        runlog.emit("text", "[3/4] 无需恢复", channel='B')
+        runlog.emit("text", "[4/4] ✅ 核心已在运行、调试单元也是空的，串口应可正常收发", channel='B')
         return 0
 
     if args.check:
-        print("[3/4] --check 模式，跳过清调试单元 / go")
-        print("[4/4] ⚠️  %s" % d["reason"])
+        runlog.emit("text", "[3/4] --check 模式，跳过清调试单元 / go", channel='B')
+        runlog.emit("text", "[4/4] ⚠️  %s" % d["reason"], channel='B')
         return 1
 
     if not d["cleared_fpb"] and not d["cleared_dwt"]:
-        print("[3/4] %s" % d["reason"])          # 只为放行而来的一趟(核心 halt、单元本来就空)
+        runlog.emit("text", "[3/4] %s" % d["reason"], channel='B')          # 只为放行而来的一趟(核心 halt、单元本来就空)
         if not d["released"]:
             return 1
     else:
-        print("[3/4] 已清 %s 并发出 go"
+        runlog.emit("text", "[3/4] 已清 %s 并发出 go"
               % "、".join(x for x in (
                   ("FPB %d 槽" % len(d["stale_fpb"])) if d["cleared_fpb"] else "",
-                  ("DWT %d 槽" % len(d["stale_dwt"])) if d["cleared_dwt"] else "") if x))
+                  ("DWT %d 槽" % len(d["stale_dwt"])) if d["cleared_dwt"] else "") if x), channel='B')
 
     if d["dhcsr_after"] is None:
-        print("[4/4] ⚠️  %s" % d["reason"])
+        runlog.emit("text", "[4/4] ⚠️  %s" % d["reason"], channel='B')
         return 1
-    print("[4/4] 复核 DHCSR = 0x%08X  ->  %s | 调试单元: %s"
+    runlog.emit("text", "[4/4] 复核 DHCSR = 0x%08X  ->  %s | 调试单元: %s"
           % (d["dhcsr_after"], "运行中 ✅" if d["released"] else "仍 HALT ❌",
              "已空 ✅" if d["units_clear"] else
-             ("读不回来 ⚠️" if d["units_clear"] is None else "仍有残留 ❌")))
+             ("读不回来 ⚠️" if d["units_clear"] is None else "仍有残留 ❌")), channel='B')
     if not (d["released"] and d["units_clear"]):
-        print("      %s" % d["reason"])
+        runlog.emit("text", "      %s" % d["reason"], channel='B')
         return 1
-    print()
-    print("已恢复正常。建议接着跑一次串口冒烟确认:")
-    print("    cd 帧收发基础 && python -m application.services_debug.catalog smoke")
+    runlog.emit("text", channel='B')
+    runlog.emit("text", "已恢复正常。建议接着跑一次串口冒烟确认:", channel='B')
+    runlog.emit("text", "    cd 帧收发基础 && python -m application.services_debug.catalog smoke", channel='B')
     return 0
 
 

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """program —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from swdbg import breakpoint
 
 
@@ -96,7 +97,7 @@ def program_roundtrip(ser, wb=None, wb_waived=False, bp_rec=None, vars_rec=(), w
     返回 `(recs, details, scope)` —— **`scope is None` = 半途中止**(结构信号, 别让脚本去嗅文案)。
     **本函数不总结论** —— 判定只有 `common/judge.py` 一处。
     """
-    print("\n===== 5-6 编程事件: 写参 → Recd_Program 落库(断点看入参) + 无权限写被拒 =====")
+    runlog.emit("text", "\n===== 5-6 编程事件: 写参 → Recd_Program 落库(断点看入参) + 无权限写被拒 =====", channel='A')
     recs = []
 
     # 进厂内: 0x14 受控写的前提(Is_EnablePrg)。读记录同样受 Chk_SafeMode 管, 故这一步不是可选项。
@@ -104,29 +105,29 @@ def program_roundtrip(ser, wb=None, wb_waived=False, bp_rec=None, vars_rec=(), w
 
     def add(label, ok, why, crit=None, falsify=None, obs=judge.SERIAL, trig=None):
         recs.append(rec(label, ok, why, crit=crit, obs=obs, falsify=falsify, trig=trig))
-        print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+        runlog.emit("text", "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='A')
 
     fire = (wb or {}).get("fire")
     have_wb = fire is not None
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(对外行为可判, 『写库位置走到哪儿、入参是什么』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(对外行为可判, 『写库位置走到哪儿、入参是什么』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
     # ---- 基线 ----
     bd = read_billday(ser, wait=wait)
     if not bd:
         why = "读第1结算日无应答(d0 不可得)⇒ 写参的载体都没确认住, 中止"
-        print("   !! %s" % why)
+        runlog.emit("text", "   !! %s" % why, channel='A')
         return [rec("基线读取 ⇒ 中止", None, why, obs=judge.SERIAL)], [why], None
     d0 = bd[1]
     alt = d0 + 1 if d0 < 31 else d0 - 1
     t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     pre = read_event_row(ser, PROG_EVENT, 1, wait=wait)
     pre_sub = read_event_row(ser, PROG_EVENT_SUB, 1, wait=wait)
-    print("   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
-          % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")))
+    runlog.emit("text", "   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
+          % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")), channel='A')
 
     r_rec = None
     w_res = {}                          # 触发帧(写 alt)的 verdict —— 写没写成功决定 ① ② 能不能判
@@ -189,8 +190,8 @@ def program_roundtrip(ser, wb=None, wb_waived=False, bp_rec=None, vars_rec=(), w
         w2, _n2 = write_billday(ser, d0, wait=wait)
         v2 = read_billday(ser, wait=wait)
         ok_back = bool(v2 and v2[1] == d0)
-        print("   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
-              % (d0, w2, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"))
+        runlog.emit("text", "   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
+              % (d0, w2, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"), channel='A')
         if not ok_back:
             recs.append(rec("结算日写回 d0 未确认", False,
                             "写回应答=%s / 读回=%s —— 表可能留在 alt=%s 号上, 需人工核"
@@ -203,8 +204,8 @@ def program_roundtrip(ser, wb=None, wb_waived=False, bp_rec=None, vars_rec=(), w
     #   `hit` 在 `record()` 里就被拿去定 `ok` 并折进 `detail` 了(5-3 判据② 因此吃过一次假 FAIL)。
     _vals = (r_rec or {}).get("vars") or (r_rec or {}).get("at_vals") or {}
     if r_rec is not None:
-        print("      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")))
-        print("      停时读到: %s" % _vals)
+        runlog.emit("text", "      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % _vals, channel='A')
         recs.append(r_rec)
         # `fire_hit` 没停到时 `vars` 是空的 ⇒ ④ 也记"没做成", 不冒充成"入参为空"。
         _nonnull = (all(nn(v) for v in _vals.values()) if _vals else None)
@@ -256,8 +257,8 @@ def program_roundtrip(ser, wb=None, wb_waived=False, bp_rec=None, vars_rec=(), w
     n_fail = sum(1 for r in recs if r["ok"] is False)
     n_tbd = sum(1 for r in recs if r["ok"] is None)
     scope = "黑盒+白盒" if have_wb else ("仅黑盒(用户指定)" if wb_waived else "仅黑盒(本次无调试会话)")
-    print("===== 5-6 编程事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
-          % (len(recs), n_fail, n_tbd, scope))
+    runlog.emit("text", "===== 5-6 编程事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
+          % (len(recs), n_fail, n_tbd, scope), channel='A')
     details = ["%s: %s" % (r["name"], r["detail"]) for r in recs]
     if not have_wb:
         details.append("未做: 断点观测(白盒) —— %s; 要证『写库位置走到 Recd_Program 且入参非空』"
@@ -372,36 +373,36 @@ def prog_auth_roundtrip(ser, wb=None, wb_waived=False, bp_deny=PROG_DENY_BP, var
     返回 `(recs, details, scope)` —— **`scope is None` = 半途中止**(结构信号, 别让脚本去嗅文案)。
     **本函数不总结论** —— 判定只有 `common/judge.py` 一处。
     """
-    print("\n===== 16-1 参数设置权限: 厂外写被拒(停拒绝点) + 厂内写落记录 + 软件标识 =====")
+    runlog.emit("text", "\n===== 16-1 参数设置权限: 厂外写被拒(停拒绝点) + 厂内写落记录 + 软件标识 =====", channel='A')
     recs = []
 
     def add(label, ok, why, crit=None, falsify=None, obs=judge.SERIAL, trig=None):
         recs.append(rec(label, ok, why, crit=crit, obs=obs, falsify=falsify, trig=trig))
-        print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+        runlog.emit("text", "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='A')
 
     fire = (wb or {}).get("fire")
     no_hit = (wb or {}).get("no_hit")
     have_wb = fire is not None
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(对外行为可判, 『停在哪个拒绝点 / 写库位置走没走到』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(对外行为可判, 『停在哪个拒绝点 / 写库位置走没走到』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
     # ---- 0. 进厂内读基线: 记录读回受 Chk_SafeMode 管, 厂外读一律被 DAR=20 打回 ----
     app_ops.decoded(Meter.attach(ser).enter_factory())
     bd = read_billday(ser, wait=wait)
     if not bd:
         why = "读第1结算日无应答(d0 不可得)⇒ 写参的载体都没确认住, 中止"
-        print("   !! %s" % why)
+        runlog.emit("text", "   !! %s" % why, channel='A')
         return [rec("基线读取 ⇒ 中止", None, why, obs=judge.SERIAL)], [why], None
     d0 = bd[1]
     alt = d0 + 1 if d0 < 31 else d0 - 1
     t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     pre = read_event_row(ser, PROG_EVENT, 1, wait=wait)
     pre_sub = read_event_row(ser, PROG_EVENT_SUB, 1, wait=wait)
-    print("   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
-          % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")))
+    runlog.emit("text", "   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
+          % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")), channel='A')
 
     w_free = {}
     try:
@@ -424,8 +425,8 @@ def prog_auth_roundtrip(ser, wb=None, wb_waived=False, bp_deny=PROG_DENY_BP, var
                                       % (alt, breakpoint.text(bp_deny)),
                                 vars=tuple(vars_deny))
                 hit_ok = (deny_rec or {}).get("ok") is True
-                print("      断[B] 记录: ok=%s | %s" % ((deny_rec or {}).get("ok"),
-                                                        (deny_rec or {}).get("detail")))
+                runlog.emit("text", "      断[B] 记录: ok=%s | %s" % ((deny_rec or {}).get("ok"),
+                                                        (deny_rec or {}).get("detail")), channel='A')
                 recs.append(deny_rec)     # crit=None: 只进日志; 判据在下面按"停到"+"被拒"一起认
             else:
                 write_free1()
@@ -501,11 +502,11 @@ def prog_auth_roundtrip(ser, wb=None, wb_waived=False, bp_deny=PROG_DENY_BP, var
                 "本次无调试会话 ⇒ 断点观测这一次没做成", crit="④", obs=judge.DEBUG,
                 falsify="不做这一次时无从判 —— 本记录不作为固件证据")
         if r_rec is not None:
-            print("      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")))
+            runlog.emit("text", "      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")), channel='A')
             # ⚠ 不读 `r_rec["hit"]`: judge 的 record 只有七键, `hit` 在 `record()` 里就被拿去定
             #   `ok` 并折进 `detail` 了(5-3 判据② 因此吃过一次假 FAIL)。
             _vals = r_rec.get("vars") or r_rec.get("at_vals") or {}
-            print("      停时读到: %s" % _vals)
+            runlog.emit("text", "      停时读到: %s" % _vals, channel='A')
             recs.append(r_rec)           # crit=None: 判据在下面按同一份读数认领
             hit3 = (r_rec.get("ok") is True)
             add("厂内写参停在写库位置 %s" % breakpoint.text(bp_rec),
@@ -535,8 +536,8 @@ def prog_auth_roundtrip(ser, wb=None, wb_waived=False, bp_deny=PROG_DENY_BP, var
         w2, _n2 = write_billday(ser, d0, wait=wait)
         v2 = read_billday(ser, wait=wait)
         ok_back = bool(v2 and v2[1] == d0)
-        print("   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
-              % (d0, w2, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"))
+        runlog.emit("text", "   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
+              % (d0, w2, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"), channel='A')
         if not ok_back:
             recs.append(rec("结算日写回 d0 未确认", False,
                             "写回应答=%s / 读回=%s —— 表可能留在 alt=%s 号上, 需人工核"
@@ -554,13 +555,13 @@ def prog_auth_roundtrip(ser, wb=None, wb_waived=False, bp_deny=PROG_DENY_BP, var
         if sv is not None else "没读回(或形态对不上两种封装)⇒ 本条没做成",
         crit="⑥",
         falsify="固件返回的版本串与本机发布标识不一致(填错/截断/取自别的区)⇒ 逐字节不等")
-    print("   (读版本时表钟=%s)" % tsv)
+    runlog.emit("text", "   (读版本时表钟=%s)" % tsv, channel='A')
 
     n_fail = sum(1 for r in recs if r["ok"] is False)
     n_tbd = sum(1 for r in recs if r["ok"] is None)
     scope = "黑盒+白盒" if have_wb else ("仅黑盒(用户指定)" if wb_waived else "仅黑盒(本次无调试会话)")
-    print("===== 16-1 参数设置权限: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
-          % (len(recs), n_fail, n_tbd, scope))
+    runlog.emit("text", "===== 16-1 参数设置权限: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
+          % (len(recs), n_fail, n_tbd, scope), channel='A')
     details = ["%s: %s" % (r["name"], r["detail"]) for r in recs]
     details.append("台面态: 起于厂外 → 厂外写两趟(均被拒) → 回厂内读回 → 厂内写 alt → 复原 d0 → **收尾交回厂外**")
     if not have_wb:

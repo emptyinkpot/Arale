@@ -37,11 +37,13 @@ import time
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isdir(os.path.join(_ROOT, "src")) and os.path.dirname(_ROOT) != _ROOT:
     _ROOT = os.path.dirname(_ROOT)
+from common import runlog
+
 from application import operations as app_ops, meter as app_clocks
 from application.meter import Meter
 from application.services_debug import catalog                  # 现有命令目录业务入口
 from application import freezes
-from meterlib import watch                     # AA80 只读观察簇(WatchBank): 一条独立通路, 独立成文件
+from application.services_debug import watch                     # AA80 只读观察簇(WatchBank): 一条独立通路, 独立成文件
 from common import profile              # 卡带取用入口: 用例数据层的位置由卡带声明
 
 
@@ -174,14 +176,14 @@ def run(case_id, wait=3.0):
     data = load()
     case = case_of(data, case_id)
     if not case:
-        print("无 case %r(用 list 看可用 id)" % case_id)
+        runlog.emit('text', "无 case %r(用 list 看可用 id)" % case_id, channel='B')
         return 3
     if case["status"] != "ready":
-        print("== %s | %s ==\n状态=%s 未接线, 不可 run。挂起原因: %s\n(该类项去 anchors 看待打点清单)"
-              % (case["id"], case["name"], case["status"], case.get("pending_reason", "无")))
+        runlog.emit('text', "== %s | %s ==\n状态=%s 未接线, 不可 run。挂起原因: %s\n(该类项去 anchors 看待打点清单)"
+              % (case["id"], case["name"], case["status"], case.get("pending_reason", "无")), channel='B')
         return 3
     name = "%s | %s" % (case["id"], case["name"])
-    print("\n########## %s [class=%s] ##########" % (name, case["class"]))
+    runlog.emit('text', "\n########## %s [class=%s] ##########" % (name, case["class"]), channel='B')
 
     bks = build_banks(data, case.get("banks", []))
     readers_pre = [dict(r, name=r["rec"] + "@pre") for r in case.get("readers_pre", [])]
@@ -195,12 +197,12 @@ def run(case_id, wait=3.0):
         ser = open_com()
         if case.get("factory"):
             v = app_ops.decoded(Meter.attach(ser).enter_factory())
-            print("前置 645.factory -> %s" % v)
+            runlog.emit('text', "前置 645.factory -> %s" % v, channel='B')
         # 1) 动作前快照 + 前置读回
         pre_shots = {}
         for n, bk in bks:
             pre_shots[n] = bk.snapshot(ser, quiet=True, wait=wait)
-            print("[观察前] %s: %s" % (n, watch.WatchBank.fmt_shot(pre_shots[n])))
+            runlog.emit('text', "[观察前] %s: %s" % (n, watch.WatchBank.fmt_shot(pre_shots[n])), channel='B')
         pre_recs = {}
         for rp in readers_pre:
             pre_recs[rp["rec"]] = run_reader(data, ser, rp)
@@ -211,22 +213,22 @@ def run(case_id, wait=3.0):
                 res = catalog.send(a["send"], wait=wait, ser_shared=ser)
                 send_worst = _worse(send_worst, res["verdict"])
                 if a.get("note"):
-                    print("  注: %s" % a["note"])
+                    runlog.emit('text', "  注: %s" % a["note"], channel='B')
             elif "wait_s" in a:
                 time.sleep(float(a["wait_s"]))
                 if a.get("note"):
-                    print("  等 %ss: %s" % (a["wait_s"], a["note"]))
+                    runlog.emit('text', "  等 %ss: %s" % (a["wait_s"], a["note"]), channel='B')
             elif "semantic" in a:
                 v, why = dispatch_semantic(data, ser, a, wait)
                 send_worst = _worse(send_worst, v)
-                print("  语义 %s -> %s %s" % (a["semantic"], v, why))
+                runlog.emit('text', "  语义 %s -> %s %s" % (a["semantic"], v, why), channel='B')
             elif "note" in a:
-                print("  (说明) %s" % a["note"])
+                runlog.emit('text', "  (说明) %s" % a["note"], channel='B')
         # 3) 动作后快照 + 后置读回
         post_shots = {}
         for n, bk in bks:
             post_shots[n] = bk.snapshot(ser, quiet=True, wait=wait)
-            print("[观察后] %s: %s" % (n, watch.WatchBank.fmt_shot(post_shots[n])))
+            runlog.emit('text', "[观察后] %s: %s" % (n, watch.WatchBank.fmt_shot(post_shots[n])), channel='B')
         post_recs = {}
         for rp in readers_post:
             post_recs[rp["rec"]] = run_reader(data, ser, rp)
@@ -237,14 +239,14 @@ def run(case_id, wait=3.0):
             for op in checks:
                 ok, why = _eval_check(op, pre_shots, post_shots, pre_recs, post_recs)
                 allpass &= ok
-                print("[判据] %-4s %s" % ("PASS" if ok else "FAIL", why))
+                runlog.emit('text', "[判据] %-4s %s" % ("PASS" if ok else "FAIL", why), channel='B')
             verdict = "PASS" if allpass else "FAIL"
         else:
             verdict = send_worst           # 无显式判据 -> 以动作步 verdict 汇总统
-        print("----\nRESULT: %s\n判过口径: %s" % (verdict, case.get("pass", "")))
+        runlog.emit('text', "----\nRESULT: %s\n判过口径: %s" % (verdict, case.get("pass", "")), channel='B')
         return _EXIT[verdict]
     except Exception as e:
-        print("run %s 异常: %r" % (case_id, e))
+        runlog.emit('text', "run %s 异常: %r" % (case_id, e), channel='B')
         return 1
     finally:
         if ser is not None:
@@ -275,34 +277,33 @@ def anchors_pending(data=None):
 
 
 # ============================ CLI ============================
-# 控制台 UTF-8 单点(原先本文件内联一份, 2026-09-10 收敛到 common/console.py;
-# 别名保原调用点 `_ensure_utf8_stdout()` 一字不改)
-from common.console import ensure_utf8_stdout
+# 控制台 UTF-8 编码统一由 common/runlog.py 提供。
+from common.runlog import ensure_utf8_stdout
 
 
 def _p(args):
     data = load()
     if args.cmd == "list":
-        print("== cases71(自动化目标 27 = A5+B22) ==")
+        runlog.emit('text', "== cases71(自动化目标 27 = A5+B22) ==", channel='B')
         for c in data.get("cases", []):
-            print("  %-5s %-28s [%-7s][class %s] %s" % (
+            runlog.emit('text', "  %-5s %-28s [%-7s][class %s] %s" % (
                 c["id"], c["name"], c["status"], c["class"],
-                "" if c["status"] == "ready" else "→ " + (c.get("pending_reason") or "")[:66]))
-        print("\nX 不测/排除共 %d 条、16-3 特殊(整包升级)见 excluded/special 段(供开发复盘)"
-              % len(data.get("excluded", [])))
+                "" if c["status"] == "ready" else "→ " + (c.get("pending_reason") or "")[:66]), channel='B')
+        runlog.emit('text', "\nX 不测/排除共 %d 条、16-3 特殊(整包升级)见 excluded/special 段(供开发复盘)"
+              % len(data.get("excluded", [])), channel='B')
     elif args.cmd == "show":
         c = case_of(data, args.id)
         if not c:
-            print("无 case %r" % args.id)
+            runlog.emit('text', "无 case %r" % args.id, channel='B')
             return 3
-        print(json.dumps(c, ensure_ascii=False, indent=2))
+        runlog.emit('text', json.dumps(c, ensure_ascii=False, indent=2), channel='B')
     elif args.cmd == "run":
         return run(args.id, wait=args.wait)
     elif args.cmd == "anchors":
-        print("== 待打点/待接线断点 ==")
+        runlog.emit('text', "== 待打点/待接线断点 ==", channel='B')
         for ln in anchors_pending(data):
-            print("  " + ln)
-        print("\n打完点把 CASE.banks/readers 填上、状态置 ready。")
+            runlog.emit('text', "  " + ln, channel='B')
+        runlog.emit('text', "\n打完点把 CASE.banks/readers 填上、状态置 ready。", channel='B')
     return 0
 
 

@@ -8,15 +8,15 @@
 
     头**打了两遍**, 而且收帧那一行也写着"发送"。根因: 有 9 处调用点把
     `"[发送→管理芯] 645 读费率参量 …"` 整串当成**功能名**传进去(`head=`/`what=`),
-    而 `loglabel` 又按字段加了一次头。
+    而 `runlog` 又按字段加了一次头。
     这不是"手滑", 是**两条通道说同一件事**——字段(`proto`/`peer`)一条, 自由文本一条。
     两条通道必然打架, 而且自由文本那条永远赢(它后到、原样拼接)。所以这 9 处改对**不算修好**:
     第 10 处照样写得出来, 而且写出来的东西**看着完全合理**。
 
 **判据(四条, 全部针对 `head=`/`what=`/`name=` 这类"功能名"实参)**
     ① 以 `[` 开头                        —— 这是"头的形状"
-    ② 含 `→管理芯` / `←管理芯` / `→计量芯` / `←计量芯`  —— 方向格是 loglabel 出的
-    ③ 以 `645` / `698` / `AA80` 开头      —— 协议格是帧自己的属性(`loglabel.Frame`)
+    ② 含 `→管理芯` / `←管理芯` / `→计量芯` / `←计量芯`  —— 方向格是 runlog 出的
+    ③ 以 `645` / `698` / `AA80` 开头      —— 协议格是帧自己的属性(`frame_types.Frame`)
     ④ 含 `[645]` / `[698]` / `[AA80]`     —— 同上, 换个写法也一样
     ⑤ 表达式里取了 `["id"]`               —— 帧 id 拼进功能名(如 `"%s | %s" % (s["id"], s["name"])`)
                                             这一条**静态看不出协议词**, 只能按结构抓: 帧 id 第一位
@@ -41,14 +41,13 @@ _SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
 # 这些关键字实参, 装的是**给人读的功能名**
 NAME_KWARGS = {"what", "head", "name"}
 
-# 这些函数, **第一个位置实参**也是功能名(`_opout(head, frame, res, …)`)
-NAME_FIRST_ARG = {"_opout"}
-
 # 头里那几个词 —— 用了词表常量表达, 免得这里写第二份
 _DIRS = ("→管理芯", "←管理芯", "→计量芯", "←计量芯")
 _GRID = ("[645]", "[698]", "[AA80]")
 _PROTOS = ("645", "698", "AA80")
 
+
+from common import runlog
 
 def _strings(node):
     """把一个实参表达式里**所有**字符串常量摘出来(含 `%` 右值、相邻拼接、f-string 的字面段)。
@@ -124,17 +123,10 @@ def check_source(path, text):
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        fn = node.func
-        name = fn.id if isinstance(fn, ast.Name) else (
-            fn.attr if isinstance(fn, ast.Attribute) else None)
-
         args = []
         for kw in node.keywords:
             if kw.arg in NAME_KWARGS:
                 args.append((kw.value.lineno, kw.value))
-        if name in NAME_FIRST_ARG and node.args:
-            args.append((node.args[0].lineno, node.args[0]))
-
         for lineno, val in args:
             hit = False
             for s in _strings(val):
@@ -159,7 +151,7 @@ def selftest():
     bad = (
         'def f():\n'
         '    head = "[发送→管理芯] 645 读费率参量 年时区数(zone, DI 04000201)"\n'
-        '    _opout(head, None, "x")\n'
+        '    runlog.emit("operation", name=head, frame=None, detail="x")\n'
         '    g(what="[645] 读表钟")\n'
         '    h(what="698 Set 写 400C0204")\n'
         '    k(name="读表钟 →管理芯")\n'
@@ -169,23 +161,23 @@ def selftest():
     # 5 处, 行 2 = `head` 的**赋值行**(不是调用行 3), 4/5/6 = 三个字面量实参, 7 = 拼了帧 id
     lines = sorted(h[0] for h in hits)
     if len(hits) != 5 or lines != [2, 4, 5, 6, 7]:
-        print("SELFTEST FAIL: 反例应报 5 处(行 2/4/5/6/7), 实报 %r" % (hits,))
+        runlog.emit('text', "SELFTEST FAIL: 反例应报 5 处(行 2/4/5/6/7), 实报 %r" % (hits,), channel='B')
         return False
 
     good = (
         'def f():\n'
         '    head = "读费率参量 年时区数(zone, DI 04000201)"\n'
-        '    _opout(head, frame, "值[1B]=01")\n'
+        '    runlog.emit("operation", name=head, frame=frame, detail="值[1B]=01")\n'
         '    g(what="直读 RAM g_RateNo(=0x20009088-基址)  [基线]")\n'
         '    h(what="读 DI %s" % di)\n'
         '    k(name=None)\n'
     )
     hits = check_source("<正例>", good)
     if hits:
-        print("SELFTEST FAIL: 干净的写法被误报: %r" % (hits,))
+        runlog.emit('text', "SELFTEST FAIL: 干净的写法被误报: %r" % (hits,), channel='B')
         return False
 
-    print("SELFTEST _check_loghead: ALL PASS")
+    runlog.emit('text', "SELFTEST _check_loghead: ALL PASS", channel='B')
     return True
 
 
@@ -206,14 +198,14 @@ def main(argv):
             try:
                 hits = check_source(p, text)
             except SyntaxError as e:
-                print("!! 读不动(语法错) %s: %s" % (p, e))
+                runlog.emit('text', "!! 读不动(语法错) %s: %s" % (p, e), channel='B')
                 nh += 1
                 continue
             for lineno, why, s, note in hits:
                 nh += 1
-                print("%s:%d  %s%s  <-  %r" % (os.path.relpath(p, root), lineno, why, note, s))
-    print("LOGHEAD CHECK: %s (%d 个 .py, %d 处)"
-          % ("OK" if nh == 0 else "有 %d 处头写在了调用点" % nh, nf, nh))
+                runlog.emit('text', "%s:%d  %s%s  <-  %r" % (os.path.relpath(p, root), lineno, why, note, s), channel='B')
+    runlog.emit('text', "LOGHEAD CHECK: %s (%d 个 .py, %d 处)"
+          % ("OK" if nh == 0 else "有 %d 处头写在了调用点" % nh, nf, nh), channel='B')
     return 0 if nh == 0 else 1
 
 

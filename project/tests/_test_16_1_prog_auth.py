@@ -1,3 +1,5 @@
+from common import runlog
+
 from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
 """在证什么: 厂外写第1结算日 == 被权限判定打回 —— 停在写参量的**拒绝点** `DLT645App.c:1548`
@@ -51,7 +53,7 @@ ENTRIES_ALL = (
 def _add(J, label, ok, why, crit, obs=judge.SERIAL, falsify=None, trig=None):
     """记一条判据 + 打一行三态(`falsify` 逐条给 —— 同一个 crit 的两个通道答的假条件不同)。"""
     J.add(label, ok, why, crit=crit, obs=obs, falsify=falsify, trig=trig)
-    print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+    runlog.emit('text', "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='B')
 
 
 def _stop_unproven(ctx, why):
@@ -73,7 +75,7 @@ def part_auth(ctx):
       其后串口全哑"的来源。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n===== 16-1 参数设置权限: 厂外写被拒(停拒绝点) + 厂内写落记录 + 软件标识 =====")
+    runlog.emit('text', "\n===== 16-1 参数设置权限: 厂外写被拒(停拒绝点) + 厂内写落记录 + 软件标识 =====", channel='B')
 
     ctx.session()
     if ctx.g is not None:
@@ -83,12 +85,12 @@ def part_auth(ctx):
     have_wb = g is not None
     if not have_wb:
         if ctx.waived:
-            print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
-                  "(J 列须记明本次范围)")
+            runlog.emit('text', "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
+                  "(J 列须记明本次范围)", channel='B')
         else:
-            print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+            runlog.emit('text', "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
                   "(对外行为可判, 『停在哪个拒绝点 / 写库位置走没走到』未取证 —— "
-                  "见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+                  "见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='B')
 
     # ---- 0. 进厂内读基线: 记录读回受 Chk_SafeMode 管, 厂外读一律被 DAR=20 打回 ----
     ctx.enter_factory()
@@ -100,8 +102,8 @@ def part_auth(ctx):
     t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     pre = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT, 1, wait=WAIT)
     pre_sub = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT_SUB, 1, wait=WAIT)
-    print("   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
-          % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")))
+    runlog.emit('text', "   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | 编程 最新一条=%s 结算日编程 最新一条=%s"
+          % (t0, d0, alt, (pre or {}).get("ts"), (pre_sub or {}).get("ts")), channel='B')
 
     w_free = {}
     try:
@@ -128,8 +130,8 @@ def part_auth(ctx):
                     g, ("DLT645App.c", 1548), write_free1, vars=("pFrame",),
                     label="断[B] 厂外写第1结算日=%d → 权限拒绝点 %s"
                           % (alt, breakpoint.text(("DLT645App.c", 1548))))
-                print("      断[B] 记录: ok=%s | %s" % ((deny_rec or {}).get("ok"),
-                                                        (deny_rec or {}).get("detail")))
+                runlog.emit('text', "      断[B] 记录: ok=%s | %s" % ((deny_rec or {}).get("ok"),
+                                                        (deny_rec or {}).get("detail")), channel='B')
                 # crit=None: 只进日志; 判据在下面按"停到"+"被拒"一起认
                 J.extend([deny_rec])
             else:
@@ -207,11 +209,11 @@ def part_auth(ctx):
                  "本次无调试会话 ⇒ 断点观测这一次没做成", crit="④", obs=judge.DEBUG,
                  falsify="不做这一次时无从判 —— 本记录不作为固件证据")
         if r_rec is not None:
-            print("      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")))
+            runlog.emit('text', "      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")), channel='B')
             # ⚠ 不读 `r_rec["hit"]`: judge 的 record 只有七键, `hit` 在 `record()` 里就被拿去定
             #   `ok` 并折进 `detail` 了(5-3 判据② 因此吃过一次假 FAIL)。
             _vals = r_rec.get("vars") or r_rec.get("at_vals") or {}
-            print("      停时读到: %s" % _vals)
+            runlog.emit('text', "      停时读到: %s" % _vals, channel='B')
             J.extend([r_rec])            # crit=None: 判据在下面按同一份读数认领
             hit3 = (r_rec.get("ok") is True)
             _add(J, "厂内写参停在写库位置 %s:%d" % ("TaskRecord.c", 824),
@@ -244,8 +246,8 @@ def part_auth(ctx):
         w2, _n2 = commands.write_billday(ser, d0, wait=WAIT)
         v2 = commands.read_billday(ser, wait=WAIT)
         ok_back = bool(v2 and v2[1] == d0)
-        print("   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
-              % (d0, w2, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"))
+        runlog.emit('text', "   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
+              % (d0, w2, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"), channel='B')
         if not ok_back:
             _add(J, "结算日写回 d0 未确认", False,
                  "写回应答=%s / 读回=%s —— 表可能留在 alt=%s 号上, 需人工核"
@@ -264,7 +266,7 @@ def part_auth(ctx):
          if sv is not None else "没读回(或形态对不上两种封装)⇒ 本条没做成",
          crit="⑥",
          falsify="固件返回的版本串与本机发布标识不一致(填错/截断/取自别的区)⇒ 逐字节不等")
-    print("   (读版本时表钟=%s)" % tsv)
+    runlog.emit('text', "   (读版本时表钟=%s)" % tsv, channel='B')
 
 
 def _banner():

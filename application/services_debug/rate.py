@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """rate —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from application.debug.observations import direct_trigger
 from application.debug.observations import report_trigger
 from common.gdbvalue import gdb_ints
@@ -869,10 +870,10 @@ def rate_para_roundtrip(ser, date, rate_n, trig=None, bp=None, wb_waived=False,
     # 有会话看 `at`(当场挂/用完撤)或 `no`(调用方预先挂好)任一个在。
     wb = bool((bp or {}).get("no") or (bp or {}).get("at"))
     if not wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(判过的只是对外行为, 内部指令路径未取证 —— 见 direct_trigger 与 CLAUDE.md)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(判过的只是对外行为, 内部指令路径未取证 —— 见 direct_trigger 与 CLAUDE.md)", channel='A')
     elif not wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(内部指令路径未取证)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(内部指令路径未取证)", channel='A')
 
     # ---- 前置: 读当前配置(费率参数 + 生效时段表号 + 那张表的内容) ----
     orig = read_rate_para(ser, wait=wait)

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """events —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.gdbvalue import gb1
 from common.gdbvalue import gdb_bytes
 from common.gdbvalue import gdb_ints
@@ -504,10 +505,10 @@ def read_overload_rows(ser, positions=(1, 2, 3), code=EVENT_CODE_OVERLOAD, name=
             # ⚠ 四种"读不出"必须分清(5-3 实踩的同一处): DAR 打回 / **记录区为空** / 解不出行 / 静默。
             #   混成一句会把**固件状态错**说成"表里没记录", 也会把"基线本来就没有记录"说成"读不回来"。
             if row is None:
-                print("   [读回] %s pos%d: %s" % (name, p, _rec_none_reason(ud, name)))
+                runlog.emit("text", "   [读回] %s pos%d: %s" % (name, p, _rec_none_reason(ud, name)), channel='A')
             else:
-                print("   [读回] %s pos%d: 序号=%s 发生=%s 结束=%s"
-                      % (name, p, row["seq"], row["t_start"] or "-", row["t_end"] or "(未结束)"))
+                runlog.emit("text", "   [读回] %s pos%d: 序号=%s 发生=%s 结束=%s"
+                      % (name, p, row["seq"], row["t_start"] or "-", row["t_end"] or "(未结束)"), channel='A')
     return out
 
 
@@ -644,7 +645,7 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
     """
     _name, _idx = spec["name"], spec["idx"]
     _txt = spec.get("idx_txt") or ("索引 %d" % _idx)
-    print("\n===== %s事件: 稳态对照 → 自然去抖发生 → 恢复 → 跳时发生/恢复 → 698 读回 =====" % _name)
+    runlog.emit("text", "\n===== %s事件: 稳态对照 → 自然去抖发生 → 恢复 → 跳时发生/恢复 → 698 读回 =====" % _name, channel='A')
     # ---- 记录区容量: 先摆出来。这一段是"落库那条路通不通"的**前提**, 排在所有段之前 ----
     # 容量 0 = 这个口被屏蔽: 存不进也读不出, 但帧侧照样报得出这个 OI(所以读回是"空区"不是报错)。
     # 不先说清的话, 后面那一串"没命中写库口 / 读回为空"会被读成固件不落库 —— 那是**归错人**。
@@ -652,16 +653,16 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
     if _rq is not None:
         _rq_txt = spec.get("rec_quota_txt") or "容量宏"
         if _rq == 0:
-            print("   !! 本台『%s』的**记录区容量 = 0**(%s) ⇒ 这条事件在本固件上**一条都落不了库**:" % (_name, _rq_txt))
-            print("      `Read_RecdData`(RecdData.c:448-455)第一段就 `return FALSE` **且一个字节都不写 pBuff**;")
-            print("      `Write_RecdData` 同样出不去 ⇒ 后面『写库口没命中 / 698 读回为空』是**这个原因**, ")
-            print("      不是固件把判据算错了。⚠ 连带一处在 :3610:`Recd_OverLoad` 不查 Read_RecdData 的返回值, ")
-            print("      :3611 的守卫拿**未初始化的 buff**(95 字节局部数组)判『有头无尾』⇒ 何时早退看栈上残留。")
-            print("      判据里**判据那一半**(功率过门槛/去抖/调用点)照样证得了; 『落一定落着库』那半边要先把")
-            print("      %s 改成非 0 再编一版固件。" % _rq_txt)
+            runlog.emit("text", "   !! 本台『%s』的**记录区容量 = 0**(%s) ⇒ 这条事件在本固件上**一条都落不了库**:" % (_name, _rq_txt), channel='A')
+            runlog.emit("text", "      `Read_RecdData`(RecdData.c:448-455)第一段就 `return FALSE` **且一个字节都不写 pBuff**;", channel='A')
+            runlog.emit("text", "      `Write_RecdData` 同样出不去 ⇒ 后面『写库口没命中 / 698 读回为空』是**这个原因**, ", channel='A')
+            runlog.emit("text", "      不是固件把判据算错了。⚠ 连带一处在 :3610:`Recd_OverLoad` 不查 Read_RecdData 的返回值, ", channel='A')
+            runlog.emit("text", "      :3611 的守卫拿**未初始化的 buff**(95 字节局部数组)判『有头无尾』⇒ 何时早退看栈上残留。", channel='A')
+            runlog.emit("text", "      判据里**判据那一半**(功率过门槛/去抖/调用点)照样证得了; 『落一定落着库』那半边要先把", channel='A')
+            runlog.emit("text", "      %s 改成非 0 再编一版固件。" % _rq_txt, channel='A')
         else:
-            print("   记录区容量: %s = %d 条 ⇒ 落库那条路**有位置可落**(不等于能落对 —— 那是下面各段的事)"
-                  % (_rq_txt, _rq))
+            runlog.emit("text", "   记录区容量: %s = %d 条 ⇒ 落库那条路**有位置可落**(不等于能落对 —— 那是下面各段的事)"
+                  % (_rq_txt, _rq), channel='A')
     recs = []
 
     def reads(ser_, positions=(1, 2, 3), **kw):
@@ -674,7 +675,7 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
     def add(label, ok, why, crit=None, falsify=None, obs=judge.SERIAL):
         """`ok` 三态: True 达成 / False 观察到不对 / **None 没做成**(没命中、没读到)。"""
         recs.append(rec(label, ok, why, crit=crit, obs=obs, falsify=falsify))
-        print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+        runlog.emit("text", "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='A')
 
     # 断点观测接线: 没有会话时两次注入全不做(注入没有可降级的黑盒替身), 但**要说全**。
     wb = wb or {}
@@ -697,16 +698,16 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
             return hold(at, assigns, EVT_LAND_TICKS, at_vars=judge_vars, watch=watch,
                         watch_vars=watch_vars_, watch_timeout=EVT_HOLD_WATCH,
                         budget=max(jump_timeout, EVT_HOLD_BUDGET), label=label)
-        print("      !! 本次没给 `hold`(逐拍重注)⇒ 这四段回退到单次注入; 而单次注入的 "
+        runlog.emit("text", "      !! 本次没给 `hold`(逐拍重注)⇒ 这四段回退到单次注入; 而单次注入的 "
               "`g_EventTmr[idx]` 会被 `:2004` 在同一趟里原样清掉 ⇒ 到不了写库口时**分不清**"
-              "是固件没走那条路, 还是这一次注入刚好被清掉 —— 那不是固件没落库的证据。")
+              "是固件没走那条路, 还是这一次注入刚好被清掉 —— 那不是固件没落库的证据。", channel='A')
         return inj(at, assigns, watch=watch, watch_vars=watch_vars_, at_vars=judge_vars,
                    timeout=jump_timeout, label=label)
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(对外行为可判, 内部指令路径 / 去抖秒数 / 电量快照未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(对外行为可判, 内部指令路径 / 去抖秒数 / 电量快照未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
     # ---- 基线 ----
     # ⚠ **空记录区是合规的起点, 不是故障** —— 一块从没发生过过载的台面本来就一条都没有。
@@ -725,15 +726,15 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                                          chip=None, wait=wait) if t0 else (None, "表钟读不出")
     if not t0 or _bwhy is not None:
         why = "%s(表钟=%s)" % (_bwhy or "基线无对照", t0)
-        print("   !! %s" % why)
+        runlog.emit("text", "   !! %s" % why, channel='A')
         return [rec("基线读取 ⇒ 中止", None, why, obs=judge.SERIAL)], [why], None
     _b0 = rows0.get(1)
     if _b0 is None:
-        print("   基线: 表钟=%s | %s记录区**为空**(0 条)⇒ 这是干净起点, 第 1 条将由本次「发生」写下"
-              " (seq0=0, 真记录序号从 1 起)" % (t0, _name))
+        runlog.emit("text", "   基线: 表钟=%s | %s记录区**为空**(0 条)⇒ 这是干净起点, 第 1 条将由本次「发生」写下"
+              " (seq0=0, 真记录序号从 1 起)" % (t0, _name), channel='A')
     else:
-        print("   基线: 表钟=%s | %s 最新一条 序号=%s 发生=%s 结束=%s"
-              % (t0, _name, seq0, _b0["t_start"] or "-", _b0["t_end"] or "(未结束)"))
+        runlog.emit("text", "   基线: 表钟=%s | %s 最新一条 序号=%s 发生=%s 结束=%s"
+              % (t0, _name, seq0, _b0["t_start"] or "-", _b0["t_end"] or "(未结束)"), channel='A')
 
     # ---- 基线体检: 「有头无尾」的遗留行(见段头) ----
     # ⚠ 只在"开始时刻有值而结束时刻为空"时才算 —— 空记录区两者都是 None(而且那一行本身就不存在),
@@ -748,7 +749,7 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
             _h_why = ("脚本没递 `bp_guard`(守卫行 `TaskMetering.c:3611` 锚点)⇒ 读不到守卫真正的输入, "
                       "这一段判不了 —— 守卫走哪一支由它自己读到的那四个字节决定, 与黑盒读回的那一行"
                       "未必是同一行")
-            print("   !! %s" % _h_why)
+            runlog.emit("text", "   !! %s" % _h_why, channel='A')
             _healed = False
         elif have_wb:
             # ⚠ 顺序承重: **先停在守卫行读到它真正的输入, 再判该注哪个 sta、该落哪个写库口**。
@@ -770,9 +771,9 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                        "%s 读它真正的输入(buff[3]/[4]/[89]/[90] + sta/id + 记录块长)"
                        % (breakpoint.text(bp_judge), _idx, breakpoint.text(bp_guard)))
             _hl = "ok=%s | %s" % ((_rg or {}).get("ok"), (_rg or {}).get("detail") or "-")
-            print("      断[A] 补完读数那一趟: %s" % _hl)
+            runlog.emit("text", "      断[A] 补完读数那一趟: %s" % _hl, channel='A')
             _gv = (_rg or {}).get("vars") or {}
-            print("      守卫行读到: %s" % _gv)
+            runlog.emit("text", "      守卫行读到: %s" % _gv, channel='A')
             _gd, _gm = gb1(_gv.get("buff[3]")), gb1(_gv.get("buff[4]"))
             _gd2, _gm2 = gb1(_gv.get("buff[89]")), gb1(_gv.get("buff[90]"))
             _gsta = gdb_sym(_gv.get("sta"))
@@ -791,9 +792,9 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                     and _gsta != _gneed:
                 # 这一趟注的 `sta` 不是守卫要的那个 ⇒ 它在 `:3616`/`:3623` 当场 return ⇒ 本次不写库。
                 # **这不是"固件不落库"**: 换守卫要的那个再跑一趟(所需的 `state[i]` 也已按下面对齐)。
-                print("      守卫行: sta=%s, 而 buff 四字节(buff[3]=%s buff[4]=%s buff[89]=%s "
+                runlog.emit("text", "      守卫行: sta=%s, 而 buff 四字节(buff[3]=%s buff[4]=%s buff[89]=%s "
                       "buff[90]=%s)判出『有头无尾』=%s ⇒ 这一支要的是 sta=%s —— 上一趟被守卫当场"
-                      "打回, 改注 %s 再跑一趟" % (_gsta, _gd, _gm, _gd2, _gm2, _gopen, _gneed, _gneed))
+                      "打回, 改注 %s 再跑一趟" % (_gsta, _gd, _gm, _gd2, _gm2, _gopen, _gneed, _gneed), channel='A')
                 # 注 sta=TRUE 走「记录结束」(:3653)时要 `state[i]=FALSE`(否则 `:2004` 每拍把计时清零);
                 # 注 sta=FALSE 走「记录开始」(:3634)时要 `state[i]=TRUE` —— 两张表(`inj_heal` /
                 # `inj_on_fast`)各自把这一半也钉好了, 这里只按守卫要的 sta 选表。
@@ -801,8 +802,8 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                            _gsite, _gsv,
                            "断[A] 补完落库: 注守卫要的 sta=%s ⇒ 等写库口 %s"
                            % (_gneed, breakpoint.text(_gsite)))
-                print("      断[A] 补完落库那一趟: ok=%s | %s"
-                      % ((_rg or {}).get("ok"), (_rg or {}).get("detail") or "-"))
+                runlog.emit("text", "      断[A] 补完落库那一趟: ok=%s | %s"
+                      % ((_rg or {}).get("ok"), (_rg or {}).get("detail") or "-"), channel='A')
             _r2 = reads(ser, wait=wait, quiet=True)
             if _r2.get(1) is not None:
                 rows0 = _r2
@@ -892,9 +893,9 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                         % (breakpoint.text(bp_judge), spec.get("limit_field") or "参数区门槛"),
                   crit=None)
         if pre is not None:
-            print("      pre-flight 停 %s: ok=%s | %s"
-                  % (breakpoint.text(bp_judge), pre.get("ok"), pre.get("detail")))
-            print("      停时读到: %s" % (pre.get("vars") or {}))
+            runlog.emit("text", "      pre-flight 停 %s: ok=%s | %s"
+                  % (breakpoint.text(bp_judge), pre.get("ok"), pre.get("detail")), channel='A')
+            runlog.emit("text", "      停时读到: %s" % (pre.get("vars") or {}), channel='A')
 
     # 门槛读回 0 ⇒ `:1923 if (limit != 0)` 常假, 该支整段被跳过。**不是固件错, 是本台证不了**
     # (要证须先写参数区, 而参数区受 Cmp_CompFlag 的 CRC 每秒复检; 走 645 写参又会动表参数)。
@@ -902,8 +903,8 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
         if spec.get("limit_field") else []
     _branch_off = bool(_lv) and _lv[0] == 0
     if _lv:
-        print("      参数区 %s 读回 %s ⇒ 该支%s"
-              % (spec["limit_field"], _lv[0], "**在本台不启用**" if _branch_off else "在本台启用"))
+        runlog.emit("text", "      参数区 %s 读回 %s ⇒ 该支%s"
+              % (spec["limit_field"], _lv[0], "**在本台不启用**" if _branch_off else "在本台启用"), channel='A')
 
     # 各否定期望段的窗口秒数: 现查**驱动入参**, 不写第二份。
     # ⚠ `sample_gap`(稳态那一条)**必须 ≥ 该事件的去抖秒数** —— 由 pre-flight 现读的参数现算。
@@ -930,7 +931,7 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
             _n_why = ("**本台证不了**: %s 读回 0 ⇒ `:1923 if (limit != 0)` 常假、该支整段被跳过 "
                       "⇒ 注入造不出触发条件, 这一趟只会得到『没触发所以没落库』—— 那不是固件对的证据。"
                       "要证须先写参数区" % spec["limit_field"])
-            print("      !! 否定期望段(%s) 本次不做: %s" % (_n_txt, _n_why))
+            runlog.emit("text", "      !! 否定期望段(%s) 本次不做: %s" % (_n_txt, _n_why), channel='A')
         elif have_wb:
             if _n_inj is None:
                 _n_rec = neq(bp_call, _n_secs, vars=("i", "delay"),
@@ -954,10 +955,10 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                 crit=_n_crit, obs=judge.DEBUG,
                 falsify="不做这一次时无从判 —— 本记录不作为固件证据")
         elif _n_rec is not None:
-            print("      断[A] 否定那一趟(%s): ok=%s | %s"
-                  % (_n_txt, _n_rec.get("ok"), _n_rec.get("detail")))
+            runlog.emit("text", "      断[A] 否定那一趟(%s): ok=%s | %s"
+                  % (_n_txt, _n_rec.get("ok"), _n_rec.get("detail")), channel='A')
             for _ln in (_n_rec.get("injects") or []):
-                print("      注入账: %s" % _ln)
+                runlog.emit("text", "      注入账: %s" % _ln, channel='A')
             add("断[A] 否定期望 —— %s ⇒ Recd_OverLoad 调用点未被走到" % _n_txt,
                 _n_rec.get("ok"), _n_rec.get("detail") or "没做成 —— 未证",
                 crit=_n_crit, obs=judge.DEBUG, falsify=_n_fal)
@@ -992,9 +993,9 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
             if r_nat is not None:
                 r_nat["crit"], r_nat["falsify"], r_nat["name"] = "①", _fal_nat, _lab_nat
         else:
-            print("      !! 本次没给 `hold`(逐拍重注)⇒ 回退到单次注入 —— 而本支的判据条件每周期被"
+            runlog.emit("text", "      !! 本次没给 `hold`(逐拍重注)⇒ 回退到单次注入 —— 而本支的判据条件每周期被"
                   "数据通路刷回原值, 单次注入攒不满去抖, 这一趟只会得到『没走到判据断点』。"
-                  "那不是固件没落库的证据。")
+                  "那不是固件没落库的证据。", channel='A')
             r_nat = inj(bp_judge, spec["inj_on"], watch=bp_call, watch_vars=call_vars,
                         at_vars=judge_vars, timeout=nat_timeout, label=_lab_nat,
                         crit="①", falsify=_fal_nat)
@@ -1035,20 +1036,20 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
         _lv = gdb_ints(((r_nat or {}).get("at_vals") or {}).get(spec["limit_field"]) or "")
         _branch_off = bool(_lv) and _lv[0] == 0
     if r_nat is not None:
-        print("      断[A] 发生那一趟: ok=%s | %s" % (r_nat.get("ok"), r_nat.get("detail")))
-        print("      停时读到: %s" % (r_nat.get("vars") or {}))
+        runlog.emit("text", "      断[A] 发生那一趟: ok=%s | %s" % (r_nat.get("ok"), r_nat.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % (r_nat.get("vars") or {}), channel='A')
         _ins = r_nat.get("injects") or []
         # 逐拍重注有**几十条**注入账 —— 全打会把这一趟的证据淹掉, 全吞又丢了证据。取头尾各几条
         # + 总数: 「条件被每一拍重按一遍」这件事由头尾 + 条数就能看清(条数本身就是"按了几拍")。
         _show = _ins if len(_ins) <= 12 else \
             _ins[:4] + ["…(逐拍重注: 中间 %d 条省略)" % (len(_ins) - 6)] + _ins[-2:]
         for _ln in _show:
-            print("      注入账: %s" % _ln)
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
         _vl = r_nat.get("vals_log") or []
         if len(_vl) > 1:
-            print("      逐拍读数(共 %d 拍): 第 1 拍 %s | 末拍 %s"
-                  % (len(_vl), _vl[0], _vl[-1]))
-        print("      注入前那一停读到: %s" % (r_nat.get("at_vals") or {}))
+            runlog.emit("text", "      逐拍读数(共 %d 拍): 第 1 拍 %s | 末拍 %s"
+                  % (len(_vl), _vl[0], _vl[-1]), channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_nat.get("at_vals") or {}), channel='A')
         add("断[A] 判据成立 + 去抖满 ⇒ 执行到 Recd_OverLoad 调用点(:2021), 且本次命中的正是 %s" % _txt,
             (r_nat.get("ok") if r_nat.get("ok") is not True
              else (_i_at == [_idx] if _i_at else None)),
@@ -1128,11 +1129,11 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                      % (spec["off_txt"], _idx, breakpoint.text(bp_wre)))
     t_inj2b = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     if r_end is not None:
-        print("      断[A] 恢复那一趟: ok=%s | %s" % (r_end.get("ok"), r_end.get("detail")))
-        print("      停时读到: %s" % (r_end.get("vars") or {}))
+        runlog.emit("text", "      断[A] 恢复那一趟: ok=%s | %s" % (r_end.get("ok"), r_end.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % (r_end.get("vars") or {}), channel='A')
         for _ln in (r_end.get("injects") or []):
-            print("      注入账: %s" % _ln)
-        print("      注入前那一停读到: %s" % (r_end.get("at_vals") or {}))
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_end.get("at_vals") or {}), channel='A')
         _eidx = (r_end.get("vars") or {}).get("idx")
         # ⚠ **没命中 = 这一次没证成, 不是固件没动**: 注入按不按得住、守卫放不放行, 都在固件之外。
         #   此前这里没命中记 FAIL 并写"固件仍未动" —— 那是拿台面的账记固件(§24)。写库口这一路
@@ -1189,12 +1190,12 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
                        % (spec["on_txt"], _idx, breakpoint.text(bp_wrs),
                           "(读 buff/g_EngyData)" if spec.get("snapshot") else ""))
     if r_start is not None:
-        print("      断[A] 二次发生那一趟: ok=%s | %s" % (r_start.get("ok"), r_start.get("detail")))
+        runlog.emit("text", "      断[A] 二次发生那一趟: ok=%s | %s" % (r_start.get("ok"), r_start.get("detail")), channel='A')
         _sv = r_start.get("vars") or {}
-        print("      停时读到: idx=%s id=%s" % (_sv.get("idx"), _sv.get("id")))
+        runlog.emit("text", "      停时读到: idx=%s id=%s" % (_sv.get("idx"), _sv.get("id")), channel='A')
         for _ln in (r_start.get("injects") or []):
-            print("      注入账: %s" % _ln)
-        print("      注入前那一停读到: %s" % (r_start.get("at_vals") or {}))
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_start.get("at_vals") or {}), channel='A')
         # ⚠ 同 ② 那条: 没命中 ⇒ `None`(本次没证成), 不记 "固件仍未动"。
         add("断[A] 判据复真 ⇒ 落到「记录开始」写库位置(:3634), 且写的 idx 正是 %s" % _txt,
             (None if r_start.get("ok") is not True
@@ -1242,7 +1243,7 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
     rows4 = reads(ser, wait=wait)
     by4 = rows_by_seq(rows4)
     if r_end2 is not None:
-        print("      断[A] 末段恢复: ok=%s | %s" % (r_end2.get("ok"), r_end2.get("detail")))
+        runlog.emit("text", "      断[A] 末段恢复: ok=%s | %s" % (r_end2.get("ok"), r_end2.get("detail")), channel='A')
         # ⚠ 同 ② 那条: 没命中 ⇒ `None`。
         add("断[A] 末段恢复落到「记录结束」写库位置(:3653)",
             r_end2.get("ok") if r_end2.get("ok") is True else None,
@@ -1277,8 +1278,8 @@ def _meas_event_roundtrip(ser, spec, wb=None, wb_waived=False, wait=3.0, sample_
         scope = "黑盒+白盒"
     n_fail = sum(1 for r in recs if r["ok"] is False)
     n_tbd = sum(1 for r in recs if r["ok"] is None)
-    print("===== %s事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
-          % (_name, len(recs), n_fail, n_tbd, scope))
+    runlog.emit("text", "===== %s事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
+          % (_name, len(recs), n_fail, n_tbd, scope), channel='A')
     details = ["%s: %s" % (r["name"], r["detail"]) for r in recs]
     if not have_wb:
         details.append("未做: 断点观测(白盒) —— %s; 要证『发生/结束两条写库路径 / 去抖秒数%s』"
@@ -1340,8 +1341,8 @@ class EvtRun:
 
         self._name, self._idx = spec["name"], spec["idx"]
         self._txt = spec.get("idx_txt") or ("索引 %d" % self._idx)
-        print("\n===== %s事件: 稳态对照 → 自然去抖发生 → 恢复 → 跳时发生/恢复 → 698 读回 ====="
-              % self._name)
+        runlog.emit("text", "\n===== %s事件: 稳态对照 → 自然去抖发生 → 恢复 → 跳时发生/恢复 → 698 读回 ====="
+              % self._name, channel='A')
         # ---- 记录区容量: 先摆出来。这一段是"落库那条路通不通"的**前提**, 排在所有段之前 ----
         # 容量 0 = 这个口被屏蔽: 存不进也读不出, 但帧侧照样报得出这个 OI(所以读回是"空区"不是报错)。
         # 不先说清的话, 后面那一串"没命中写库口 / 读回为空"会被读成固件不落库 —— 那是**归错人**。
@@ -1349,16 +1350,16 @@ class EvtRun:
         if self._rq is not None:
             _rq_txt = spec.get("rec_quota_txt") or "容量宏"
             if self._rq == 0:
-                print("   !! 本台『%s』的**记录区容量 = 0**(%s) ⇒ 这条事件在本固件上**一条都落不了库**:" % (self._name, _rq_txt))
-                print("      `Read_RecdData`(RecdData.c:448-455)第一段就 `return FALSE` **且一个字节都不写 pBuff**;")
-                print("      `Write_RecdData` 同样出不去 ⇒ 后面『写库口没命中 / 698 读回为空』是**这个原因**, ")
-                print("      不是固件把判据算错了。⚠ 连带一处在 :3610:`Recd_OverLoad` 不查 Read_RecdData 的返回值, ")
-                print("      :3611 的守卫拿**未初始化的 buff**(95 字节局部数组)判『有头无尾』⇒ 何时早退看栈上残留。")
-                print("      判据里**判据那一半**(功率过门槛/去抖/调用点)照样证得了; 『落一定落着库』那半边要先把")
-                print("      %s 改成非 0 再编一版固件。" % _rq_txt)
+                runlog.emit("text", "   !! 本台『%s』的**记录区容量 = 0**(%s) ⇒ 这条事件在本固件上**一条都落不了库**:" % (self._name, _rq_txt), channel='A')
+                runlog.emit("text", "      `Read_RecdData`(RecdData.c:448-455)第一段就 `return FALSE` **且一个字节都不写 pBuff**;", channel='A')
+                runlog.emit("text", "      `Write_RecdData` 同样出不去 ⇒ 后面『写库口没命中 / 698 读回为空』是**这个原因**, ", channel='A')
+                runlog.emit("text", "      不是固件把判据算错了。⚠ 连带一处在 :3610:`Recd_OverLoad` 不查 Read_RecdData 的返回值, ", channel='A')
+                runlog.emit("text", "      :3611 的守卫拿**未初始化的 buff**(95 字节局部数组)判『有头无尾』⇒ 何时早退看栈上残留。", channel='A')
+                runlog.emit("text", "      判据里**判据那一半**(功率过门槛/去抖/调用点)照样证得了; 『落一定落着库』那半边要先把", channel='A')
+                runlog.emit("text", "      %s 改成非 0 再编一版固件。" % _rq_txt, channel='A')
             else:
-                print("   记录区容量: %s = %d 条 ⇒ 落库那条路**有位置可落**(不等于能落对 —— 那是下面各段的事)"
-                      % (_rq_txt, self._rq))
+                runlog.emit("text", "   记录区容量: %s = %d 条 ⇒ 落库那条路**有位置可落**(不等于能落对 —— 那是下面各段的事)"
+                      % (_rq_txt, self._rq), channel='A')
         self.recs = []
 
         # 进厂内: **读记录同样受 Chk_SafeMode 管**(见 `_meas_event_roundtrip` docstring) ——
@@ -1371,10 +1372,10 @@ class EvtRun:
         self.hold = wb.get("hold")               # 逐拍重注(见段头「触发通道」); 给不出就回退到 `inj`
         self.have_wb = self.inj is not None and self.neq is not None
         if not self.have_wb and not wb_waived:
-            print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-                  "(对外行为可判, 内部指令路径 / 去抖秒数 / 电量快照未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+            runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+                  "(对外行为可判, 内部指令路径 / 去抖秒数 / 电量快照未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
         elif not self.have_wb:
-            print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+            runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
         # 逐段留在实例上的中间量(段与段之间靠它们接续; 都是"这一段测到的事实", 不是配置)
         self.t0 = self.seq0 = self.rows0 = self._b0 = None
@@ -1395,7 +1396,7 @@ class EvtRun:
     def _add(self, label, ok, why, crit=None, falsify=None, obs=judge.SERIAL):
         """`ok` 三态: True 达成 / False 观察到不对 / **None 没做成**(没命中、没读到)。"""
         self.recs.append(rec(label, ok, why, crit=crit, obs=obs, falsify=falsify))
-        print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+        runlog.emit("text", "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='A')
 
     def _land(self, at, assigns, watch, watch_vars_, label):
         """**只需落地一拍**的那几段的注入: 逐拍重注 `EVT_LAND_TICKS` 拍, 等到 `watch` 就收工。
@@ -1407,9 +1408,9 @@ class EvtRun:
             return self.hold(at, assigns, EVT_LAND_TICKS, at_vars=self.judge_vars, watch=watch,
                              watch_vars=watch_vars_, watch_timeout=EVT_HOLD_WATCH,
                              budget=max(self.jump_timeout, EVT_HOLD_BUDGET), label=label)
-        print("      !! 本次没给 `hold`(逐拍重注)⇒ 这四段回退到单次注入; 而单次注入的 "
+        runlog.emit("text", "      !! 本次没给 `hold`(逐拍重注)⇒ 这四段回退到单次注入; 而单次注入的 "
               "`g_EventTmr[idx]` 会被 `:2004` 在同一趟里原样清掉 ⇒ 到不了写库口时**分不清**"
-              "是固件没走那条路, 还是这一次注入刚好被清掉 —— 那不是固件没落库的证据。")
+              "是固件没走那条路, 还是这一次注入刚好被清掉 —— 那不是固件没落库的证据。", channel='A')
         return self.inj(at, assigns, watch=watch, watch_vars=watch_vars_, at_vars=self.judge_vars,
                         timeout=self.jump_timeout, label=label)
 
@@ -1436,19 +1437,19 @@ class EvtRun:
             if self.t0 else (None, "表钟读不出")
         if not self.t0 or _bwhy is not None:
             why = "%s(表钟=%s)" % (_bwhy or "基线无对照", self.t0)
-            print("   !! %s" % why)
+            runlog.emit("text", "   !! %s" % why, channel='A')
             self.recs.append(rec("基线读取 ⇒ 中止", None, why, obs=judge.SERIAL))
             self.details = [why]
             self.scope = None
             return False
         self._b0 = self.rows0.get(1)
         if self._b0 is None:
-            print("   基线: 表钟=%s | %s记录区**为空**(0 条)⇒ 这是干净起点, 第 1 条将由本次「发生」写下"
-                  " (seq0=0, 真记录序号从 1 起)" % (self.t0, self._name))
+            runlog.emit("text", "   基线: 表钟=%s | %s记录区**为空**(0 条)⇒ 这是干净起点, 第 1 条将由本次「发生」写下"
+                  " (seq0=0, 真记录序号从 1 起)" % (self.t0, self._name), channel='A')
         else:
-            print("   基线: 表钟=%s | %s 最新一条 序号=%s 发生=%s 结束=%s"
+            runlog.emit("text", "   基线: 表钟=%s | %s 最新一条 序号=%s 发生=%s 结束=%s"
                   % (self.t0, self._name, self.seq0, self._b0["t_start"] or "-",
-                     self._b0["t_end"] or "(未结束)"))
+                     self._b0["t_end"] or "(未结束)"), channel='A')
         return True
 
     # ------------------------------------------------------------------
@@ -1471,7 +1472,7 @@ class EvtRun:
             _h_why = ("脚本没递 `bp_guard`(守卫行 `TaskMetering.c:3611` 锚点)⇒ 读不到守卫真正的输入, "
                       "这一段判不了 —— 守卫走哪一支由它自己读到的那四个字节决定, 与黑盒读回的那一行"
                       "未必是同一行")
-            print("   !! %s" % _h_why)
+            runlog.emit("text", "   !! %s" % _h_why, channel='A')
             _healed = False
         elif self.have_wb:
             _healed, _h_ok, _h_why = self._heal_with_wb()
@@ -1497,9 +1498,9 @@ class EvtRun:
                          "%s 读它真正的输入(buff[3]/[4]/[89]/[90] + sta/id + 记录块长)"
                          % (breakpoint.text(self.bp_judge), self._idx, breakpoint.text(self.bp_guard)))
         _hl = "ok=%s | %s" % ((_rg or {}).get("ok"), (_rg or {}).get("detail") or "-")
-        print("      断[A] 补完读数那一趟: %s" % _hl)
+        runlog.emit("text", "      断[A] 补完读数那一趟: %s" % _hl, channel='A')
         _gv = (_rg or {}).get("vars") or {}
-        print("      守卫行读到: %s" % _gv)
+        runlog.emit("text", "      守卫行读到: %s" % _gv, channel='A')
         _gd, _gm = gb1(_gv.get("buff[3]")), gb1(_gv.get("buff[4]"))
         _gd2, _gm2 = gb1(_gv.get("buff[89]")), gb1(_gv.get("buff[90]"))
         _gsta = gdb_sym(_gv.get("sta"))
@@ -1518,9 +1519,9 @@ class EvtRun:
                 and _gsta != _gneed:
             # 这一趟注的 `sta` 不是守卫要的那个 ⇒ 它在 `:3616`/`:3623` 当场 return ⇒ 本次不写库。
             # **这不是"固件不落库"**: 换守卫要的那个再跑一趟。
-            print("      守卫行: sta=%s, 而 buff 四字节(buff[3]=%s buff[4]=%s buff[89]=%s "
+            runlog.emit("text", "      守卫行: sta=%s, 而 buff 四字节(buff[3]=%s buff[4]=%s buff[89]=%s "
                   "buff[90]=%s)判出『有头无尾』=%s ⇒ 这一支要的是 sta=%s —— 上一趟被守卫当场"
-                  "打回, 改注 %s 再跑一趟" % (_gsta, _gd, _gm, _gd2, _gm2, _gopen, _gneed, _gneed))
+                  "打回, 改注 %s 再跑一趟" % (_gsta, _gd, _gm, _gd2, _gm2, _gopen, _gneed, _gneed), channel='A')
             # 注 sta=TRUE 走「记录结束」(:3653)时要 `state[i]=FALSE`(否则 `:2004` 每拍把计时清零);
             # 注 sta=FALSE 走「记录开始」(:3634)时要 `state[i]=TRUE` —— 两张表各自把这一半也钉好了,
             # 这里只按守卫要的 sta 选表。
@@ -1528,8 +1529,8 @@ class EvtRun:
                              spec["inj_heal"] if _gopen else spec["inj_on_fast"], _gsite, _gsv,
                              "断[A] 补完落库: 注守卫要的 sta=%s ⇒ 等写库口 %s"
                              % (_gneed, breakpoint.text(_gsite)))
-            print("      断[A] 补完落库那一趟: ok=%s | %s"
-                  % ((_rg or {}).get("ok"), (_rg or {}).get("detail") or "-"))
+            runlog.emit("text", "      断[A] 补完落库那一趟: ok=%s | %s"
+                  % ((_rg or {}).get("ok"), (_rg or {}).get("detail") or "-"), channel='A')
         _r2 = self._reads(wait=wait, quiet=True)
         if _r2.get(1) is not None:
             self.rows0 = _r2
@@ -1611,18 +1612,18 @@ class EvtRun:
                                   % (breakpoint.text(self.bp_judge), spec.get("limit_field") or "参数区门槛"),
                             crit=None)
             if _pre is not None:
-                print("      pre-flight 停 %s: ok=%s | %s"
-                      % (breakpoint.text(self.bp_judge), _pre.get("ok"), _pre.get("detail")))
-                print("      停时读到: %s" % (_pre.get("vars") or {}))
+                runlog.emit("text", "      pre-flight 停 %s: ok=%s | %s"
+                      % (breakpoint.text(self.bp_judge), _pre.get("ok"), _pre.get("detail")), channel='A')
+                runlog.emit("text", "      停时读到: %s" % (_pre.get("vars") or {}), channel='A')
         # 门槛读回 0 ⇒ `:1923 if (limit != 0)` 常假, 该支整段被跳过。**不是固件错, 是本台证不了**
         # (要证须先写参数区, 而参数区受 Cmp_CompFlag 的 CRC 每秒复检; 走 645 写参又会动表参数)。
         self._lv = gdb_ints(((_pre or {}).get("vars") or {}).get(spec.get("limit_field")) or "") \
             if spec.get("limit_field") else []
         self._branch_off = bool(self._lv) and self._lv[0] == 0
         if self._lv:
-            print("      参数区 %s 读回 %s ⇒ 该支%s"
+            runlog.emit("text", "      参数区 %s 读回 %s ⇒ 该支%s"
                   % (spec["limit_field"], self._lv[0],
-                     "**在本台不启用**" if self._branch_off else "在本台启用"))
+                     "**在本台不启用**" if self._branch_off else "在本台启用"), channel='A')
         self.pre = _pre
         self._pre_vars = (_pre or {}).get("vars") or {}
         # 各否定期望段的窗口秒数: 现查**驱动入参**, 不写第二份。
@@ -1653,7 +1654,7 @@ class EvtRun:
             _n_why = ("**本台证不了**: %s 读回 0 ⇒ `:1923 if (limit != 0)` 常假、该支整段被跳过 "
                       "⇒ 注入造不出触发条件, 这一趟只会得到『没触发所以没落库』—— 那不是固件对的证据。"
                       "要证须先写参数区" % spec["limit_field"])
-            print("      !! 否定期望段(%s) 本次不做: %s" % (_n_txt, _n_why))
+            runlog.emit("text", "      !! 否定期望段(%s) 本次不做: %s" % (_n_txt, _n_why), channel='A')
         elif self.have_wb:
             if _n_inj is None:
                 _n_rec = self.neq(self.bp_call, _n_secs, vars=("i", "delay"),
@@ -1677,10 +1678,10 @@ class EvtRun:
                       crit=_n_crit, obs=judge.DEBUG,
                       falsify="不做这一次时无从判 —— 本记录不作为固件证据")
         elif _n_rec is not None:
-            print("      断[A] 否定那一趟(%s): ok=%s | %s"
-                  % (_n_txt, _n_rec.get("ok"), _n_rec.get("detail")))
+            runlog.emit("text", "      断[A] 否定那一趟(%s): ok=%s | %s"
+                  % (_n_txt, _n_rec.get("ok"), _n_rec.get("detail")), channel='A')
             for _ln in (_n_rec.get("injects") or []):
-                print("      注入账: %s" % _ln)
+                runlog.emit("text", "      注入账: %s" % _ln, channel='A')
             self._add("断[A] 否定期望 —— %s ⇒ Recd_OverLoad 调用点未被走到" % _n_txt,
                       _n_rec.get("ok"), _n_rec.get("detail") or "没做成 —— 未证",
                       crit=_n_crit, obs=judge.DEBUG, falsify=_n_fal)
@@ -1729,9 +1730,9 @@ class EvtRun:
             if self.r_nat is not None:
                 self.r_nat["crit"], self.r_nat["falsify"], self.r_nat["name"] = "①", _fal_nat, _lab_nat
         else:
-            print("      !! 本次没给 `hold`(逐拍重注)⇒ 回退到单次注入 —— 而本支的判据条件每周期被"
+            runlog.emit("text", "      !! 本次没给 `hold`(逐拍重注)⇒ 回退到单次注入 —— 而本支的判据条件每周期被"
                   "数据通路刷回原值, 单次注入攒不满去抖, 这一趟只会得到『没走到判据断点』。"
-                  "那不是固件没落库的证据。")
+                  "那不是固件没落库的证据。", channel='A')
             self.r_nat = self.inj(self.bp_judge, spec["inj_on"], watch=self.bp_call,
                                   watch_vars=self.call_vars, at_vars=self.judge_vars,
                                   timeout=self.nat_timeout, label=_lab_nat,
@@ -1788,19 +1789,19 @@ class EvtRun:
                       None, _why_no, crit="⑤", obs=judge.DEBUG,
                       falsify="不做这一次时无从判 —— 本记录不作为固件证据")
             return
-        print("      断[A] 发生那一趟: ok=%s | %s" % (r_nat.get("ok"), r_nat.get("detail")))
-        print("      停时读到: %s" % (r_nat.get("vars") or {}))
+        runlog.emit("text", "      断[A] 发生那一趟: ok=%s | %s" % (r_nat.get("ok"), r_nat.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % (r_nat.get("vars") or {}), channel='A')
         _ins = r_nat.get("injects") or []
         # 逐拍重注有**几十条**注入账 —— 全打会把这一趟的证据淹掉, 全吞又丢了证据。取头尾各几条
         # + 总数: 「条件被每一拍重按一遍」这件事由头尾 + 条数就能看清(条数本身就是"按了几拍")。
         _show = _ins if len(_ins) <= 12 else \
             _ins[:4] + ["…(逐拍重注: 中间 %d 条省略)" % (len(_ins) - 6)] + _ins[-2:]
         for _ln in _show:
-            print("      注入账: %s" % _ln)
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
         _vl = r_nat.get("vals_log") or []
         if len(_vl) > 1:
-            print("      逐拍读数(共 %d 拍): 第 1 拍 %s | 末拍 %s" % (len(_vl), _vl[0], _vl[-1]))
-        print("      注入前那一停读到: %s" % (r_nat.get("at_vals") or {}))
+            runlog.emit("text", "      逐拍读数(共 %d 拍): 第 1 拍 %s | 末拍 %s" % (len(_vl), _vl[0], _vl[-1]), channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_nat.get("at_vals") or {}), channel='A')
         self._add("断[A] 判据成立 + 去抖满 ⇒ 执行到 Recd_OverLoad 调用点(:2021), 且本次命中的正是 %s"
                   % self._txt,
                   (r_nat.get("ok") if r_nat.get("ok") is not True
@@ -1878,11 +1879,11 @@ class EvtRun:
                 % (spec["off_txt"], self._idx, breakpoint.text(self.bp_wre)))
         self.t_inj2b = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
         if self.r_end is not None:
-            print("      断[A] 恢复那一趟: ok=%s | %s" % (self.r_end.get("ok"), self.r_end.get("detail")))
-            print("      停时读到: %s" % (self.r_end.get("vars") or {}))
+            runlog.emit("text", "      断[A] 恢复那一趟: ok=%s | %s" % (self.r_end.get("ok"), self.r_end.get("detail")), channel='A')
+            runlog.emit("text", "      停时读到: %s" % (self.r_end.get("vars") or {}), channel='A')
             for _ln in (self.r_end.get("injects") or []):
-                print("      注入账: %s" % _ln)
-            print("      注入前那一停读到: %s" % (self.r_end.get("at_vals") or {}))
+                runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+            runlog.emit("text", "      注入前那一停读到: %s" % (self.r_end.get("at_vals") or {}), channel='A')
             _eidx = (self.r_end.get("vars") or {}).get("idx")
             # ⚠ **没命中 = 这一次没证成, 不是固件没动**: 注入按不按得住、守卫放不放行, 都在固件之外。
             #   写库口这一路**只有命中**时才谈得上"固件走到了哪一支"; 没命中记 `None`, 本判据的账由
@@ -1952,13 +1953,13 @@ class EvtRun:
                 % (spec["on_txt"], self._idx, breakpoint.text(self.bp_wrs),
                    "(读 buff/g_EngyData)" if spec.get("snapshot") else ""))
         if self.r_start is not None:
-            print("      断[A] 二次发生那一趟: ok=%s | %s"
-                  % (self.r_start.get("ok"), self.r_start.get("detail")))
+            runlog.emit("text", "      断[A] 二次发生那一趟: ok=%s | %s"
+                  % (self.r_start.get("ok"), self.r_start.get("detail")), channel='A')
             _sv = self.r_start.get("vars") or {}
-            print("      停时读到: idx=%s id=%s" % (_sv.get("idx"), _sv.get("id")))
+            runlog.emit("text", "      停时读到: idx=%s id=%s" % (_sv.get("idx"), _sv.get("id")), channel='A')
             for _ln in (self.r_start.get("injects") or []):
-                print("      注入账: %s" % _ln)
-            print("      注入前那一停读到: %s" % (self.r_start.get("at_vals") or {}))
+                runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+            runlog.emit("text", "      注入前那一停读到: %s" % (self.r_start.get("at_vals") or {}), channel='A')
             # ⚠ 同 ② 那条: 没命中 ⇒ `None`(本次没证成), 不记 "固件仍未动"。
             self._add("断[A] 判据复真 ⇒ 落到「记录开始」写库位置(:3634), 且写的 idx 正是 %s" % self._txt,
                       (None if self.r_start.get("ok") is not True
@@ -2010,8 +2011,8 @@ class EvtRun:
         rows4 = self._reads(wait=wait)
         self.by4 = rows_by_seq(rows4)
         if self.r_end2 is not None:
-            print("      断[A] 末段恢复: ok=%s | %s"
-                  % (self.r_end2.get("ok"), self.r_end2.get("detail")))
+            runlog.emit("text", "      断[A] 末段恢复: ok=%s | %s"
+                  % (self.r_end2.get("ok"), self.r_end2.get("detail")), channel='A')
             # ⚠ 同 ② 那条: 没命中 ⇒ `None`。
             self._add("断[A] 末段恢复落到「记录结束」写库位置(:3653)",
                       self.r_end2.get("ok") if self.r_end2.get("ok") is True else None,
@@ -2056,8 +2057,8 @@ class EvtRun:
         recs = self.recs
         n_fail = sum(1 for r in recs if r["ok"] is False)
         n_tbd = sum(1 for r in recs if r["ok"] is None)
-        print("===== %s事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
-              % (self._name, len(recs), n_fail, n_tbd, self.scope))
+        runlog.emit("text", "===== %s事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
+              % (self._name, len(recs), n_fail, n_tbd, self.scope), channel='A')
         details = ["%s: %s" % (r["name"], r["detail"]) for r in recs]
         if not self.have_wb:
             details.append("未做: 断点观测(白盒) —— %s; 要证『发生/结束两条写库路径 / 去抖秒数%s』"

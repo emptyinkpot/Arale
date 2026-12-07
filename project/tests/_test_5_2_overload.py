@@ -9,6 +9,8 @@
 结论怎么读: 账本末行「判据: 满足 n/N」; 每条判据的 falsify 在 `overload_criteria`。
 """
 from functools import partial
+from common import runlog
+
 from common import judge
 from application import execution
 from application.services_debug import commands
@@ -157,7 +159,7 @@ def _burst(ctx, g):
         if (r or {}).get("ok") is True:
             n_fire += 1
         else:
-            print("      连造第 %d/%d 回没停到调用点 —— 这一回没做成" % (k, N_BURST))
+            runlog.emit('text', "      连造第 %d/%d 回没停到调用点 —— 这一回没做成" % (k, N_BURST), channel='B')
     cnt1 = application.services_debug.event_rows.event_area_count(ser, application.services_debug.events.EVENT_CODE_OVERLOAD, wait=WAIT)
     seq1 = (commands.read_event_row(ser, application.services_debug.events.EVENT_CODE_OVERLOAD, NUM_OVERLOAD, wait=WAIT) or {}).get("seq")
     # 「最早那条被顶掉」= 第 NUM_OVERLOAD 条的序号换了一个。两个序号缺一个 ⇒ 没读数(不判)。
@@ -179,7 +181,7 @@ def _burst(ctx, g):
               trig=None if g is None else judge.TRIG_INJECT,
               falsify="容量不是 %d(固件只留 9 条或 11 条)、或最早那条没被顶掉 ⇒ "
                       "连造后读回的条数与第 %d 条的序号对不上" % (NUM_OVERLOAD, NUM_OVERLOAD))
-    print("   [%s] ⑦ 连造 %d 回 —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], N_BURST, why))
+    runlog.emit('text', "   [%s] ⑦ 连造 %d 回 —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], N_BURST, why), channel='B')
 
 
 def _banner():

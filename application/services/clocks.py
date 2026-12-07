@@ -1,4 +1,5 @@
 """跨芯片表钟调整、采样和时间边界服务。"""
+from common import runlog
 import time
 from datetime import datetime, timedelta
 from application import meter as clocks, operations as op, energy
@@ -124,5 +125,5 @@ def collect_clock_change(meter, offset, *, request_timeout=6.0, wait_timeout=30,
             _date(readings['计量芯']['decoded']) - _date(readings['管理芯']['decoded'])).total_seconds()
         row = dict(sample=sample, readings=readings, difference=difference)
         data['samples'].append(row)
-        print('偏移采集：', row, flush=True)
+        runlog.emit("text", '偏移采集：', row, flush=True, channel='A')
     return op.collection(data, steps)

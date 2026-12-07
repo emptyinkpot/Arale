@@ -9,6 +9,7 @@ swdbg/resolve.py —— 变量名 → (绝对地址, 长度) 的唯一解析实�
     VR.resolve("g_CurTime")        # -> (0x200034D0, 8) 或 None
     VR.blocks("g_CurTime", "g_RelaySta")   # -> [("g_CurTime", 0x200034D0, 8), ...]
 """
+from common import runlog
 
 __all__ = ["configure", "wire_from_profile", "resolve", "blocks", "selftest"]
 
@@ -79,11 +80,11 @@ def blocks(*names, clamp=None):
     for name in names:
         addr_size = resolve(name)
         if not addr_size:
-            print("   %-16s @(画像无此变量, 跳过)" % name)
+            runlog.emit("text", "   %-16s @(画像无此变量, 跳过)" % name, channel='A')
             continue
         size = addr_size[1]
         if clamp is not None and size > clamp:
-            print("   %-16s @(长%dB 超读通路上限, 截读前%dB)" % (name, size, clamp))
+            runlog.emit("text", "   %-16s @(长%dB 超读通路上限, 截读前%dB)" % (name, size, clamp), channel='A')
             size = clamp
         out.append((name, addr_size[0], size))
     return out
@@ -95,7 +96,7 @@ def selftest():
 
     def chk(label, cond, extra=""):
         checks.append(bool(cond))
-        print("%-40s %s%s" % (label, "OK" if cond else "FAIL", ("  " + extra) if extra else ""))
+        runlog.emit("text", "%-40s %s%s" % (label, "OK" if cond else "FAIL", ("  " + extra) if extra else ""), channel='A')
 
     saved = _OUT_PATH
     try:

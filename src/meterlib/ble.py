@@ -1,13 +1,17 @@
 import argparse
 import asyncio
+import concurrent.futures
+import copy
+import datetime
 import json
 import sys
 import threading
 import time
-from copy import deepcopy
-from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import datetime, timezone
-from common import events
+import uuid
+
+import bleak
+
+import common.runlog
 
 BLE_PAIR_NUMERIC_COMPARISON = 0  # 标准蓝牙配对方式编号
 BLE_PAIR_JUST_WORKS = 1  # 标准蓝牙配对方式编号
@@ -22,9 +26,124 @@ PAIR_IF_NEEDED = 1  # 复用系统配对，缺失时按指定仪式配对
 PAIR_REQUIRE_EXISTING = 2  # 只允许系统已有配对，缺失即停止
 
 
-def _bleak():
-    from bleak import BleakClient, BleakScanner
-    return BleakClient, BleakScanner
+AD_FLAGS = 0x01  # Bluetooth GAP：广播标志
+AD_SHORT_NAME = 0x08  # Bluetooth GAP：设备简称
+AD_COMPLETE_NAME = 0x09  # Bluetooth GAP：完整设备名称
+AD_UUID128_INCOMPLETE = 0x06  # Bluetooth GAP：部分128位服务UUID
+AD_UUID128_COMPLETE = 0x07  # Bluetooth GAP：完整128位服务UUID
+AD_MANUFACTURER = 0xFF  # Bluetooth GAP：厂商指定数据
+DEVICE_METER = 1  # Q/ND 10902 35-2023 附录G：电能表
+DEVICE_COLLECTOR = 2  # Q/ND 10902 35-2023 附录G：采集器
+DEVICE_HANDHELD = 3  # Q/ND 10902 35-2023 附录G：手持设备
+DEVICE_TESTER = 4  # Q/ND 10902 35-2023 附录G：检测设备
+DEVICE_LOAD_SWITCH = 5  # Q/ND 10902 35-2023 附录G：负荷开关
+
+
+def _integer(value, low, high, name):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f'{name}必须为{low}～{high}的整数')
+    return value
+
+
+def _octets(value, size=None, maximum=None):
+    if isinstance(value, str):
+        value = bytes.fromhex(value.replace(':', '').replace('-', ''))
+    if not isinstance(value, (bytes, bytearray)):
+        raise ValueError('字节字段使用bytes或十六进制字符串')
+    value = bytes(value)
+    if size is not None and len(value) != size:
+        raise ValueError(f'字节字段长度应为{size}')
+    if maximum is not None and len(value) > maximum:
+        raise ValueError(f'字节字段长度不能超过{maximum}')
+    return value
+
+
+
+def mac_from_meter_address(address, device_type=DEVICE_METER):
+    """历史地址转换算法，尚未验证适用于当前表计；默认连接流程不使用。"""
+    if isinstance(address, (bytes, bytearray)):
+        raw_address = bytes(address)
+        if len(raw_address) != 6 or any(nibble > 9 for byte in raw_address
+                                        for nibble in (byte >> 4, byte & 0x0F)):
+            raise ValueError('698通信地址应为6字节十进制BCD')
+        address = raw_address.hex()
+    if isinstance(address, str):
+        if not address.isascii() or not address.isdecimal() or len(address) > 12:
+            raise ValueError('通信地址使用最多12位十进制数字')
+        address = int(address)
+    address = _integer(address, 0, min(999999999999, (1 << 40) - 1), '通信地址')
+    device_type = _integer(device_type, 0, 63, '设备类型')
+    raw = ((3 << 46) | (device_type << 40) | address).to_bytes(6, 'big')
+    if not decode_mac(raw)['static_bits_valid']:
+        raise ValueError('静态随机地址剩余46位不能全0或全1')
+    return ':'.join(f'{v:02X}' for v in raw)
+
+
+def decode_mac(mac):
+    raw = _octets(mac, size=6)
+    value = int.from_bytes(raw, 'big')
+    random_part = value & ((1 << 46) - 1)
+    return dict(mac=':'.join(f'{v:02X}' for v in raw),
+        static_bits_valid=value >> 46 == 3 and random_part not in (0, (1 << 46) - 1),
+        device_type=(value >> 40) & 63, meter_address=f'{value & ((1 << 40) - 1):012d}',
+        address_type=None)  # 地址位模式无法证明控制器实际采用random地址类型。
+
+
+def decode_advertisement(raw, *, scan_response=False):
+    """解析实际AD字节串；扫描响应和广播的FF字段结构分别解析。"""
+    raw = _octets(raw)
+    result = dict(raw=raw, scan_response=scan_response, sections=[], errors=[],
+                  service_uuids=[], manufacturers=[], names=[], unparsed=b'')
+    offset = 0
+    while offset < len(raw):
+        length = raw[offset]
+        if length == 0:
+            if any(raw[offset + 1:]):
+                result['errors'].append('AD结束字节后存在非零内容')
+            break
+        if offset + length + 1 > len(raw):
+            result['errors'].append(f'偏移{offset}的AD长度超出实收数据')
+            result['unparsed'] = raw[offset:]
+            break
+        kind, data = raw[offset + 1], raw[offset + 2:offset + length + 1]
+        result['sections'].append(dict(type=kind, data=data, offset=offset))
+        offset += length + 1
+        if kind == AD_FLAGS:
+            if len(data) == 1:
+                result['flags'] = data[0]
+            else:
+                result['errors'].append('广播标志长度应为1')
+        elif kind in (AD_SHORT_NAME, AD_COMPLETE_NAME):
+            key = 'short_name' if kind == AD_SHORT_NAME else 'complete_name'
+            result[key + '_raw'] = data
+            name = dict(type=kind, raw=data, value=None)
+            result['names'].append(name)
+            try:
+                result[key] = name['value'] = data.decode('utf-8')
+            except UnicodeDecodeError:
+                result['errors'].append('设备名称非UTF-8')
+        elif kind in (AD_UUID128_COMPLETE, AD_UUID128_INCOMPLETE):
+            if len(data) % 16:
+                result['errors'].append('128位服务UUID长度无效')
+            else:
+                result['service_uuids'].extend(str(uuid.UUID(bytes=v[::-1]))
+                    for v in (data[i:i+16] for i in range(0, len(data), 16)))
+        elif kind == AD_MANUFACTURER:
+            if scan_response:
+                if len(data) != 8:
+                    result['errors'].append('扫描响应厂商字段应为2字节厂商码+6字节MAC')
+                else:
+                    result['manufacturers'].append(dict(company_bytes=data[:2], mac_bytes=data[2:]))
+            elif len(data) != 21:
+                result['errors'].append('广播厂商字段应为类别1+厂商2+特征2+PIN16字节')
+            else:
+                pin = data[5:]
+                pin_mode = 'disabled' if pin == b'\xFF' * 16 else 'ciphertext_unspecified'
+                if pin[6:] == b'\xFF' * 10 and all(v < 128 for v in pin[:6]):
+                    pin_mode = 'plaintext_fallback'
+                result['manufacturers'].append(dict(device_type=data[0], company_bytes=data[1:3],
+                    feature_code=int.from_bytes(data[3:5], 'little'), pin=pin, pin_mode=pin_mode))
+    return result
 
 
 def _enum_value(value):
@@ -152,7 +271,7 @@ def _windows_observations(advertisement):
 
 def _scan_row(rows, device, advertisement):
     """保持每次回调及adv/scan历史，最后一次广播用于原接口的排序。"""
-    now, tick = datetime.now(timezone.utc).isoformat(), time.monotonic()
+    now, tick = datetime.datetime.now(datetime.timezone.utc).isoformat(), time.monotonic()
     row = rows.setdefault(device.address, dict(observations=[], callbacks=[]))
     row.update(device=device, address=device.address,
         name=advertisement.local_name or device.name, rssi=advertisement.rssi,
@@ -179,12 +298,11 @@ def _scan_row(rows, device, advertisement):
 def scan(timeout=8.0):
     if timeout <= 0:
         raise ValueError('扫描时间必须大于0')
-    _, scanner = _bleak()
     async def discover():
         rows = {}
         def received(device, advertisement):
             _scan_row(rows, device, advertisement)
-        async with scanner(detection_callback=received):
+        async with bleak.BleakScanner(detection_callback=received):
             await asyncio.sleep(timeout)
         return sorted(rows.values(), key=lambda row: row['rssi'], reverse=True)
     return asyncio.run(discover())
@@ -228,7 +346,6 @@ class BleLink:
             raise NotImplementedError('已有配对检查使用Windows公开WinRT接口')
         if pin is not None and sys.platform != 'win32':
             raise NotImplementedError('指定PIN配对使用Windows公开WinRT接口')
-        self._Client, self._Scanner = _bleak()
         self.device, self.port = device, device.address
         self.service_uuid, self.write_uuid, self.notify_uuid = service_uuid, write_uuid, notify_uuid
         self._pin, self.pair_timeout = pin, pair_timeout
@@ -266,12 +383,12 @@ class BleLink:
 
     def _record(self, event, **fields):
         with self._lock:
-            record = dict(event=event, time=datetime.now(timezone.utc).isoformat(),
+            record = dict(event=event, time=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 monotonic=time.monotonic(), generation=self._generation,
                 stage=fields.pop('stage', self._stage),
                 elapsed=fields.pop('elapsed', round(time.monotonic() - self._connect_started, 6)), **fields)
             self._records.append(record)
-        if events.enabled():
+        if common.runlog.enabled():
             # 内存记录保留原值；事件文件将字节编码为HEX，沿用实际观测时刻。
             def encode(value):
                 if isinstance(value, (bytes, bytearray)):
@@ -284,10 +401,10 @@ class BleLink:
                 fields = record  # emit统一计数序列化故障，保持收发流程继续。
             session = getattr(self, '_meter_session', None)
             trace = getattr(session, '_transaction_trace', None)
-            events.emit('ble.' + event, transport='ble', port=self.port,
+            common.runlog.emit('ble.' + event, transport='ble', port=self.port,
                         active_transaction_id=trace['transaction_id'] if trace else None,
                         generation=record['generation'], stage=record['stage'],
-                        observation=fields)
+                        observation=fields, channel='A')
 
     def _submit(self, coro, timeout=None):
         if self._loop.is_closed() or not self._thread.is_alive():
@@ -296,7 +413,7 @@ class BleLink:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         try:
             return future.result(self.connect_timeout if timeout is None else timeout)
-        except FutureTimeout:
+        except concurrent.futures.TimeoutError:
             future.cancel()
             raise TimeoutError('蓝牙操作超时') from None
 
@@ -338,7 +455,7 @@ class BleLink:
             self._stage = '配对'
             await self._pair_device()
         self._stage = '连接及服务发现'
-        client = self._Client(device, disconnected_callback=self._disconnected,
+        client = bleak.BleakClient(device, disconnected_callback=self._disconnected,
             pair=self.pair_policy != PAIR_NONE and sys.platform != 'win32',
             timeout=self.connect_timeout,
             **({'winrt': {'use_cached_services': self.use_cached_services}} if sys.platform == 'win32' else {}))
@@ -393,10 +510,10 @@ class BleLink:
 
     def records(self):
         with self._lock:
-            return deepcopy(self._records)
+            return copy.deepcopy(self._records)
 
     def services(self):
-        return deepcopy(self._services)
+        return copy.deepcopy(self._services)
 
     def state(self):
         """配对存储状态和MTU；当前链路加密没有可用API时保留None。"""
@@ -593,8 +710,8 @@ def main():
     args = parser.parse_args()
     if args.mode == 'scan':
         rows = scan(args.timeout)
-        print(json.dumps([{k: v for k, v in row.items() if k != 'device'} for row in rows],
-                         ensure_ascii=False, indent=2, default=lambda v: v.hex() if isinstance(v, bytes) else str(v)))
+        common.runlog.emit("text", json.dumps([{k: v for k, v in row.items() if k != 'device'} for row in rows],
+                         ensure_ascii=False, indent=2, default=lambda v: v.hex() if isinstance(v, bytes) else str(v)), channel='B')
         return 0
     if not args.address or not args.hex:
         parser.error('send需要--address和--hex')
@@ -604,7 +721,7 @@ def main():
         parser.error(f'扫描目标数量为{len(matches)}')
     with open_link(matches[0]['device'], pair_policy=PAIR_NONE) as link:
         received = exchange_bytes(link, bytes.fromhex(args.hex), wait=args.timeout)
-        print(received.hex().upper())
+        common.runlog.emit("text", received.hex().upper(), channel='B')
         return 0 if received else 1
 
 

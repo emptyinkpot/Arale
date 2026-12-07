@@ -39,7 +39,9 @@ _ROOT = _HERE
 while not os.path.isdir(os.path.join(_ROOT, "src")) and os.path.dirname(_ROOT) != _ROOT:
     _ROOT = os.path.dirname(_ROOT)
 
-from common.console import ensure_utf8_stdout  # noqa: E402
+from common import runlog
+
+from common.runlog import ensure_utf8_stdout  # noqa: E402
 
 README = os.path.join(_ROOT, "README.md")
 
@@ -117,28 +119,28 @@ def main(argv):
     ok = not (only_readme or only_disk or bad_prefix or count_bad)
     if "--json" in argv:
         import json
-        print(json.dumps({
+        runlog.emit('text', json.dumps({
             "ok": ok, "n_disk": len(actual), "n_declared": len(declared),
             "declared_count": declared_count,
             "only_in_readme": only_readme, "only_on_disk": only_disk,
             "bad_prefix": [ln for ln, _ in bad_prefix],
-        }, ensure_ascii=False, indent=2))
+        }, ensure_ascii=False, indent=2), channel='B')
         return 0 if ok else 1
 
     for ln, line in bad_prefix:
-        print(f"[FAIL] README.md:{ln} 树线前缀不是 4 的整数倍(层级算不出来): {line!r}")
+        runlog.emit('text', f"[FAIL] README.md:{ln} 树线前缀不是 4 的整数倍(层级算不出来): {line!r}", channel='B')
     if count_bad:
-        print(f"[FAIL] README 写的是 {declared_count} 个文件, 盘上实际 {len(actual)} 个")
+        runlog.emit('text', f"[FAIL] README 写的是 {declared_count} 个文件, 盘上实际 {len(actual)} 个", channel='B')
     for p in only_readme:
-        print(f"[FAIL] README 画了, 盘上没有: {p}")
+        runlog.emit('text', f"[FAIL] README 画了, 盘上没有: {p}", channel='B')
     for p in only_disk:
-        print(f"[FAIL] 盘上有, README 没画: {p}")
+        runlog.emit('text', f"[FAIL] 盘上有, README 没画: {p}", channel='B')
 
     if ok:
-        print(f"README CHECK: OK ({len(actual)} 个文件, 文件树与仓库一致)")
+        runlog.emit('text', f"README CHECK: OK ({len(actual)} 个文件, 文件树与仓库一致)", channel='B')
         return 0
-    print(f"\nREADME CHECK: DRIFT —— 树 {len(declared)} 条 / 盘 {len(actual)} 个。"
-          f"\n改完 README 再跑一次; 这条检查的全部意义就是不许树和仓各说各话。")
+    runlog.emit('text', f"\nREADME CHECK: DRIFT —— 树 {len(declared)} 条 / 盘 {len(actual)} 个。"
+          f"\n改完 README 再跑一次; 这条检查的全部意义就是不许树和仓各说各话。", channel='B')
     return 1
 
 

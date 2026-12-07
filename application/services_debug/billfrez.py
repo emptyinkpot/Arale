@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """billfrez —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 
 
 # 本模块使用的混测布局、样例、等待参数；从旧工程画像迁入，数值保留。
@@ -127,35 +128,35 @@ def settle_across_master(ser, target, timeout=150, wait=3.0, billday=5):
     dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), target, chip='计量芯', timeout=3.0))
     v, note = ('PASS' if dar == 0 else 'FAIL'), f'DAR={dar} ({dar_reason(dar)})'
     if v != "PASS":
-        print("[4-6阶段二] 停: 计量芯 Set 拒写(%s)——改不了主钟" % note)
+        runlog.emit("text", "[4-6阶段二] 停: 计量芯 Set 拒写(%s)——改不了主钟" % note, channel='A')
         return None
     # 2) 回读双芯确认主钟停住 & 管理芯跟随(防被回拨), 比对到"分"
     got_m = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))
     got_n = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))
     if not got_m or got_m[:16] != target[:16]:
-        print("[4-6阶段二] 停: 计量芯回读 %s ≠ 目标 %s(疑似被拒/回拨)" % (got_m, target))
+        runlog.emit("text", "[4-6阶段二] 停: 计量芯回读 %s ≠ 目标 %s(疑似被拒/回拨)" % (got_m, target), channel='A')
         return None
-    print("[4-6阶段二] 主钟已拨定=%s; 管理芯跟随=%s" % (got_m, got_n))
+    runlog.emit("text", "[4-6阶段二] 主钟已拨定=%s; 管理芯跟随=%s" % (got_m, got_n), channel='A')
     # 3) 计算结算日 0 点 = target 所在自然日次日 00:00:00
     ev = datetime.datetime.strptime(target, "%Y-%m-%d %H:%M:%S")
     cross = ev.replace(hour=0, minute=0, second=0) + datetime.timedelta(days=1)
     assert cross.day == billday, "目标夜应是结算日前夜, 跨点日=%d ≠ billday=%d" % (cross.day, billday)
-    print("[4-6阶段二] 等表钟自然跨 %s(结算日 0 点, 最长 %ss)..." % (cross, timeout))
+    runlog.emit("text", "[4-6阶段二] 等表钟自然跨 %s(结算日 0 点, 最长 %ss)..." % (cross, timeout), channel='A')
     t0 = time.time(); reached = False
     while time.time() - t0 < timeout:
         now = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=1.2, quiet=True))
         if now and datetime.datetime.strptime(now, "%Y-%m-%d %H:%M:%S") >= cross:
-            print("[4-6阶段二] 表钟已达 %s" % now)
+            runlog.emit("text", "[4-6阶段二] 表钟已达 %s" % now, channel='A')
             reached = True
             break
         time.sleep(1)
     if not reached:
-        print("[4-6阶段二] 停: %s 秒内未自然跨到 %s" % (timeout, cross))
+        runlog.emit("text", "[4-6阶段二] 停: %s 秒内未自然跨到 %s" % (timeout, cross), channel='A')
         return None
     # 4) 发送 → 管理芯: 读结算冻结最新1条(应在跨 0 点当刻生成; 序号/时标由 read_freeze_row 打印)
     time.sleep(3)   # 等冻结任务把 0 点记录写完
     r = read_freeze_row(ser, 0x05, 1)
     good = bool(r and r["ts"] and r["ts"][:10] == cross.strftime("%Y-%m-%d"))
-    print("[4-6阶段二] 期望冻结时标日 == %s(结算日 0 点)  判定: %s" % (
-        cross.strftime("%Y-%m-%d"), "命中" if good else "未命中"))
+    runlog.emit("text", "[4-6阶段二] 期望冻结时标日 == %s(结算日 0 点)  判定: %s" % (
+        cross.strftime("%Y-%m-%d"), "命中" if good else "未命中"), channel='A')
     return r

@@ -1,9 +1,10 @@
 """帧目录查询、离线预演及测试命令行。"""
+from common import runlog
 import json
 import sys
 import time
 from meterlib.transport import open_com
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 from application.services_debug.commands import (
     SMOKE_ACTIONS_EXTRA, SMOKE_DEFAULT, SPECS, _OVERLAY_PATH, _catalog_exchange, _hex, _norm_chip, _one, _searchable, _snapshot, chip_of, machine_verdict, resolve, retarget_frame, send, smoke_verdict, specs_for, verbs, verdict_exit
 )
@@ -16,27 +17,27 @@ def smoke(wait=3.0, actions=False, raw=False, repeat=1, _json=False):
     for i in ids:
         m = resolve(i)
         if len(m) != 1:
-            print("冒烟: 帧 %r 在目录无唯一匹配(%d 条), 先修 SPECS" % (i, len(m)))
+            runlog.emit("text", "冒烟: 帧 %r 在目录无唯一匹配(%d 条), 先修 SPECS" % (i, len(m)), channel='A')
             return 2
         specs.append(m[0])
     try:
         ser = open_com(raw=raw)
     except Exception as e:
         reason = "open_com 失败: %s" % e
-        print("\n==== SMOKE RESULT: UNHEALTHY ====")
-        print(reason)
+        runlog.emit("text", "\n==== SMOKE RESULT: UNHEALTHY ====", channel='A')
+        runlog.emit("text", reason, channel='A')
         if _json:
             _pjson({"result": "UNHEALTHY", "reason": reason, "items": []})
         return 1
     transport = "RawCom(ctypes 直连)" if getattr(ser, "raw_com", False) else "pyserial COM3 9600 8E1"
     rounds = max(1, repeat)
-    print("冒烟: %d 帧 x %d 轮 | 传输: %s%s" % (len(specs), rounds, transport,
-                                            "  [含写记录动作]" if actions else ""))
+    runlog.emit("text", "冒烟: %d 帧 x %d 轮 | 传输: %s%s" % (len(specs), rounds, transport,
+                                            "  [含写记录动作]" if actions else ""), channel='A')
     items = []
     try:
         for rnd in range(1, rounds + 1):
             if rounds > 1:
-                print("\n--- 第 %d 轮 ---" % rnd)
+                runlog.emit("text", "\n--- 第 %d 轮 ---" % rnd, channel='A')
             for s in specs:
                 frame = _hex(s)
                 frame, rx, response = _catalog_exchange(ser,frame,wait,s)
@@ -47,7 +48,7 @@ def smoke(wait=3.0, actions=False, raw=False, repeat=1, _json=False):
                               "rx": rx.hex(" ").upper() if rx else "",
                               "verdict": v, "reason": reason})
                 tag = str(rnd) if rounds > 1 else ""
-                print("SMOKE %-3s %-38s %-5s %s" % (tag, s["id"], v, reason))
+                runlog.emit("text", "SMOKE %-3s %-38s %-5s %s" % (tag, s["id"], v, reason), channel='A')
     finally:
         ser.close()
 
@@ -57,17 +58,17 @@ def smoke(wait=3.0, actions=False, raw=False, repeat=1, _json=False):
             byid[row["id"]] = []
             order.append(row["id"])
         byid[row["id"]].append(row)
-    print("\n--- 汇总(按帧, %d 轮) ---" % rounds)
+    runlog.emit("text", "\n--- 汇总(按帧, %d 轮) ---" % rounds, channel='A')
     nfail = 0
     for fid in order:
         rows = byid[fid]
         worst = "FAIL" if any(r["verdict"] == "FAIL" for r in rows) else "PASS"
         nfail += (worst == "FAIL")
-        print("  %-38s %s  (%d/%d 轮 PASS)" % (fid, worst,
-                                               sum(r["verdict"] == "PASS" for r in rows), len(rows)))
+        runlog.emit("text", "  %-38s %s  (%d/%d 轮 PASS)" % (fid, worst,
+                                               sum(r["verdict"] == "PASS" for r in rows), len(rows)), channel='A')
     healthy = nfail == 0
-    print("\n==== SMOKE RESULT: %s ====" % ("HEALTHY" if healthy else "UNHEALTHY"))
-    print("说明: 硬判只证 链路+组帧+应答结构 健康; 数值/是否真落库看 runcase + IAR evidence。")
+    runlog.emit("text", "\n==== SMOKE RESULT: %s ====" % ("HEALTHY" if healthy else "UNHEALTHY"), channel='A')
+    runlog.emit("text", "说明: 硬判只证 链路+组帧+应答结构 健康; 数值/是否真落库看 runcase + IAR evidence。", channel='A')
     if _json:
         _pjson({"result": "HEALTHY" if healthy else "UNHEALTHY", "transport": transport,
                 "rounds": rounds, "items": items})
@@ -109,46 +110,46 @@ CASES = {
 
 def _print_case(cid):
     c = CASES[cid]
-    print("== 用例 %s | %s" % (cid, c["name"]))
-    print("前置:", c.get("pre", ""))
+    runlog.emit("text", "== 用例 %s | %s" % (cid, c["name"]), channel='A')
+    runlog.emit("text", "前置:", c.get("pre", ""), channel='A')
     for i, st in enumerate(c["steps"], 1):
         if "send" in st:
             m = resolve(st["send"])
             extra = (" | %s" % m[0]["name"]) if len(m) == 1 else ""
-            print("[%d] 发送 %s%s" % (i, st["send"], extra))
+            runlog.emit("text", "[%d] 发送 %s%s" % (i, st["send"], extra), channel='A')
             if st.get("expect"):
-                print("     期望: %s" % st["expect"])
+                runlog.emit("text", "     期望: %s" % st["expect"], channel='A')
             if st.get("evidence"):
-                print("     证据: %s" % st["evidence"])
+                runlog.emit("text", "     证据: %s" % st["evidence"], channel='A')
             if st.get("note"):
-                print("     注: %s" % st["note"])
+                runlog.emit("text", "     注: %s" % st["note"], channel='A')
         elif "wait" in st:
-            print("[%d] 等待 %.1fs" % (i, st["wait"]))
+            runlog.emit("text", "[%d] 等待 %.1fs" % (i, st["wait"]), channel='A')
         elif st.get("note_only"):
-            print("[%d] (不发帧) %s" % (i, st.get("text", "")))
-    print("判过口径:", c.get("pass", ""))
+            runlog.emit("text", "[%d] (不发帧) %s" % (i, st.get("text", "")), channel='A')
+    runlog.emit("text", "判过口径:", c.get("pass", ""), channel='A')
     if c.get("evidence"):
-        print("证据来源:", " ; ".join(c["evidence"]))
+        runlog.emit("text", "证据来源:", " ; ".join(c["evidence"]), channel='A')
 
 def plan(task=None):
     """打印用例/相关帧序列(不发). task 如 '4-1'/'4-2'/'common'."""
     if task is None:
-        print("== 用例 ==")
+        runlog.emit("text", "== 用例 ==", channel='A')
         for cid, c in CASES.items():
-            print("  %-8s %s" % (cid, c["name"]))
-        print("用法: plan <用例id|tag> ; 例: plan 4-1")
+            runlog.emit("text", "  %-8s %s" % (cid, c["name"]), channel='A')
+        runlog.emit("text", "用法: plan <用例id|tag> ; 例: plan 4-1", channel='A')
         return 0
     if task in CASES:
         _print_case(task)
         return 0
     matched = specs_for(task)
-    print("任务 %s 无预定义用例; 该 tag 相关帧:" % task)
+    runlog.emit("text", "任务 %s 无预定义用例; 该 tag 相关帧:" % task, channel='A')
     if not matched:
-        print("  (无)  可用: cases / list / plan 4-1 / plan 4-2")
+        runlog.emit("text", "  (无)  可用: cases / list / plan 4-1 / plan 4-2", channel='A')
         return 0
     for s in matched:
-        print("  - %-38s %s" % (s["id"], s["name"]))
-        print("      期望: %s" % s.get("expect", ""))
+        runlog.emit("text", "  - %-38s %s" % (s["id"], s["name"]), channel='A')
+        runlog.emit("text", "      期望: %s" % s.get("expect", ""), channel='A')
     return 0
 
 def runcase(case_id, wait=3.0, dry=False, _json=False):
@@ -156,8 +157,8 @@ def runcase(case_id, wait=3.0, dry=False, _json=False):
     if case_id not in CASES:
         raise KeyError("未知用例 %r; 可用: %s" % (case_id, ", ".join(CASES)))
     case = CASES[case_id]
-    print("== runcase %s | %s%s" % (case_id, case["name"], "  [DRY]" if dry else ""))
-    print("前置:", case.get("pre", ""))
+    runlog.emit("text", "== runcase %s | %s%s" % (case_id, case["name"], "  [DRY]" if dry else ""), channel='A')
+    runlog.emit("text", "前置:", case.get("pre", ""), channel='A')
     ser = None
     saw_factory = False
     any_fail = any_tbd = False
@@ -171,20 +172,20 @@ def runcase(case_id, wait=3.0, dry=False, _json=False):
             if "wait" in st:
                 row["type"] = "wait"
                 row["sec"] = st["wait"]
-                print("[%d] 等待 %.1fs" % (i, st["wait"]))
+                runlog.emit("text", "[%d] 等待 %.1fs" % (i, st["wait"]), channel='A')
                 if ser:
                     time.sleep(st["wait"])
             elif st.get("note_only"):
                 row["type"] = "note"
                 row["text"] = st.get("text", "")
-                print("[%d] (不发帧) %s" % (i, st.get("text", "")))
+                runlog.emit("text", "[%d] (不发帧) %s" % (i, st.get("text", "")), channel='A')
             else:
                 row["type"] = "send"
                 m = resolve(st["send"])
                 if len(m) != 1:
                     row["verdict"], row["reason"] = "FAIL", "目录无/歧义帧 %r(匹配 %d)" % (st["send"], len(m))
                     any_fail = True
-                    print("[%d] SEND %s -> FAIL: %s" % (i, st["send"], row["reason"]))
+                    runlog.emit("text", "[%d] SEND %s -> FAIL: %s" % (i, st["send"], row["reason"]), channel='A')
                     rows.append(row)
                     continue
                 s = m[0]
@@ -197,21 +198,21 @@ def runcase(case_id, wait=3.0, dry=False, _json=False):
                 if dry:
                     row["verdict"] = "DRY"
                     shown = frame.hex(" ").upper()
-                    print("[%d] [DRY] send %-38s (%dB) %s" % (i, s["id"], len(frame), shown))
-                    print("     期望: %s" % (st.get("expect") or s.get("expect", "")))
+                    runlog.emit("text", "[%d] [DRY] send %-38s (%dB) %s" % (i, s["id"], len(frame), shown), channel='A')
+                    runlog.emit("text", "     期望: %s" % (st.get("expect") or s.get("expect", "")), channel='A')
                     rows.append(row)
                     continue
                 # 步骤头(`[%d]` 那个步号是**编排上下文**, 帧行上没有)与帧行并存:
                 #   步骤头说"这是第几步", 帧行说"这一帧是什么协议/发给谁/干什么".
-                print("[%d] send %s | %s" % (i, s["id"], s["name"]))
+                runlog.emit("text", "[%d] send %s | %s" % (i, s["id"], s["name"]), channel='A')
                 frame, rx, response = _catalog_exchange(ser,frame,wait,s)
                 v, reason = machine_verdict(s, rx, response)
                 row["rx"] = rx.hex(" ").upper() if rx else ""
                 row["verdict"], row["reason"] = v, reason
                 if s.get("needs_factory") and not saw_factory:
-                    print("     WARN: 该帧需厂内(needs_factory); 若未先 645.factory 会 DAR=MatchAuth")
-                print("     期望: %s" % (st.get("expect") or s.get("expect", "")))
-                print("     VERDICT: %-4s %s" % (v, reason))
+                    runlog.emit("text", "     WARN: 该帧需厂内(needs_factory); 若未先 645.factory 会 DAR=MatchAuth", channel='A')
+                runlog.emit("text", "     期望: %s" % (st.get("expect") or s.get("expect", "")), channel='A')
+                runlog.emit("text", "     VERDICT: %-4s %s" % (v, reason), channel='A')
                 any_fail = any_fail or v == "FAIL"
                 any_tbd = any_tbd or v == "TBD"
             rows.append(row)
@@ -229,11 +230,11 @@ def runcase(case_id, wait=3.0, dry=False, _json=False):
         overall = "PASS(无发送步骤)"
     else:
         overall = "PASS(串口侧)"
-    print("\n--- case %s 汇总: %d 个 send 步骤" % (case_id, n_send))
-    print("RESULT: %s" % overall)
-    print("判过口径(科学判据, 需人工核对):", case.get("pass", ""))
+    runlog.emit("text", "\n--- case %s 汇总: %d 个 send 步骤" % (case_id, n_send), channel='A')
+    runlog.emit("text", "RESULT: %s" % overall, channel='A')
+    runlog.emit("text", "判过口径(科学判据, 需人工核对):", case.get("pass", ""), channel='A')
     if case.get("evidence"):
-        print("证据来源:", " ; ".join(case["evidence"]))
+        runlog.emit("text", "证据来源:", " ; ".join(case["evidence"]), channel='A')
     if _json:
         _pjson({"case": case_id, "name": case["name"], "result": overall, "steps": rows})
     if overall == "DRY":
@@ -241,7 +242,7 @@ def runcase(case_id, wait=3.0, dry=False, _json=False):
     return verdict_exit(overall)   # 契约单点: PASS*→0 / FAIL*→1 / TBD 等→2
 
 def _pjson(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+    runlog.emit("text", json.dumps(obj, ensure_ascii=False, indent=2), channel='A')
 
 def cmd_list(tag, as_json):
     rows = specs_for(tag) if tag else SPECS
@@ -249,12 +250,12 @@ def cmd_list(tag, as_json):
         _pjson({"frames": [_snapshot(s) for s in rows]})
         return 0
     if not rows:
-        print("(无帧)")
+        runlog.emit("text", "(无帧)", channel='A')
         return 0
     for s in rows:
-        print("%-38s %-22s kind=%-6s tags=%s" % (s["id"], s["name"], s.get("kind", ""),
-                                                 ",".join(s.get("tags", []))))
-    print("共 %d 条; 叠加层: %s" % (len(rows), _OVERLAY_PATH))
+        runlog.emit("text", "%-38s %-22s kind=%-6s tags=%s" % (s["id"], s["name"], s.get("kind", ""),
+                                                 ",".join(s.get("tags", []))), channel='A')
+    runlog.emit("text", "共 %d 条; 叠加层: %s" % (len(rows), _OVERLAY_PATH), channel='A')
     return 0
 
 def cmd_search(kw, as_json):
@@ -264,13 +265,13 @@ def cmd_search(kw, as_json):
         _pjson({"query": kw, "matches": [_snapshot(s) for s in hits]})
         return 0
     if not hits:
-        print("search %r: 无匹配" % kw)
+        runlog.emit("text", "search %r: 无匹配" % kw, channel='A')
         return 1
-    print("search %r: %d 条" % (kw, len(hits)))
+    runlog.emit("text", "search %r: %d 条" % (kw, len(hits)), channel='A')
     for s in hits:
-        print("  %-38s %-22s kind=%-6s oad=%-9s omd=%-9s tags=%s"
+        runlog.emit("text", "  %-38s %-22s kind=%-6s oad=%-9s omd=%-9s tags=%s"
               % (s["id"], s["name"], s.get("kind", ""), s.get("oad", ""),
-                 s.get("omd", ""), ",".join(s.get("tags", []))))
+                 s.get("omd", ""), ",".join(s.get("tags", []))), channel='A')
     return 0
 
 def cmd_show(token, as_json):
@@ -278,24 +279,24 @@ def cmd_show(token, as_json):
     if as_json:
         _pjson(_snapshot(s))
         return 0
-    print("%s | %s" % (s["id"], s["name"]))
-    print("kind=%s tags=%s alias=%s" % (s["kind"], ",".join(s.get("tags", [])),
-                                        ",".join(s.get("alias", []))))
+    runlog.emit("text", "%s | %s" % (s["id"], s["name"]), channel='A')
+    runlog.emit("text", "kind=%s tags=%s alias=%s" % (s["kind"], ",".join(s.get("tags", [])),
+                                        ",".join(s.get("alias", []))), channel='A')
     if s.get("oad"):
-        print("oad=%s" % s["oad"])
+        runlog.emit("text", "oad=%s" % s["oad"], channel='A')
     if s.get("omd"):
-        print("omd=%s" % s["omd"])
+        runlog.emit("text", "omd=%s" % s["omd"], channel='A')
     hx = _hex(s)
-    print("hex(%d B): %s" % (len(hx), hx.hex(" ").upper()))
-    print("expect:", s.get("expect", ""))
+    runlog.emit("text", "hex(%d B): %s" % (len(hx), hx.hex(" ").upper()), channel='A')
+    runlog.emit("text", "expect:", s.get("expect", ""), channel='A')
     if s.get("evidence"):
-        print("evidence:", s["evidence"])
+        runlog.emit("text", "evidence:", s["evidence"], channel='A')
     if s.get("needs_factory"):
-        print("needs_factory: True")
+        runlog.emit("text", "needs_factory: True", channel='A')
     if s.get("check"):
-        print("check:", s["check"])
+        runlog.emit("text", "check:", s["check"], channel='A')
     if s.get("note"):
-        print("note:", s["note"])
+        runlog.emit("text", "note:", s["note"], channel='A')
     return 0
 
 def cmd_dry(token, as_json, param=None, chip=None):
@@ -303,12 +304,12 @@ def cmd_dry(token, as_json, param=None, chip=None):
     try:
         hx = _hex(s, param)
     except ValueError as e:
-        print("DRY %s 无法组帧: %s" % (s["id"], e))
+        runlog.emit("text", "DRY %s 无法组帧: %s" % (s["id"], e), channel='A')
         return 2
     note = ""
     if chip is not None:
         if s["kind"] not in ("action", "read"):
-            print("DRY %s: --chip 只对 698 帧有效, 该帧是 %s(645), 645 无第二芯片地址" % (s["id"], s["kind"]))
+            runlog.emit("text", "DRY %s: --chip 只对 698 帧有效, 该帧是 %s(645), 645 无第二芯片地址" % (s["id"], s["kind"]), channel='A')
             return 2
         hx = retarget_frame(hx, chip)
         note = "  [改发 %s, AF=0x%02X]" % (chip_of(hx), _norm_chip(chip))
@@ -319,18 +320,18 @@ def cmd_dry(token, as_json, param=None, chip=None):
             snap["chip"] = chip_of(hx)
         _pjson(snap)
         return 0
-    print("DRY %s (%dB): %s%s" % (s["id"], len(hx), hx.hex(" ").upper(), note))
-    print("kind=%s expect: %s" % (s["kind"], s.get("expect", "")))
+    runlog.emit("text", "DRY %s (%dB): %s%s" % (s["id"], len(hx), hx.hex(" ").upper(), note), channel='A')
+    runlog.emit("text", "kind=%s expect: %s" % (s["kind"], s.get("expect", "")), channel='A')
     return 0
 
 def cmd_cases(as_json):
     if as_json:
         _pjson({"cases": [{"id": cid, "name": c["name"]} for cid, c in CASES.items()]})
         return 0
-    print("== 用例 ==")
+    runlog.emit("text", "== 用例 ==", channel='A')
     for cid, c in CASES.items():
-        print("  %-8s %s" % (cid, c["name"]))
-    print("执行: runcase <id> [--dry]")
+        runlog.emit("text", "  %-8s %s" % (cid, c["name"]), channel='A')
+    runlog.emit("text", "执行: runcase <id> [--dry]", channel='A')
     return 0
 
 def cmd_verbs(keyword=None, as_json=False):
@@ -340,12 +341,12 @@ def cmd_verbs(keyword=None, as_json=False):
         _pjson([{"name": n, "sig": s, "doc": d} for n, s, d in rows])
         return 0
     if not rows:
-        print("(无动词匹配%s) 用 verbs 无参列全部" % ((" " + keyword) if keyword else ""))
+        runlog.emit("text", "(无动词匹配%s) 用 verbs 无参列全部" % ((" " + keyword) if keyword else ""), channel='A')
         return 0
-    print("语义动词积木(首参 ser, 一行一个在脚本 main 拼; 活查询, 随库长大自动增): %d 个%s"
-          % (len(rows), " 含[%s]" % keyword if keyword else ""))
+    runlog.emit("text", "语义动词积木(首参 ser, 一行一个在脚本 main 拼; 活查询, 随库长大自动增): %d 个%s"
+          % (len(rows), " 含[%s]" % keyword if keyword else ""), channel='A')
     for n, s, d in rows:
-        print("  %-32s %s\n        %s" % (n, s, d))
+        runlog.emit("text", "  %-32s %s\n        %s" % (n, s, d), channel='A')
     return 0
 
 def _strip_flags(argv):
@@ -408,7 +409,7 @@ def _cli(argv):
     ensure_utf8_stdout()
     args, fl = _strip_flags(argv)
     if not args:
-        print(__doc__)
+        runlog.emit("text", __doc__, channel='A')
         cmd_cases(False)
         return 0
     cmd = args[0]
@@ -419,15 +420,15 @@ def _cli(argv):
             return cmd_search(args[1] if len(args) > 1 else "", fl["json"])
         if cmd == "show":
             if len(args) < 2:
-                print("show 需帧 id/别名"); return 2
+                runlog.emit("text", "show 需帧 id/别名", channel='A'); return 2
             return cmd_show(args[1], fl["json"])
         if cmd == "dry":
             if len(args) < 2:
-                print("dry 需帧 id/别名"); return 2
+                runlog.emit("text", "dry 需帧 id/别名", channel='A'); return 2
             return cmd_dry(args[1], fl["json"], param=fl["param"], chip=fl["chip"])
         if cmd == "send":
             if len(args) < 2:
-                print("send 需帧 id/别名"); return 2
+                runlog.emit("text", "send 需帧 id/别名", channel='A'); return 2
             res = send(args[1], wait=fl["wait"], _json=fl["json"], param=fl["param"],
                        chip=fl["chip"])
             if fl["json"]:
@@ -444,13 +445,13 @@ def _cli(argv):
             return plan(args[1] if len(args) > 1 else None)
         if cmd == "runcase":
             if len(args) < 2:
-                print("runcase 需用例 id; 可用: cases"); return 2
+                runlog.emit("text", "runcase 需用例 id; 可用: cases", channel='A'); return 2
             return runcase(args[1], wait=fl["wait"], dry=fl["dry"], _json=fl["json"])
-        print("未知命令 %r" % cmd)
-        print(__doc__)
+        runlog.emit("text", "未知命令 %r" % cmd, channel='A')
+        runlog.emit("text", __doc__, channel='A')
         return 2
     except KeyError as e:
-        print("错误:", e)
+        runlog.emit("text", "错误:", e, channel='A')
         return 2
 
 def main():

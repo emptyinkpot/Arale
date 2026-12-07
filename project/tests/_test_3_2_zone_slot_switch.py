@@ -1,3 +1,5 @@
+from common import runlog
+
 from common.gdbvalue import gdb_ints
 from common.gdbvalue import gdb_sym
 from application import operations as app_ops, meter as app_clocks
@@ -17,7 +19,7 @@ import datetime
 import time
 from common import judge
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -93,12 +95,12 @@ def _one_kind(ctx, kind, bp_b):
     ser, J = ctx.ser, ctx.J
     name = commands.swset_name(kind)
     wb = bp_b is not None
-    print("\n===== 3-2 %s切换: 对照半支 + 触发半支 =====" % name)
+    runlog.emit('text', "\n===== 3-2 %s切换: 对照半支 + 触发半支 =====" % name, channel='B')
     if not wb:
         # **降级要喊出来**(不许静默): 没有会话时白盒判据一律不做, 而不是做了判 FAIL。
-        print("   %s 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+        runlog.emit('text', "   %s 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
               "(判过的只是对外行为, 内部指令路径未取证)"
-              % ("-- 用户指定只做黑盒" if ctx.waived else "!!"))
+              % ("-- 用户指定只做黑盒" if ctx.waived else "!!"), channel='B')
 
     # 表钟基准: 固件用的是 pGet_Time(EM_Min)(管理芯跟随计量芯主钟), 读管理芯 RTC 足够(±分 余量足够大)。
     # 读一次不成再补一次 —— 切套刚落了 Save_FrezData、表在写外部 FLASH 时, 紧跟着的一两帧可能整帧无应答,
@@ -112,13 +114,13 @@ def _one_kind(ctx, kind, bp_b):
         raise execution.Stop("%s ⇒ 未定论(退 2), 不是失败" % why)
     now = datetime.datetime.strptime(clock[:19], "%Y-%m-%d %H:%M:%S")
     t_future, t_past = now + datetime.timedelta(minutes=LEAD_MIN), now - datetime.timedelta(minutes=2)
-    print("   表钟=%s ⇒ 未来设定=%s / 过去设定=%s" % (now, t_future, t_past))
+    runlog.emit('text', "   表钟=%s ⇒ 未来设定=%s / 过去设定=%s" % (now, t_future, t_past), channel='B')
 
     # ---- ① 基线 ----
     pre_set = commands.read_zone_slot_switch(ser, kind, wait=WAIT)
     pre_no, pre_no_s = _sw_no(ser, kind, "读 g_*SwNo 基线")
     pre_fr = commands.read_switch_frez(ser, kind, pos=1, wait=WAIT)
-    print("   基线: 设定=%s | %s | 冻结序号=%s" % (pre_set, pre_no_s, pre_fr.get("seq")))
+    runlog.emit('text', "   基线: 设定=%s | %s | 冻结序号=%s" % (pre_set, pre_no_s, pre_fr.get("seq")), channel='B')
     # ↑ 这是**前置**(不认领任何条目): 判据条目里没有一条叫"能读回基线"。它红了会让整项「失败」,
     #   这是有意的 —— 基线都读不出时, 后面的"没变"全是没有对照的假通过。
     J.add("基线读取(设定/g_*SwNo/切换冻结三条都取到)",
@@ -136,9 +138,9 @@ def _one_kind(ctx, kind, bp_b):
         if got:
             slot_which = got
     plant_ok, plant_why, plant_orig = commands.plant_bak_tabs(ser, kind, which=slot_which, wait=WAIT)
-    print("   前置预置(备用套写成与当前套不同): %s" % plant_why)
+    runlog.emit('text', "   前置预置(备用套写成与当前套不同): %s" % plant_why, channel='B')
     if not plant_ok:
-        print("   !! 前置预置没成 ⇒ 判据②b/④ 本次**不产出记录**(记未证, 不是 FAIL 也不是通过)")
+        runlog.emit('text', "   !! 前置预置没成 ⇒ 判据②b/④ 本次**不产出记录**(记未证, 不是 FAIL 也不是通过)", channel='B')
 
     # ---- ② 对照半支: 写未来 → 应"待切但不切" ----
     # 未来时刻**不** Post_Message(MSG_MinStep)(固件 TaskRate.c:429-431 只在"设定≤现在"时发),
@@ -209,8 +211,8 @@ def _one_kind(ctx, kind, bp_b):
         # 按同一份 `vars` 各补一条 —— 四者是一次取证的四面, 不是四次。
         J.extend([r_p])
         wv = (r_p or {}).get("vars") or {}
-        print("      断[B] 记录: ok=%s | %s" % ((r_p or {}).get("ok"), (r_p or {}).get("detail")))
-        print("      停时读到: %s" % wv)
+        runlog.emit('text', "      断[B] 记录: ok=%s | %s" % ((r_p or {}).get("ok"), (r_p or {}).get("detail")), channel='B')
+        runlog.emit('text', "      停时读到: %s" % wv, channel='B')
         # ⚠ 判"这一次停到没有"只能看 `ok`(True=命中): `fire_hit` 的记录里**没有** `hit` 键 ——
         #   `record()` 早把它拿去定 `ok` 并折进 `detail` 了(5-3 判据② 因此吃过一次假 FAIL)。
         #   没命中 ⇒ 下面三条不产出(与库里的 `if hit_p is not None:` 同一条界), 不拿空值顶数。
@@ -259,7 +261,7 @@ def _one_kind(ctx, kind, bp_b):
               % (len(snap_bak_before), len(snap_cur0),
                  "不同" if snap_bak_before != snap_cur0 else "**相同** ⇒ ②b 本次无分辨力"))
     else:
-        print("   !! 前置预置没成 ⇒ 判据②b 本次不产出记录(记未证)")
+        runlog.emit('text', "   !! 前置预置没成 ⇒ 判据②b 本次不产出记录(记未证)", channel='B')
 
     # ---- ④ 判据④「切后费率归属按新套」—— 串口观测可直接观察: 同一分节拍内 `Calculate_RateNo()`
     #   (TaskRate.c:85-94) 会用**换过之后**的当前套时段表重算 g_RateNo ⇒ 写进去的费率号应当出现。
@@ -285,7 +287,7 @@ def _one_kind(ctx, kind, bp_b):
     # ⚠ 收拾失败会把表留在"当前套 = 预置值"——**这是改动了表态**, 必须喊出来。故这里**重试**并复核到底。
     if plant_ok:
         rok, rwhy = commands.restore_bak_tabs(ser, kind, plant_orig, which=slot_which, wait=WAIT)
-        print("   恢复备用套原值: %s" % rwhy)
+        runlog.emit('text', "   恢复备用套原值: %s" % rwhy, channel='B')
         if rok:
             sw_ok = False
             for attempt in (1, 2, 3):
@@ -303,14 +305,14 @@ def _one_kind(ctx, kind, bp_b):
                 # 切套体 = 备用套覆盖当前套 ⇒ 复原后当前套应 == **原备用套**; 表两套原值本就相同 ⇒ 也是原当前套
                 sw_ok = cur_back != b"" and cur_back == snap_bak0
                 if sw_ok:
-                    print("   收拾复核: 当前套整表 == 原值  PASS；本表两套原值%s"
-                          % ("本就相同" if snap_cur0 == snap_bak0 else "**本就不同**: 已复原到原备用套"))
+                    runlog.emit('text', "   收拾复核: 当前套整表 == 原值  PASS；本表两套原值%s"
+                          % ("本就相同" if snap_cur0 == snap_bak0 else "**本就不同**: 已复原到原备用套"), channel='B')
                     break
-                print("   !! 收拾第%d次未复原(%s; 当前套整表%s原值) —— 重试"
-                      % (attempt, sw_msg, "==" if cur_back == snap_bak0 else "!="))
+                runlog.emit('text', "   !! 收拾第%d次未复原(%s; 当前套整表%s原值) —— 重试"
+                      % (attempt, sw_msg, "==" if cur_back == snap_bak0 else "!="), channel='B')
             if not sw_ok:
-                print("   !!⚠ 收拾三次都没把当前套切回原值 —— **表被留在预置后的状态**;"
-                      " 请再发一次「645 0x14 写切换设定为过去时刻」或跑 scripts/_restore_all.py")
+                runlog.emit('text', "   !!⚠ 收拾三次都没把当前套切回原值 —— **表被留在预置后的状态**;"
+                      " 请再发一次「645 0x14 写切换设定为过去时刻」或跑 scripts/_restore_all.py", channel='B')
 
 def part_switch(ctx):
     """断[A] 旁证 + ②③④⑤a⑤b(zone/slot 两支) —— 一轮取全部条目。

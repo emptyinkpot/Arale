@@ -14,7 +14,6 @@ from application.meter import Meter
 from application.freezes import configured_boundary
 from meterlib.p698 import FREEZE_SUBCLASS_HOUR
 from common import runlog
-from common.console import ensure_utf8_stdout
 
 CROSSINGS = 2  # 本次连续采集的整点数
 BATCH_SIZE = 3  # 每次请求的数据列数，序号和时标由Meter自动补齐
@@ -37,7 +36,7 @@ def capture(label, func, *args, **kwargs):
         if getattr(exc, 'dar', None) is not None:
             result['dar'] = exc.dar
     result["answered_at"] = datetime.datetime.now().isoformat(timespec="milliseconds")
-    print(result, flush=True)
+    runlog.emit("text", result, flush=True, channel='B')
     return result
 
 
@@ -89,7 +88,7 @@ def emit_rows(index, boundary, crossed, current, batches):
                     row['frozen_response'] = batch
             else:
                 row['frozen_response'] = batch
-            print(row, flush=True)
+            runlog.emit("text", row, flush=True, channel='B')
 
 
 def collect(meter, oads):
@@ -101,7 +100,7 @@ def collect(meter, oads):
         clock = capture(stage + "前计量芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="计量芯"))))
         latest = capture(stage + "前最新记录", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_record(meter, FREEZE_SUBCLASS_HOUR, (), chip="管理芯"))))
         if "exception" in clock or "exception" in latest:
-            print("停止拨钟：边界所需表钟或最新记录读取异常", flush=True)
+            runlog.emit("text", "停止拨钟：边界所需表钟或最新记录读取异常", flush=True, channel='B')
             return
         start = datetime.datetime.strptime(clock["value"], "%Y-%m-%d %H:%M:%S")
         # 恢复表钟后可能存在未来历史记录，选其后的边界以采集新时标。
@@ -125,11 +124,9 @@ def collect(meter, oads):
 
 
 def main():
-    ensure_utf8_stdout()
-    with runlog.run("4_3_hour_freeze_blackbox_collect",
-                    logdir=str(Path(__file__).resolve().parent / "log")) as log:
-        print("详细日志：", log, flush=True)
-        print("沿用原小时冻结配置，采集正反向有功总槽；拨钟跨整点会新增冻结记录。", flush=True)
+    def collect(log):
+        runlog.emit("text", "详细日志：", log, flush=True, channel='B')
+        runlog.emit("text", "沿用原小时冻结配置，采集正反向有功总槽；拨钟跨整点会新增冻结记录。", flush=True, channel='B')
         with Meter() as meter:
             state = None
             entered = False
@@ -148,8 +145,8 @@ def main():
                     return
                 oads = tuple(oad for oad, _ in ITEMS
                              if oad in {row[1] for row in config['value']})
-                print(dict(label='原配置未包含的有功总槽',
-                           value=[oad for oad, _ in ITEMS if oad not in oads]), flush=True)
+                runlog.emit("text", dict(label='原配置未包含的有功总槽',
+                           value=[oad for oad, _ in ITEMS if oad not in oads]), flush=True, channel='B')
                 collect(meter, oads)
             finally:
                 if state is not None:
@@ -159,7 +156,10 @@ def main():
                         capture(f"{chip}恢复后表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip=chip))))
                 if entered:
                     capture("退出厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.exit_factory())))
+    return runlog.execute(
+        "4_3_hour_freeze_blackbox_collect", collect,
+        logdir=str(Path(__file__).resolve().parent / "log"))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)

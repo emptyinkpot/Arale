@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from application import objects, plc
 from application.meter import Meter
-from application.result import capture, json_value, save
+from application.result import capture, json_value
 from application.operations import operation
 from common import runlog
 from meterlib import transport
@@ -37,7 +37,8 @@ def main(argv=None):
     data['arguments']['output'] = str(output)
     meter = Meter(port=args.port, baud=args.baud, probe=False)
     error = None
-    with runlog.run(output.stem, logdir=str(output.parent)):
+    with runlog.execute(output.stem, logdir=str(output.parent),
+                    result_json=True, result_path=output):
         try:
             start = time.monotonic()
             meter.open()
@@ -52,15 +53,15 @@ def main(argv=None):
                            energy=operation(meter, 'read', objects.OAD_ENERGY_FORWARD_ALL_4,
                                             timeout=args.timeout, quiet=True))
                 data['reads'].append(row)
-                save(output, data)
-                print(json.dumps(row, ensure_ascii=False, default=json_value))
+                runlog.emit('result', data=data, channel='B')
+                runlog.emit("text", json.dumps(row, ensure_ascii=False, default=json_value), channel='B')
         except Exception as exc:
             error = data['error'] = dict(type=type(exc).__name__, message=str(exc))
         finally:
             data['close'] = capture(meter.close)
             data['finished'] = datetime.now().isoformat()
-            save(output, data)
-            print(f'采集文件：{output}')
+            runlog.emit('result', data=data, channel='B')
+            runlog.emit("text", f'采集文件：{output}', channel='B')
     return 1 if error else 0
 
 

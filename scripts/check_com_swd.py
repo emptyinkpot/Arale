@@ -20,9 +20,11 @@ import sys
 import time
 
 
+from common import runlog
+
 from application.debug.bench import check_bench                    # noqa: E402
 from common.cli import guard_argv                       # noqa: E402
-from common.console import ensure_utf8_stdout           # noqa: E402
+from common.runlog import ensure_utf8_stdout           # noqa: E402
 
 
 def _scope(serial_only, probe_only):
@@ -44,34 +46,34 @@ def main(argv=None):
     serial_only = "--serial-only" in argv
     probe_only = "--swd-only" in argv
     if serial_only and probe_only:
-        print("!! --serial-only 与 --swd-only 只能给一个。")
+        runlog.emit('text', "!! --serial-only 与 --swd-only 只能给一个。", channel='B')
         return 2
     if serial_only and full:
-        print("!! --full 是给探针那半边的(FPB 断点 + DWT 观察点), 配 --serial-only 没东西可跑。")
+        runlog.emit('text', "!! --full 是给探针那半边的(FPB 断点 + DWT 观察点), 配 --serial-only 没东西可跑。", channel='B')
         return 2
 
-    print("== 台面体检 ==")
+    runlog.emit('text', "== 台面体检 ==", channel='B')
     if serial_only or probe_only:
-        print("   范围: 只跑 %s (离线断言照常先跑)。" % _scope(serial_only, probe_only))
+        runlog.emit('text', "   范围: 只跑 %s (离线断言照常先跑)。" % _scope(serial_only, probe_only), channel='B')
     if full:
-        print("   带 --full: 最后再加 SWD 三关(开一场 gdb 会话, 会停核/下断点/挂观察点)。")
+        runlog.emit('text', "   带 --full: 最后再加 SWD 三关(开一场 gdb 会话, 会停核/下断点/挂观察点)。", channel='B')
 
     t = time.time()
     rep = check_bench(want_serial=not probe_only, want_probe=not serial_only, full=full)
     used = time.time() - t
 
-    print("\n== 台面体检汇总 ==")
+    runlog.emit('text', "\n== 台面体检汇总 ==", channel='B')
     for r in rep.rows:
-        print("   %-10s %-6s %6.2fs" % (r.name, "通过" if r.ok else "**不过**", r.seconds))
+        runlog.emit('text', "   %-10s %-6s %6.2fs" % (r.name, "通过" if r.ok else "**不过**", r.seconds), channel='B')
         for line in r.why.splitlines():
-            print("       %s" % line)
+            runlog.emit('text', "       %s" % line, channel='B')
     if rep.skipped:
-        print("   停在这儿: 后面 %d 步没跑 —— 它们必然也过不了, 不等了。" % rep.skipped)
-    print("   台面体检共用 %.2fs。" % used)
+        runlog.emit('text', "   停在这儿: 后面 %d 步没跑 —— 它们必然也过不了, 不等了。" % rep.skipped, channel='B')
+    runlog.emit('text', "   台面体检共用 %.2fs。" % used, channel='B')
     if rep.ok:
-        print("   %s都通。" % _scope(serial_only, probe_only))
+        runlog.emit('text', "   %s都通。" % _scope(serial_only, probe_only), channel='B')
         return 0
-    print("   上面**不过**那一行的说明就是原因, 按它查; 修完重跑本脚本。")
+    runlog.emit('text', "   上面**不过**那一行的说明就是原因, 按它查; 修完重跑本脚本。", channel='B')
     return 2
 
 

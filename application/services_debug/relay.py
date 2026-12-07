@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """relay —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.gdbvalue import gdb_bytes
 from common.gdbvalue import gdb_ints
 from swdbg import breakpoint
@@ -467,11 +468,11 @@ def read_relayfail_rows(ser, positions=(1, 2, 3), chip=None, wait=3.0, quiet=Fal
             # ⚠ 四种"读不出"必须分清(5-3 实踩的同一处): DAR 打回 / 记录区为空 / 解不出行 / 真静默。
             #   混成一句会把**固件状态错**说成"表里没记录"。
             if row is None:
-                print("   [读回] 负荷开关误动作 pos%d: %s"
-                      % (p, _rec_none_reason(ud, "负荷开关误动作")))
+                runlog.emit("text", "   [读回] 负荷开关误动作 pos%d: %s"
+                      % (p, _rec_none_reason(ud, "负荷开关误动作")), channel='A')
             else:
-                print("   [读回] 负荷开关误动作 pos%d: 序号=%s 发生=%s 结束=%s"
-                      % (p, row["seq"], row["t_start"] or "-", row["t_end"] or "(未结束)"))
+                runlog.emit("text", "   [读回] 负荷开关误动作 pos%d: 序号=%s 发生=%s 结束=%s"
+                      % (p, row["seq"], row["t_start"] or "-", row["t_end"] or "(未结束)"), channel='A')
     return out
 
 
@@ -581,7 +582,7 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
     返回 `(recs, details, scope)` —— 与 3-1/3-2/5-2/5-3/4-7 同形: **`scope is None` = 半途中止**
     (结构信号, 别让脚本去嗅文案)。**本函数不总结论** —— 判定只有 `common/judge.py` 一处。
     """
-    print("\n===== 5-11 负荷开关误动作: 归位 → 一致(否定) → 不符 → 一致 → 不符 → 末段一致 → 698 读回 =====")
+    runlog.emit("text", "\n===== 5-11 负荷开关误动作: 归位 → 一致(否定) → 不符 → 一致 → 不符 → 末段一致 → 698 读回 =====", channel='A')
     recs = []
 
     # 进厂内: **读记录同样受 Chk_SafeMode 管**(见 docstring) —— 缺了这一步整种观测读空。
@@ -590,18 +591,18 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
     def add(label, ok, why, crit=None, falsify=None, obs=judge.SERIAL):
         """`ok` 三态: True 达成 / False 观察到不对 / **None 没做成**(没命中、没读到)。"""
         recs.append(rec(label, ok, why, crit=crit, obs=obs, falsify=falsify))
-        print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+        runlog.emit("text", "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='A')
 
     # 断点观测接线: 没有会话时六次注入全不做(注入没有可降级的黑盒替身), 但**要说全**。
     wb = wb or {}
     inj, miss = wb.get("inj"), wb.get("miss")
     have_wb = inj is not None and miss is not None
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
               "(对外行为可判, 内部现算规则 / 两条写库路径 / 开关状态位未取证 —— "
-              "见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+              "见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
     # ---- 基线 ----
     t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
@@ -613,14 +614,14 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
         if lst0 is None:
             why = ("表钟或负荷开关误动作记录读**不成**(表钟=%s; 最新一条 的读回既不是「有行」也不是"
                    "「空表应答」)⇒ 基线无对照, 中止" % t0)
-            print("   !! %s" % why)
+            runlog.emit("text", "   !! %s" % why, channel='A')
             return [rec("基线读取 ⇒ 中止", None, why, obs=judge.SERIAL)], [why], None
     by0 = rows_by_seq(rows0)     # 同形复用(它只碰 r["seq"], 无子项色彩; 本仓已另有 lp_rows_by_seq, 不再添第三份)
     seq0 = rfl_top(by0)
     _sh0 = ("记录区当前为空" if rows0.get(1) is None
             else "序号=%s 发生=%s 结束=%s" % (seq0, rows0[1]["t_start"] or "-",
                                              rows0[1]["t_end"] or "(未结束)"))
-    print("   基线: 表钟=%s | %s" % (t0, _sh0))
+    runlog.emit("text", "   基线: 表钟=%s | %s" % (t0, _sh0), channel='A')
     add("参考: 基线形态(记录区空 / 最新一条是否有头无尾 —— 归位那两段在任何形态下都收敛)",
         None, _sh0)
 
@@ -635,8 +636,8 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
                    crit=None,
                    falsify="命令与实测不符也不进比对 ⇒ 走不到 %s(即便如此, 归位仍然成立)" % breakpoint.text(bp_call))
         _h0v = (r_h0.get("at_vals") or {}) if r_h0 is not None else {}
-        print("      断[A] 归位①: ok=%s | %s" % ((r_h0 or {}).get("ok"), (r_h0 or {}).get("detail")))
-        print("      注入前那一停读到: %s" % _h0v)
+        runlog.emit("text", "      断[A] 归位①: ok=%s | %s" % ((r_h0 or {}).get("ok"), (r_h0 or {}).get("detail")), channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % _h0v, channel='A')
         add("参考: 归位①(注入 命令=合闸·实测=分闸) —— 基线 temp=%s / g_FailStat[0]=%s / "
             "g_RelayFlg=%s" % (_h0v.get("temp"), _h0v.get("g_FailStat[0]"), _h0v.get("g_RelayFlg")),
             None, "命中=%s(命中 ⇔ 基线 temp 为真 ⇒ 这一段真的调了一次 Recd_RelayFail)"
@@ -648,7 +649,7 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
                          "那不是失败)" % (breakpoint.text(bp_judge), breakpoint.text(bp_wre)),
                    crit=None,
                    falsify="基线有悬空行而「记录结束」支仍走不到 ⇒ 不会停到 %s" % breakpoint.text(bp_wre))
-        print("      断[A] 归位②: ok=%s | %s" % ((r_h1 or {}).get("ok"), (r_h1 or {}).get("detail")))
+        runlog.emit("text", "      断[A] 归位②: ok=%s | %s" % ((r_h1 or {}).get("ok"), (r_h1 or {}).get("detail")), channel='A')
         add("参考: 归位②(注入 命令=合闸·实测=合闸)", None,
             "命中=%s; %s" % ((r_h1 or {}).get("ok"), (r_h1 or {}).get("detail") or "-"))
     else:
@@ -678,8 +679,8 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
     rows_a = read_relayfail_rows(ser, (1, 2, 3), wait=wait, quiet=True)
     _seq_a = rfl_top(rows_by_seq(rows_a))
     if r_miss is not None:
-        print("      断[A] 否定那一趟: ok=%s | %s" % (r_miss.get("ok"), r_miss.get("detail")))
-        print("      注入前那一停读到: %s" % (r_miss.get("at_vals") or {}))
+        runlog.emit("text", "      断[A] 否定那一趟: ok=%s | %s" % (r_miss.get("ok"), r_miss.get("detail")), channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_miss.get("at_vals") or {}), channel='A')
         add("断[A] 命令与实测一致时, 写库调用点(:521)**未被走到**(该指令路径不存在)",
             r_miss.get("ok"), r_miss.get("detail") or "没做成 —— 未证",
             crit="⑤", obs=judge.DEBUG,
@@ -711,11 +712,11 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
     t_diff1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     if r_diff is not None:
         _dv = r_diff.get("vars") or {}
-        print("      断[A] 不符那一趟: ok=%s | %s" % (r_diff.get("ok"), r_diff.get("detail")))
-        print("      停时读到: %s" % _dv)
+        runlog.emit("text", "      断[A] 不符那一趟: ok=%s | %s" % (r_diff.get("ok"), r_diff.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % _dv, channel='A')
         for _ln in (r_diff.get("injects") or []):
-            print("      注入账: %s" % _ln)
-        print("      注入前那一停读到: %s" % (r_diff.get("at_vals") or {}))
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_diff.get("at_vals") or {}), channel='A')
         _cmd_v = gdb_ints(_dv.get("g_RelayCmd[0]"))
         _flg_v = gdb_ints(_dv.get("g_RelayFlg"))
         _stat_got = gdb_bool(_dv.get("stat"))
@@ -767,11 +768,11 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
                     falsify="固件没有「记录结束」这条路径 ⇒ 命令与实测恢复一致后走不到 %s" % breakpoint.text(bp_wre))
     t_same1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     if r_end is not None:
-        print("      断[A] 一致那一趟: ok=%s | %s" % (r_end.get("ok"), r_end.get("detail")))
-        print("      停时读到: %s" % (r_end.get("vars") or {}))
+        runlog.emit("text", "      断[A] 一致那一趟: ok=%s | %s" % (r_end.get("ok"), r_end.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % (r_end.get("vars") or {}), channel='A')
         for _ln in (r_end.get("injects") or []):
-            print("      注入账: %s" % _ln)
-        print("      注入前那一停读到: %s" % (r_end.get("at_vals") or {}))
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_end.get("at_vals") or {}), channel='A')
         add("断[A] 命令与实测恢复一致 ⇒ 落到「记录结束」写库位置(%s)"
             % (breakpoint.text(bp_wre)), r_end.get("ok"),
             r_end.get("detail") or "没命中 —— 未证", crit="②", obs=judge.DEBUG,
@@ -818,11 +819,11 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
     t_start1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     if r_start is not None:
         _sv = r_start.get("vars") or {}
-        print("      断[A] 二次不符那一趟: ok=%s | %s" % (r_start.get("ok"), r_start.get("detail")))
-        print("      停时读到: g_RelaySta=%s" % _sv.get("g_RelaySta"))
+        runlog.emit("text", "      断[A] 二次不符那一趟: ok=%s | %s" % (r_start.get("ok"), r_start.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: g_RelaySta=%s" % _sv.get("g_RelaySta"), channel='A')
         for _ln in (r_start.get("injects") or []):
-            print("      注入账: %s" % _ln)
-        print("      注入前那一停读到: %s" % (r_start.get("at_vals") or {}))
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_start.get("at_vals") or {}), channel='A')
         add("断[A] 命令与实测不符 ⇒ 落到「记录开始」写库位置(%s)" % (breakpoint.text(bp_wrs)),
             r_start.get("ok"), r_start.get("detail") or "没命中 —— 未证",
             crit="①", obs=judge.DEBUG,
@@ -881,8 +882,8 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
     rows_e = read_relayfail_rows(ser, (1, 2, 3), wait=wait)
     by_e = rows_by_seq(rows_e)
     if r_end2 is not None:
-        print("      断[A] 末段一致: ok=%s | %s" % (r_end2.get("ok"), r_end2.get("detail")))
-        print("      注入前那一停读到: %s" % (r_end2.get("at_vals") or {}))
+        runlog.emit("text", "      断[A] 末段一致: ok=%s | %s" % (r_end2.get("ok"), r_end2.get("detail")), channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_end2.get("at_vals") or {}), channel='A')
         add("断[A] 末段一致落到「记录结束」写库位置(%s)" % (breakpoint.text(bp_wre)),
             r_end2.get("ok"), r_end2.get("detail") or "没命中 —— 未证",
             crit="②", obs=judge.DEBUG,
@@ -919,8 +920,8 @@ def relayfail_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, neg_window=4.0,
         scope = "黑盒+白盒"
     n_fail = sum(1 for r in recs if r["ok"] is False)
     n_tbd = sum(1 for r in recs if r["ok"] is None)
-    print("===== 5-11 负荷开关误动作: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
-          % (len(recs), n_fail, n_tbd, scope))
+    runlog.emit("text", "===== 5-11 负荷开关误动作: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
+          % (len(recs), n_fail, n_tbd, scope), channel='A')
     details = ["%s: %s" % (r["name"], r["detail"]) for r in recs]
     if not have_wb:
         details.append("未做: 断点观测(白盒) —— %s; 要证『两条写库路径 / 现算规则 / 开关状态位』"

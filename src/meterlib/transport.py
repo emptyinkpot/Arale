@@ -4,8 +4,9 @@ import os
 import time
 import importlib
 import uuid
+import multiprocessing
 
-from common import faultlog, events
+from common import runlog
 
 
 __all__ = ["PortselError", "list_ports", "candidates", "describe", "pick",
@@ -313,26 +314,25 @@ def exchange_bytes(ser, frame, wait=2.0, tag="", peer="", what="", quiet=False):
     每次收发使用独立transaction_id，记录传输方式、端口、协议和调用方标签。
     serial.tx仅证明底层write及flush完成；写异常的written为已知写入字节数。
     """
-    from common import loglabel
     if wait <= 0:
         raise ValueError('收发超时必须大于0')
     started = time.monotonic()
     deadline = started + wait
-    proto = loglabel.proto_of(frame)
+    proto = runlog.proto_of(frame)
     context = log_context(ser, transaction_id=uuid.uuid4().hex,
                           protocol=proto, tag=tag, peer=peer, operation=what)
     wire = dict(n=len(frame), hex=frame.hex(" ").upper())
-    events.emit('serial.tx.attempt', **context, **wire)
+    runlog.emit('serial.tx.attempt', **context, **wire, channel='A')
     try:
         write_bytes(ser, frame, deadline=deadline)
     except Exception as exc:
-        events.emit('serial.tx.error', **context, **wire,
+        runlog.emit('serial.tx.error', **context, **wire,
                     written=getattr(exc, 'bytes_written', 0),
-                    error=dict(type=type(exc).__name__, message=str(exc)))
+                    error=dict(type=type(exc).__name__, message=str(exc)), channel='A')
         raise
-    events.emit('serial.tx', **context, **wire, state='written')
-    if not quiet:
-        print(loglabel.frame_line("发", frame, proto=proto, peer=peer, what=what))
+    runlog.emit('serial.tx', **context, **wire, state='written',
+                display=None if quiet else {'kind': 'frame', 'direction': '发',
+                'frame': frame, 'protocol': proto, 'peer': peer, 'what': what}, channel='A')
     buf = bytearray()
     last_rx = None
     try:
@@ -345,21 +345,21 @@ def exchange_bytes(ser, frame, wait=2.0, tag="", peer="", what="", quiet=False):
                 break
             time.sleep(min(0.02, max(0, deadline - time.monotonic())))
     except Exception as exc:
-        events.emit('serial.rx.error', **context, n=len(buf), hex=buf.hex(' ').upper() or None,
-                    error=dict(type=type(exc).__name__, message=str(exc)))
+        runlog.emit('serial.rx.error', **context, n=len(buf), hex=buf.hex(' ').upper() or None,
+                    error=dict(type=type(exc).__name__, message=str(exc)), channel='A')
         raise
-    if not quiet:
-        print(loglabel.frame_line("收", bytes(buf), proto=proto, peer=peer, what=what))
     # 收不到时 `hex=None`, **不是** `"(无应答)"` —— 这一路是给机器读的, `None` 才是可判的:
     # 读方 `r["hex"] is None` 一句话就分得出"表压根没应"与"应了、内容恰好是这个字符串"。
     # `waited` = **实际**等了多久(不是 `wait=` 那个上限) —— 「这一帧为什么慢」只有它答得了;
     # 使用单调时钟记录整笔收发耗时，避免系统校时影响超时预算。
-    if events.enabled():
-        events.emit("serial.rx", **context, n=len(buf), hex=buf.hex(" ").upper() or None,
-                    unit='exchange', waited=round(time.monotonic() - started, 3))
+    runlog.emit("serial.rx", **context, n=len(buf), hex=buf.hex(" ").upper() or None,
+                unit='exchange', waited=round(time.monotonic() - started, 3),
+                display=None if quiet else {'kind': 'frame', 'direction': '收',
+                'frame': bytes(buf), 'protocol': proto, 'peer': peer, 'what': what}, channel='A')
+    if runlog.enabled():
         if not buf:
-            events.emit('serial.rx.timeout', **context, n=0, hex=None,
-                        waited=round(time.monotonic() - started, 3))
+            runlog.emit('serial.rx.timeout', **context, n=0, hex=None,
+                        waited=round(time.monotonic() - started, 3), channel='A')
     return bytes(buf)
 
 
@@ -485,7 +485,8 @@ def _open_port(device, settings, raw):
             raise fallback_error from error
 
 
-def _probe_port(device, probe_fn, settings, raw=False):
+def _probe_worker(connection, device, probe_fn, settings, raw):
+    """在独立进程完成打开、读钟和关闭，允许终止阻塞的驱动调用。"""
     ser = None
     try:
         ser = _open_port(device, settings, raw)
@@ -499,14 +500,39 @@ def _probe_port(device, probe_fn, settings, raw=False):
             except Exception as exc:
                 result = False, '关闭探活串口失败: %s' % exc
             time.sleep(0.2)  # Windows关闭后稍候再重开同一端口。
-    return result
+    connection.send(result)
+    connection.close()
+
+
+def _probe_port(device, probe_fn, settings, raw=False):
+    context = multiprocessing.get_context('spawn')
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(target=_probe_worker,
+                             args=(sender, device, probe_fn, settings, raw))
+    started = time.monotonic()
+    worker.start()
+    sender.close()
+    try:
+        if receiver.poll(max(0, _HANDSHAKE_TIMEOUT - (time.monotonic() - started))):
+            try:
+                return receiver.recv()
+            except EOFError:
+                return False, '探测进程退出，未返回结果'
+        return False, '完整串口探测超过%.1f秒（打开、通信或关闭未完成）' % _HANDSHAKE_TIMEOUT
+    finally:
+        receiver.close()
+        if worker.is_alive():
+            worker.terminate()
+        worker.join(timeout=0.2)
+        if worker.exitcode is not None:
+            worker.close()
 
 
 def _resolve_com(match, probe, settings, raw):
     hits = candidates(match)
     if not hits:
         msg = '自动识别串口失败: 没有口满足判据 [%s]' % describe(match)
-        faultlog.record('SERIAL-PORT', subsystem='serial', text=msg,
+        runlog.record('SERIAL-PORT', subsystem='serial', text=msg,
                         snapshot={'判据': describe(match), '候选': []})
         raise PortselError(msg)
     if not probe:
@@ -522,19 +548,21 @@ def _resolve_com(match, probe, settings, raw):
                                ' '.join(h['device'] for h in hits))
         return hits[0]['device'], False, '没做探活(probe=False)'
     probe_fn = _require_probe()
-    print('[串口] 判据 [%s] 命中%d个候选，逐个探活' % (describe(match), len(hits)))
+    runlog.emit("text", '[串口] 判据 [%s] 命中%d个候选，逐个探活' % (describe(match), len(hits)), channel='A')
     results = {}
     for hit in hits:
         device = hit['device']
         results[device] = _probe_port(device, probe_fn, settings, raw)
-        print('   · %s %s' % (device, results[device][1]))
+        ok, note = results[device]
+        runlog.emit("text", '[串口探测] %s：%s；%s' %
+                    (device, '匹配' if ok else '候选未匹配', note), channel='A')
     passed = [device for device, (ok, _) in results.items() if ok]
     if len(passed) == 1:
         device = passed[0]
         return device, True, results[device][1]
     msg = ('自动识别串口失败: 全部候选探活失败' if not passed else
            '自动识别串口失败: 多个端口应答: %s' % ' '.join(passed))
-    faultlog.record('SERIAL-PORT', subsystem='serial', text=msg,
+    runlog.record('SERIAL-PORT', subsystem='serial', text=msg,
                     tried=['%s: %s' % (device, result[1]) for device, result in results.items()],
                     snapshot={'判据': describe(match), '候选': list(results)})
     raise PortselError(msg)
@@ -549,6 +577,7 @@ def open_com(port=None, baud=DEFAULT_BAUD, raw=False, probe=True, *,
     probe=False时自动选口要求唯一候选。全部线路参数同时用于探活和正式连接。
     """
     _LIVE.clear()
+    automatic = port is None
     settings = _serial_kw(baud, bytesize=bytesize, parity=parity, stopbits=stopbits)
     bad = [key for key in (match or {}) if key not in _KEYS]
     if bad:
@@ -557,11 +586,14 @@ def open_com(port=None, baud=DEFAULT_BAUD, raw=False, probe=True, *,
         port, ok, why = _resolve_com(match, probe, settings, raw)
     elif probe:
         ok, why = _probe_port(port, _require_probe(), settings, raw)
-        print('[串口] 显式指定 %s，握手: %s' % (port, why))
+        runlog.emit("text", '[串口] 显式指定 %s，握手: %s' % (port, why), channel='A')
     else:
         ok, why = False, '没做探活(probe=False)'
     ser = _open_port(port, settings, raw)
     _record_proof(port, ok, why)  # 正式打开成功后才登记本次凭据。
+    runlog.emit('text', '[串口选择] 已%s %s，串口通道已打开%s' %
+                ('自动选择' if automatic else '选择', port,
+                 '；已收到管理芯表钟应答' if ok else '；未确认管理芯应答'), channel='B')
     return ser
 
 
@@ -576,7 +608,7 @@ class _P(object):
 
 
 def _selftest():
-    from common.console import ensure_utf8_stdout
+    from common.runlog import ensure_utf8_stdout
     ensure_utf8_stdout()
     CP = dict(vid=0x10C4, pid=0xEA60, description="Silicon Labs CP210x USB to UART Bridge")
     chk = []
@@ -626,9 +658,9 @@ def _selftest():
 
     ok = all(c for c, _ in chk)
     for c, name in chk:
-        print("  [%s] %s" % ("PASS" if c else "FAIL", name))
-    print("meterlib.transport 自检: %s (%d/%d)" % ("OK" if ok else "FAIL",
-                                             sum(1 for c, _ in chk if c), len(chk)))
+        runlog.emit("text", "  [%s] %s" % ("PASS" if c else "FAIL", name), channel='A')
+    runlog.emit("text", "meterlib.transport 自检: %s (%d/%d)" % ("OK" if ok else "FAIL",
+                                             sum(1 for c, _ in chk if c), len(chk)), channel='A')
     return 0 if ok else 1
 
 

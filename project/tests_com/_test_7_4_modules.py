@@ -10,7 +10,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from application import operations as app_ops, modules as app_modules
 from application import objects
 from application.meter import Meter
-from application.result import announce, capture, save
+from application.result import announce, capture
 from application.operations import operation
 from common import runlog
 from meterlib import p698 as p, transport
@@ -26,7 +26,7 @@ def record(data, output, phase, name, row):
     """单次采集立即落盘，播报原值和异常。"""
     row.update(phase=phase, name=name)
     data['operations'].append(row)
-    save(output, data)
+    runlog.emit('result', data=data, channel='B')
     announce(row)
     return row
 
@@ -82,7 +82,7 @@ def collect(meter, args, data, output, base, logics, phase):
                     row['routing'].append(record(data, output, phase, '计量芯路由读取',
                         operation(meter, 'read', oad, chip=row['address'],
                                   timeout=args.timeout, quiet=True)))
-            save(output, data)
+            runlog.emit('result', data=data, channel='B')
 
 
 def main(argv=None):
@@ -116,7 +116,8 @@ def main(argv=None):
     data['arguments']['output'] = str(output)
     meter = Meter(port=args.port, baud=args.baud, probe=False)
     error, factory_attempted = None, False
-    with runlog.run('7_4_modules', logdir=str(output.parent)) as log_path:
+    with runlog.execute('7_4_modules', logdir=str(output.parent),
+                    result_json=True, result_path=output) as log_path:
         data['log'] = log_path
         try:
             start = time.monotonic()
@@ -146,8 +147,8 @@ def main(argv=None):
             collect(meter, args, data, output, base, logics, '重复读取')
             data['report_window'] = dict(started=datetime.now().isoformat(), seconds=args.report_seconds,
                                         executed=args.report_seconds > 0)
-            save(output, data)
-            print(f'主动上报观察：{args.report_seconds:g}秒；收到上报后保存原帧并发送确认', flush=True)
+            runlog.emit('result', data=data, channel='B')
+            runlog.emit("text", f'主动上报观察：{args.report_seconds:g}秒；收到上报后保存原帧并发送确认', flush=True, channel='B')
             deadline = time.monotonic() + args.report_seconds
             while time.monotonic() < deadline:
                 left = deadline - time.monotonic()
@@ -158,14 +159,14 @@ def main(argv=None):
                 stamp = datetime.now().isoformat()
                 if not received['ok']:
                     data['report_waits'].append(dict(time=stamp, result=received))
-                    save(output, data)
+                    runlog.emit('result', data=data, channel='B')
                     continue
                 report = received['data']
                 row = dict(time=stamp, result=received,
                            source=p.decode_address(report['frame']['address']),
                            piid=report['piid_raw'])
                 data['reports'].append(row)
-                save(output, data)
+                runlog.emit('result', data=data, channel='B')
                 row['ack'] = record(data, output, '上报观察', '发送上报确认',
                     capture(lambda: meter.acknowledge_report(report, quiet=True)))
                 if module_change(report):
@@ -174,13 +175,13 @@ def main(argv=None):
                     # 事件未必携带目标逻辑地址，重读已知目标及新列表目标，不猜源端口。
                     logics = row['targets'] = targets(listing, logics)
                     collect(meter, args, data, output, base, logics, '模块变更通知后')
-                save(output, data)
+                runlog.emit('result', data=data, channel='B')
             data['report_window']['finished'] = datetime.now().isoformat()
             data['final_modules'] = record(data, output, '收尾列表', '管理芯模组列表',
                 app_modules.read_modules(meter, 0, base=base, timeout=args.timeout, quiet=True))
         except (Exception, KeyboardInterrupt) as exc:
             error = data['error'] = dict(type=type(exc).__name__, message=str(exc))
-            print(f'采集停止：{error["type"]}：{error["message"]}', flush=True)
+            runlog.emit("text", f'采集停止：{error["type"]}：{error["message"]}', flush=True, channel='B')
         finally:
             try:
                 if factory_attempted and meter.ser is not None:
@@ -194,8 +195,8 @@ def main(argv=None):
                 if not data['close']['ok'] and error is None:
                     error = data['error'] = dict(type=data['close']['error'], message=data['close']['message'])
                 data['finished'] = datetime.now().isoformat()
-                save(output, data)
-                print(f'采集文件：{output}', flush=True)
+                runlog.emit('result', data=data, channel='B')
+                runlog.emit("text", f'采集文件：{output}', flush=True, channel='B')
     return (130 if error['type'] == 'KeyboardInterrupt' else 1) if error else 0
 
 

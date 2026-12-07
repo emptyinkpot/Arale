@@ -1,3 +1,5 @@
+from common import runlog
+
 from common.gdbvalue import gdb_bytes
 from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
@@ -83,7 +85,7 @@ L6 = "⑥ 698 读回: 月支那一趟之后最新一条序号**推进两格**, �
 def _add(J, label, ok, why, crit, obs=judge.SERIAL):
     """记一条判据(`falsify` 按 `crit` 从库里的单点取)+ 打一行三态。"""
     J.add(label, ok, why, crit=crit, falsify=application.services_debug.frez_year.BFY_FALSIFY[crit], obs=obs)
-    print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+    runlog.emit('text', "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='B')
 
 
 def _hexb(b):
@@ -119,7 +121,7 @@ def _stop_at(g, bp, timeout, vars_, label):
     if hit is None:
         if own:
             g._disarm(bpno)
-        print("   !! %s 没停到(等满 %.0fs) → 白盒这一次不做" % (label, timeout))
+        runlog.emit('text', "   !! %s 没停到(等满 %.0fs) → 白盒这一次不做" % (label, timeout), channel='B')
     return hit, vals
 
 
@@ -233,7 +235,7 @@ def part_billfrez_y(ctx):
     ⚠ 观测一律 attach(**禁用 launch**: launch 会复位表、RAM 态清零); 见 CLAUDE.md 调试链纪律 1。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n===== 4-7 阶梯结算冻结: 自然分钟步进(否定期望) + 拨钟自然跨年 + 注入造月支边界 =====")
+    runlog.emit('text', "\n===== 4-7 阶梯结算冻结: 自然分钟步进(否定期望) + 拨钟自然跨年 + 注入造月支边界 =====", channel='B')
 
     # ---- ⑦ 冻结对象表第 10 行(FLASH 常量表, 探针按符号地址读; 不停核) ----
     # ⚠ 探针那一次读排在开会话**之前** —— 探针与 gdb 会话抢同一支 J-Link, 用完即关(`with Probe()`)。
@@ -244,7 +246,7 @@ def part_billfrez_y(ctx):
                 fb = pb.read_symbol('TAB_FrezObj', CURRENT.OUT_PATH)
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
-            print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
+            runlog.emit('text', "   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc, channel='B')
     rows_ob = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
     ok_ob, why_ob = application.services_debug.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag=application.services_debug.frez_obj.FREZOBJ_ROW_TAG[OBJ_ROW])
     _add(J, "⑦ TAB_FrezObj 第 10 行翻出的 OAD == 规范要的那 1 项(805→20320200), 第 1 槽起为空",
@@ -260,12 +262,12 @@ def part_billfrez_y(ctx):
     have_wb = g is not None
     if not have_wb:
         if ctx.waived:
-            print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
-                  "(J 列须记明本次范围)")
+            runlog.emit('text', "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
+                  "(J 列须记明本次范围)", channel='B')
         else:
-            print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+            runlog.emit('text', "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
                   "(黑盒只能答『记录有没有推进』, 答不了『判定体走到没有、风格判定朝哪边』 —— "
-                  "见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+                  "见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='B')
 
     # ---- 前置: 进厂内 —— 记录读回受安全判定管(5-3 实踩: 厂外读记录会被打回) ----
     ctx.enter_factory()
@@ -276,7 +278,7 @@ def part_billfrez_y(ctx):
 
     # ---- 黑盒基线: 阶梯结算冻结记录最新一条 ----
     pre = commands.read_freeze_row(ser, SUBCLASS, 1, wait=WAIT, empty_ok=True)
-    print("   基线: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (SUBCLASS, application.services_debug.frez_year.rec_row_txt(pre)))
+    runlog.emit('text', "   基线: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (SUBCLASS, application.services_debug.frez_year.rec_row_txt(pre)), channel='B')
 
     # ---- ① 风格判定方向: 等自然分钟步进把判定体走到, 读那刻的 style ----
     if have_wb:
@@ -351,7 +353,7 @@ def part_billfrez_y(ctx):
         else:
             tgt3 = "%04d-12-31 23:59:30" % now0_dt.year
             exp3_ts = "%04d-01-01 00:00:00" % (now0_dt.year + 1)
-            print("\n[拨钟] 造跨年边界: 表钟=%s → 目标=%s(等它自然跨到 %s)" % (now0, tgt3, exp3_ts))
+            runlog.emit('text', "\n[拨钟] 造跨年边界: 表钟=%s → 目标=%s(等它自然跨到 %s)" % (now0, tgt3, exp3_ts), channel='B')
             app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt3, chip='计量芯', timeout=WAIT))
             for k in range(CROSS_TRIES):
                 hit, vals = _stop_at(g, ("call", "Check_BillFrezY", "Copy_Data", 1), GATE_WAIT, ("g_CurTime", "g_HisTime", "buff"),
@@ -360,15 +362,15 @@ def part_billfrez_y(ctx):
                     break
                 gcur = gdb_bytes(vals.get("g_CurTime"))
                 if application.services_debug.frez_year.bfy_at_newyear(gcur) is not True:
-                    print("   第 %d 次停在 %s, g_CurTime=%s ⇒ 还没跨年, 放行等下一趟"
-                          % (k + 1, hit.where(), _hexb(gcur)))
+                    runlog.emit('text', "   第 %d 次停在 %s, g_CurTime=%s ⇒ 还没跨年, 放行等下一趟"
+                          % (k + 1, hit.where(), _hexb(gcur)), channel='B')
                     g.go()
                     continue
-                print("   第 %d 次停在 %s, g_CurTime=%s ⇒ 这一趟就是跨年那一趟, 就地注入"
-                      % (k + 1, hit.where(), _hexb(gcur)))
+                runlog.emit('text', "   第 %d 次停在 %s, g_CurTime=%s ⇒ 这一趟就是跨年那一趟, 就地注入"
+                      % (k + 1, hit.where(), _hexb(gcur)), channel='B')
                 bp_y = ctx.bp(("prev", "Check_BillFrezY", "Write_FrezData", 2))          # ⚠ 趁停着下(`resume` 之后 gdb 拒插断点)
                 writes = _write(g, application.services_debug.frez_year.BFY_YEAR_ASSIGN)
-                print("   注入 %d 处: %s" % (len(writes), "; ".join("%s=%s" % (e, v) for e, v, _o in writes)))
+                runlog.emit('text', "   注入 %d 处: %s" % (len(writes), "; ".join("%s=%s" % (e, v) for e, v, _o in writes)), channel='B')
                 g.go(settle=False)              # 放行; 年支写点只差下一条指令
                 hit_y, vals_y = _stop_at(g, bp_y, INJ_WAIT, ("frezNum", "buff"), "4-7 年支写点")
                 hit3, vals3 = hit_y, vals_y or {}
@@ -382,7 +384,7 @@ def part_billfrez_y(ctx):
                 g.go()                          # 放行, 让那一条记录落库
                 break
             else:
-                print("   !! 等了 %d 个自然分钟步进都没等到跨年那一趟" % CROSS_TRIES)
+                runlog.emit('text', "   !! 等了 %d 个自然分钟步进都没等到跨年那一趟" % CROSS_TRIES, channel='B')
 
     # ⚠ 值从 `vals3` 取, **不从 `inj3` 取** —— `breakpoint.record()` 返回的是账本记录
     #   (`judge.rec` 形状), 它只有名字/三态/理由, **不带 `vars`**; 照它取会一律取到 None。
@@ -433,7 +435,7 @@ def part_billfrez_y(ctx):
     if have_wb:
         now1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
         real = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        print("\n[拨钟] 拨回真实时间: 表钟=%s → 目标=%s" % (now1, real))
+        runlog.emit('text', "\n[拨钟] 拨回真实时间: 表钟=%s → 目标=%s" % (now1, real), channel='B')
         app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), real, chip='计量芯', timeout=WAIT))
         hit5, vals5 = _stop_at(g, ("call", "Check_BillFrezY", "Copy_Data", 1), GATE_WAIT, ("g_CurTime", "g_HisTime", "buff"), "4-7 月支那一趟的自然分钟步进")
         if hit5 is None:
@@ -453,12 +455,12 @@ def part_billfrez_y(ctx):
                 exp_buff1 = (0, 0, 0, 1, prev[0], prev[1])
                 exp_buff2 = (0, 0, 0, 1, gcur5[4], gcur5[5])
                 exp5_ts = application.freezes.frez_expect_ts(exp_buff2)
-                print("   停在 %s, g_CurTime=%s ⇒ 期望两条 = %s(上一个月) 与 %s(当月, 表钟在 "
+                runlog.emit('text', "   停在 %s, g_CurTime=%s ⇒ 期望两条 = %s(上一个月) 与 %s(当月, 表钟在 "
                       "%d 年 %d 月)" % (hit5.where(), _hexb(gcur5), exp5_ts,
-                                      application.freezes.frez_expect_ts(exp_buff1), ymd[5], ymd[4]))
+                                      application.freezes.frez_expect_ts(exp_buff1), ymd[5], ymd[4]), channel='B')
                 bp_m = ctx.bp(("prev", "Check_BillFrezY", "Write_FrezData", 1))         # ⚠ 趁停着下
                 writes5 = _write(g, application.services_debug.frez_year.bfy_month_assign(gcur5))
-                print("   注入 %d 处: %s" % (len(writes5), "; ".join("%s=%s" % (e, v) for e, v, _o in writes5)))
+                runlog.emit('text', "   注入 %d 处: %s" % (len(writes5), "; ".join("%s=%s" % (e, v) for e, v, _o in writes5)), channel='B')
                 g.go(settle=False)              # 放行: 写点只差这一趟剩下的那几条指令
                 # ⚠ 这一趟写**两条**, 所以同一个断点要连停两次 —— 不能用 `_stop_at`(它 `drop=True`,
                 #   第一次命中就把断点撤了, 第二次永远等不到, 而现象与"固件只写一条"一模一样)。
@@ -544,7 +546,7 @@ def part_billfrez_y(ctx):
             hits, why = _month_round(ctx, "⑨ 第 %d 轮环回" % (k + 1))
             rounds.append(hits)
             r_why.append(why)
-            print("   [环回 %d/%d] %s" % (k + 1, RING_EXTRA, why))
+            runlog.emit('text', "   [环回 %d/%d] %s" % (k + 1, RING_EXTRA, why), channel='B')
             if hits is None:
                 break
             if k == 0:

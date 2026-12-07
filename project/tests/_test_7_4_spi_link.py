@@ -8,6 +8,8 @@
 跑法: `python project/tests/_test_7_4_spi_link.py`(真串口 + 真探针)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=5; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
+from common import runlog
+
 from meterlib.p698 import encode_request
 
 from application.meter import Meter
@@ -36,7 +38,7 @@ WAIT = 3.0          # ⑤ 那一帧 698 读等应答的上限
 def _add(J, label, ok, why, crit, obs=judge.DEBUG):
     """记一条判据(`falsify` 按 `crit` 从库里的单点取)+ 打一行三态。"""
     J.add(label, ok, why, crit=crit, falsify=application.services_debug.spi_link.SPI_FALSIFY[crit], obs=obs)
-    print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+    runlog.emit('text', "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='B')
 
 
 def _no_session(J):
@@ -62,7 +64,7 @@ def part_link(ctx):
       见 CLAUDE.md 调试链纪律 6)。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n== 7-4 计量芯 SPI 链路冒烟 (Communicate.c:1006 发请求 / :1039 落位) ==")
+    runlog.emit('text', "\n== 7-4 计量芯 SPI 链路冒烟 (Communicate.c:1006 发请求 / :1039 落位) ==", channel='B')
     if N_ROUNDS < 2:
         # 这条是脚本自己的参数守卫: 循环在本脚本里, 拍数不够就没有"多拍/相邻两拍"可谈。
         raise ValueError("N_ROUNDS 至少要 2 —— ①要比多拍、②要比相邻两拍、③④要两拍")
@@ -80,10 +82,10 @@ def part_link(ctx):
     # ⚠ **先做**: 之后停核会让串口帧变慢甚至丢, 反过来的顺序会把这一条做成假 FAIL。
     ud = Meter.attach(ser).exchange(encode_request('read', 0, application.services_debug.spi_link.SPI_VOLT_OAD), chip='管理芯', timeout=WAIT)['apdu']
     uv = application.services_debug.spi_link.spi_volt_from_ud(ud)
-    print("   698 GET %s(A相电压) → %s" % (
+    runlog.emit('text', "   698 GET %s(A相电压) → %s" % (
         application.services_debug.spi_link.SPI_VOLT_OAD,
         ("整数 %d (报文单位 0.1V ⇒ %.1f V)" % (uv, uv / 10.0)) if uv is not None
-        else "没读到单标量应答, 原文 %s" % (bytes(ud or b"").hex(" ").upper() or "(静默)")))
+        else "没读到单标量应答, 原文 %s" % (bytes(ud or b"").hex(" ").upper() or "(静默)")), channel='B')
     _add(J, "⑤ 698 读 %s(A相电压)读得到且非零" % application.services_debug.spi_link.SPI_VOLT_OAD,
          None if uv is None else (uv != 0),
          ("读到 %d(%.1f V)" % (uv, uv / 10.0)) if uv is not None
@@ -102,12 +104,12 @@ def part_link(ctx):
     no_req = g.set_break(("prev", "Run_TaskVessel", "SpiWriteDMA", 1))
     no_land = g.set_break(("prev", "Run_TaskVessel", "Save_Caculator_Data", 1))
     no_volt = g.set_break(("TaskMetering.c", 5035))
-    print("   [白盒] 断[A] %s → bp %s (SPI 固定读请求口) / 断[B] %s → bp %s (数据落位口) / "
+    runlog.emit('text', "   [白盒] 断[A] %s → bp %s (SPI 固定读请求口) / 断[B] %s → bp %s (数据落位口) / "
           "断[C] %s → bp %s (电压段落位之后)"
           % (breakpoint.text(("prev", "Run_TaskVessel", "SpiWriteDMA", 1)), no_req, breakpoint.text(("prev", "Run_TaskVessel", "Save_Caculator_Data", 1)), no_land,
-             breakpoint.text(("TaskMetering.c", 5035)), no_volt))
-    print("   [白盒] 三个口都是**自然停**、没有触发动作: 断[A] 每转一圈一次, 断[B] 每收住一帧一次, "
-          "断[C] 紧跟断[B] 同一次落位之内。")
+             breakpoint.text(("TaskMetering.c", 5035)), no_volt), channel='B')
+    runlog.emit('text', "   [白盒] 三个口都是**自然停**、没有触发动作: 断[A] 每转一圈一次, 断[B] 每收住一帧一次, "
+          "断[C] 紧跟断[B] 同一次落位之内。", channel='B')
     reqs, lands, volts, closed = [], [], [], []
     n_hits0 = len(g.other_hits)     # 本段开跑前的掠过数 —— 结束时按批号数出整场发:落
     try:
@@ -117,13 +119,13 @@ def part_link(ctx):
             reqs.append(r)
             hit = r.get("hit")
             if hit is None:
-                print("   [白盒] 断[A] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
-                      % (k + 1, breakpoint.text(("prev", "Run_TaskVessel", "SpiWriteDMA", 1)), TIMEOUT))
+                runlog.emit('text', "   [白盒] 断[A] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
+                      % (k + 1, breakpoint.text(("prev", "Run_TaskVessel", "SpiWriteDMA", 1)), TIMEOUT), channel='B')
             else:
                 b = application.services_debug.spi_link.vars_bytes(r.get("vars") or {}, _rk)
-                print("   [白盒] 断[A] 第 %d 拍 停在 %s | g_SPIStep=%s | 要发出去的 29 字节 = %s"
+                runlog.emit('text', "   [白盒] 断[A] 第 %d 拍 停在 %s | g_SPIStep=%s | 要发出去的 29 字节 = %s"
                       % (k + 1, hit.where(), (r.get("vars") or {}).get("g_SPIStep"),
-                         b.hex(" ").upper() if b else "(读不全)"))
+                         b.hex(" ").upper() if b else "(读不全)"), channel='B')
             if last_req:
                 break
             n0 = len(g.other_hits)
@@ -134,30 +136,30 @@ def part_link(ctx):
             closed.append(str(no_req) not in skipped)
             lh = l.get("hit")
             if lh is None:
-                print("   [白盒] 断[B] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
-                      % (k + 1, breakpoint.text(("prev", "Run_TaskVessel", "Save_Caculator_Data", 1)), TIMEOUT))
+                runlog.emit('text', "   [白盒] 断[B] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
+                      % (k + 1, breakpoint.text(("prev", "Run_TaskVessel", "Save_Caculator_Data", 1)), TIMEOUT), channel='B')
             else:
                 v = l.get("vars") or {}
-                print("   [白盒] 断[B] 第 %d 拍 停在 %s | STR1_Index=%s | 帧内时间域 %s | "
+                runlog.emit('text', "   [白盒] 断[B] 第 %d 拍 停在 %s | STR1_Index=%s | 帧内时间域 %s | "
                       "帧内电压 %s | g_Volt[0] %s"
                       % (k + 1, lh.where(), v.get(_i),
                          (application.services_debug.spi_link.vars_bytes(v, _dk) or b"").hex(" ").upper() or "(读不全)",
                          (application.services_debug.spi_link.vars_bytes(v, _vk) or b"").hex(" ").upper() or "(读不全)",
-                         (application.services_debug.spi_link.vars_bytes(v, _gk) or b"").hex(" ").upper() or "(读不全)"))
-                print("      ↑ 停住那一刻 `Save_Caculator_Data` 还没跑, 故 `g_Volt` 装的是**上一帧**的结果")
+                         (application.services_debug.spi_link.vars_bytes(v, _gk) or b"").hex(" ").upper() or "(读不全)"), channel='B')
+                runlog.emit('text', "      ↑ 停住那一刻 `Save_Caculator_Data` 还没跑, 故 `g_Volt` 装的是**上一帧**的结果", channel='B')
             # 断[C]: 同一次落位之内、电压段**已经**落位之后 —— ④ 的来值与存值在这一刻同帧可比。
             vt = breakpoint.wait_at(g, no_volt, timeout=TIMEOUT, fields={name: (name, "int") for name in VOLT_VARS}, drop=(k == N_ROUNDS - 2))
             volts.append(vt)
             vh = vt.get("hit")
             if vh is None:
-                print("   [白盒] 断[C] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
-                      % (k + 1, breakpoint.text(("TaskMetering.c", 5035)), TIMEOUT))
+                runlog.emit('text', "   [白盒] 断[C] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
+                      % (k + 1, breakpoint.text(("TaskMetering.c", 5035)), TIMEOUT), channel='B')
             else:
                 vv = vt.get("vars") or {}
-                print("   [白盒] 断[C] 第 %d 拍 停在 %s | 帧内电压 %s | 刚落位的 g_Volt[0] %s"
+                runlog.emit('text', "   [白盒] 断[C] 第 %d 拍 停在 %s | 帧内电压 %s | 刚落位的 g_Volt[0] %s"
                       % (k + 1, vh.where(),
                          (application.services_debug.spi_link.vars_bytes(vv, _vk) or b"").hex(" ").upper() or "(读不全)",
-                         (application.services_debug.spi_link.vars_bytes(vv, _gk) or b"").hex(" ").upper() or "(读不全)"))
+                         (application.services_debug.spi_link.vars_bytes(vv, _gk) or b"").hex(" ").upper() or "(读不全)"), channel='B')
 
         # ---- ① 请求恒为固定读 ----
         miss = sum(1 for r in reqs if r.get("hit") is None)

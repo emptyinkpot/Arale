@@ -3,6 +3,8 @@
 不预填历史采样，不修改电压许可或故障状态，不直接调用事件保存函数。
 采样次数不等于准确秒数；每次保留表内时间及检测前后状态。
 """
+from common import runlog
+
 from application import events, execution, meter as meter_operations, objects, operations
 from application import services
 from application.services_debug import relay_feedback
@@ -24,7 +26,7 @@ def part_relayfail(ctx):
     meter = ctx.meter
 
     def log(name, value):
-        print('%s：%r' % (name, value))
+        runlog.emit('text', '%s：%r' % (name, value), channel='B')
         return value
 
     def records(name):

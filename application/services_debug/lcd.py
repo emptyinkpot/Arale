@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """lcd —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from swdbg import breakpoint
 
 from common import judge
-from meterlib import watch
+from application.services_debug import watch
 from common.judge import rec
 from application.services_debug.keep import KP_ST_ALLOWON, KP_ST_ALLOWONKP, KP_ST_RELAYONKP, KP_ST_TXT
 from application.services_debug.relay import ST_RELAY_ON, n8txt
@@ -122,9 +123,9 @@ def lcd_window_obs(got, state, tag="lcd"):
             b = bytes(v & LCD_P0_MASK for v in b)   # 剔掉 y64..67(主数字行), 见上面那段 ⚠
         lz += b[:LCD_LZ_W]
         ladder += b[LCD_LZ_W:LCD_LZ_W + LCD_LADDER_W]
-    print("   影子缓冲[%s]: 拉闸区=%s | 对照区=%s"
+    runlog.emit("text", "   影子缓冲[%s]: 拉闸区=%s | 对照区=%s"
           % (tag, lz.hex(" ").upper() if lz else "(读不到)",
-             ladder.hex(" ").upper() if ladder else "(读不到)"))
+             ladder.hex(" ").upper() if ladder else "(读不到)"), channel='A')
     return {"state": state, "tag": tag, "lz": lz, "ladder": ladder}
 
 
@@ -166,13 +167,13 @@ def lcd_relay_criteria():
 
 def lcd_relay_intro(have_wb, wb_waived=False):
     """第一步 · 开场: 本次走哪两种观测 —— 只打印, 不判。"""
-    print("\n===== 12-2 液晶是否显示拉闸: 645 0x1C 五态 × 影子缓冲(AA80) + 断点 =====")
+    runlog.emit("text", "\n===== 12-2 液晶是否显示拉闸: 645 0x1C 五态 × 影子缓冲(AA80) + 断点 =====", channel='A')
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
               "(影子缓冲可判『画没画』, 判不了『:3872 那一行执行没执行』与『画的哪个偏移』"
-              " —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+              " —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
 
 
@@ -188,13 +189,13 @@ def lcd_disp_decode(disp):
     ⚠ 读不到、或不在 1..6 时调用点**必须中止**: 那时整条显示路径不跑, 再往下读全是全 0,
       会被读成"固件不画拉闸"。本函数只回事实, 中止与否由脚本定。
     """
-    print("   前置: g_DispStatus=%s(0全显/1轮显/2按显/3固定/4点播/5插卡/6金额/7停显/8测试)" % n8txt(disp))
+    runlog.emit("text", "   前置: g_DispStatus=%s(0全显/1轮显/2按显/3固定/4点播/5插卡/6金额/7停显/8测试)" % n8txt(disp), channel='A')
     if disp is None:
-        print("   !! g_DispStatus 读不到 ⇒ 无法确认显示路径在跑, 本项本次**没做成**(不是固件不对)")
+        runlog.emit("text", "   !! g_DispStatus 读不到 ⇒ 无法确认显示路径在跑, 本项本次**没做成**(不是固件不对)", channel='A')
         return None, False
     if not (1 <= disp <= 6):
-        print("   !! g_DispStatus=%d 不在 Disp_Others 的运行窗口(1..6)⇒ 它一进门就 return,"
-              " 影子缓冲不会更新; 本项本次**没做成** —— 先让表进到轮显/按显一类的正常显示态再跑" % disp)
+        runlog.emit("text", "   !! g_DispStatus=%d 不在 Disp_Others 的运行窗口(1..6)⇒ 它一进门就 return,"
+              " 影子缓冲不会更新; 本项本次**没做成** —— 先让表进到轮显/按显一类的正常显示态再跑" % disp, channel='A')
         return disp, False
     return disp, True
 
@@ -213,7 +214,7 @@ def lcd_norm_needed(st0):
     为什么: 起点在 `ST_RelayOnKp(9)` 时拉闸会被 `TAB_RelaySta` 第 1 行第 9 列判成 `ST_Error0`
     (**拒**, 状态不动), 阶梯第一级就走不下去; 起点在 8/10..15 时拉闸直接有效, 不动它。
     """
-    print("\n[阶梯] 起点 g_RelayCmd[0]=%s" % n8txt(st0))
+    runlog.emit("text", "\n[阶梯] 起点 g_RelayCmd[0]=%s" % n8txt(st0), channel='A')
     return st0 == KP_ST_RELAYONKP
 
 
@@ -227,16 +228,16 @@ def lcd_ladder_decode(tag, op, verdict, st, want_states, settle=8.0):
     `want_states` 给一组而不是一个数: 拉闸那一步先落 ST_WaitOffR(10) 再倒计时翻 1, 而这两态在
     显示闸上结论相反 ⇒ 它要的是"落进非合闸侧这一整片"。
     """
-    print("   · %s: 操作字 0x%02X 应答=%s → g_RelayCmd[0]=%s%s"
+    runlog.emit("text", "   · %s: 操作字 0x%02X 应答=%s → g_RelayCmd[0]=%s%s"
           % (tag, op, verdict, n8txt(st),
-             "" if (st is not None and st in want_states) else "(未落进目标态, 至多等 %.0fs)" % settle))
+             "" if (st is not None and st in want_states) else "(未落进目标态, 至多等 %.0fs)" % settle), channel='A')
     if st is not None and st in want_states:
         why = "g_RelayCmd[0]=%s(%s)" % (n8txt(st), KP_ST_TXT.get(st, "?"))
-        print("   [PASS] 阶梯·%s 到位 —— %s" % (tag, why))
+        runlog.emit("text", "   [PASS] 阶梯·%s 到位 —— %s" % (tag, why), channel='A')
         return st, True, why
     why = ("操作字 0x%02X 应答=%s, 但 g_RelayCmd[0]=%s 没落进目标态(至多等 %.0fs) ⇒ 这一态的判据本次不做"
            % (op, verdict, n8txt(st), settle))
-    print("   [TBD] 阶梯·%s 到位 —— %s" % (tag, why))
+    runlog.emit("text", "   [TBD] 阶梯·%s 到位 —— %s" % (tag, why), channel='A')
     return st, None, why
 
 
@@ -267,8 +268,8 @@ def lcd_probe_draw(fire, nohit, trig, bp, vars_, st, crit, crit_nohit, falsify, 
         r = fire(bp, trig, label="12-2 断[A] %s(读 Curr_Value)" % breakpoint.text(bp),
                  timeout=settle + 2.0, vars=tuple(vars_), crit=crit, falsify=falsify)
     if r is not None:
-        print("      断[A] 记录: ok=%s | %s" % (r.get("ok"), r.get("detail")))
-        print("      停时读到: %s" % (r.get("vars") or {}))
+        runlog.emit("text", "      断[A] 记录: ok=%s | %s" % (r.get("ok"), r.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % (r.get("vars") or {}), channel='A')
     return [r] if r is not None else []
 
 
@@ -289,7 +290,7 @@ def lcd_probe_blink(fire, trig, bp, vars_, st, crit, falsify, settle=8.0):
     r = fire(bp, trig, label="12-2 断[B] %s(读 b_Blink)" % breakpoint.text(bp),
              timeout=settle + 2.0, vars=tuple(vars_), crit=crit, falsify=falsify)
     if r is not None:
-        print("      断[B] 记录: ok=%s | %s" % (r.get("ok"), r.get("detail")))
+        runlog.emit("text", "      断[B] 记录: ok=%s | %s" % (r.get("ok"), r.get("detail")), channel='A')
     return [r] if r is not None else []
 
 
@@ -363,9 +364,9 @@ def lcd_judge_ctrl(obs):
 def lcd_relay_end_notes(have_wb, wb_waived=False):
     """收尾: 本次够不到的那两块讲明白 —— 只打印, 不记条目(它们不是判据, 是本次范围)。"""
     if not have_wb:
-        print("   · 未做: 断点观测(白盒) —— %s; 要证『:3872 那一行执行没执行』与『画的哪个偏移』"
+        runlog.emit("text", "   · 未做: 断点观测(白盒) —— %s; 要证『:3872 那一行执行没执行』与『画的哪个偏移』"
               "需接 J-Link 重跑(断点 = TaskDisplay.c:3872, 见脚本 BP_DRAW)"
-              % ("用户本次指定只做黑盒" if wb_waived else "本次无调试会话"))
-    print("   · 未证: ⑦『实际液晶屏上目测到与影子缓冲一致的“拉闸”显示』—— 四条通路读的都是内存里的"
+              % ("用户本次指定只做黑盒" if wb_waived else "本次无调试会话"), channel='A')
+    runlog.emit("text", "   · 未证: ⑦『实际液晶屏上目测到与影子缓冲一致的“拉闸”显示』—— 四条通路读的都是内存里的"
           "影子缓冲(驱动液晶的那份数据), 不是玻璃上的像素; 驱动断线/背光坏/段码没接时影子缓冲照样对。"
-          "要证须台边目测或接液晶驱动输出做电气观测。")
+          "要证须台边目测或接液晶驱动输出做电气观测。", channel='A')

@@ -28,6 +28,7 @@ API:
     image(lo, hi, fill=0xFF, out=None) -> (bytes, 覆盖字节数)  # 铺 [lo,hi) 的映像; 没段盖住处填 fill
     wordsum(data) -> int                               # 逐 32 位小端字相加(截 32 位), 纯函数
 """
+from common import runlog
 import os
 import re
 import sys
@@ -352,7 +353,7 @@ def main(argv=None):
     try:
         objs = ram_objects(out)
     except RuntimeError as e:
-        print("!! %s" % e)
+        runlog.emit("text", "!! %s" % e, channel='B')
         return 2
     pat = argv[0] if argv else None
 
@@ -360,26 +361,26 @@ def main(argv=None):
         sub = find(pat, out)
         if as_json:
             import json
-            print(json.dumps({n: {"addr": v[0], "size": v[1], "section": v[2]}
-                              for n, v in sorted(sub.items())}, ensure_ascii=False, indent=2))
+            runlog.emit("text", json.dumps({n: {"addr": v[0], "size": v[1], "section": v[2]}
+                              for n, v in sorted(sub.items())}, ensure_ascii=False, indent=2), channel='B')
             return 0
-        print("== .out RAM 对象符号 匹配 /%s/i : %d 个 ==" % (pat, len(sub)))
+        runlog.emit("text", "== .out RAM 对象符号 匹配 /%s/i : %d 个 ==" % (pat, len(sub)), channel='B')
         for n, v in sorted(sub.items()):
-            print("  " + _fmt_row(n, v))
+            runlog.emit("text", "  " + _fmt_row(n, v), channel='B')
         return 0
 
-    print(".out: %s" % (out or _CONFIGURED_OUT))
-    print("RAM 对象符号总数: %d" % len(objs))
-    print("== 远程 Watch 核心候选 ==")
+    runlog.emit("text", ".out: %s" % (out or _CONFIGURED_OUT), channel='B')
+    runlog.emit("text", "RAM 对象符号总数: %d" % len(objs), channel='B')
+    runlog.emit("text", "== 远程 Watch 核心候选 ==", channel='B')
     for n in CORE_WATCH:
         if n in objs:
-            print("  " + _fmt_row(n, objs[n]))
+            runlog.emit("text", "  " + _fmt_row(n, objs[n]), channel='B')
         else:
-            print("  (未找到 RAM 对象) %s" % n)
+            runlog.emit("text", "  (未找到 RAM 对象) %s" % n, channel='B')
     return 0
 
 
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 
 
 if __name__ == "__main__":

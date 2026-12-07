@@ -798,9 +798,11 @@ def write_report(rep, path=None):
 
 
 # ============================ 独立 CLI ============================
-# 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 迁自 meterlib)。
+# 控制台 UTF-8 编码统一由 common/runlog.py 提供。
 # 本包只依赖 common(不是 meterlib), 故可直接引 —— 原先各内联一份的理由(它住在协议层)已消失。
-from common.console import ensure_utf8_stdout
+from common import runlog
+
+from common.runlog import ensure_utf8_stdout
 
 
 def main(argv=None):
@@ -824,18 +826,18 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     def say(msg):
-        print("   … %s" % msg)
+        runlog.emit('text', "   … %s" % msg, channel='A')
 
     rep = build(args.out, src=args.src or None, doc=args.doc or None, ewp=args.ewp or None,
                 live=args.live, rounds=args.rounds, gap=args.gap, pattern=args.pattern,
                 progress=say)
     p = write_report(rep, args.to or None)
     n7 = render(rep).count("\n### 7.")
-    print("== 探测报告: %s ==" % p)
-    print("   符号 %d 个 / 段 %d 个 / 空闲洞 %d 处 / §7 开放问题 %d 类 / 耗时 %.1fs"
-          % (len(rep["syms"]), len(rep["sections"]), len(rep["gaps"]), n7, rep["elapsed"]))
+    runlog.emit('text', "== 探测报告: %s ==" % p, channel='B')
+    runlog.emit('text', "   符号 %d 个 / 段 %d 个 / 空闲洞 %d 处 / §7 开放问题 %d 类 / 耗时 %.1fs"
+          % (len(rep["syms"]), len(rep["sections"]), len(rep["gaps"]), n7, rep["elapsed"]), channel='B')
     if rep["missing"]:
-        print("   缺: %s" % " / ".join(rep["missing"]))
+        runlog.emit('text', "   缺: %s" % " / ".join(rep["missing"]), channel='B')
     return 0
 
 

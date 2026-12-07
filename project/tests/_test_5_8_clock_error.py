@@ -1,3 +1,5 @@
+from common import runlog
+
 from common.gdbvalue import gdb_bytes
 from application import operations as app_ops, meter as app_clocks
 from meterlib import p645
@@ -206,12 +208,12 @@ def part_clock(ctx):
     g = ctx.g
     have_wb = g is not None
     if not have_wb:
-        print("   -- 本次没有调试会话 ⇒ 白盒那一半整体没做成; 注入没有黑盒替身, 所以判据① 的两半"
-              "都取不到, 判据② 只剩通道一那条黑盒读数")
+        runlog.emit('text', "   -- 本次没有调试会话 ⇒ 白盒那一半整体没做成; 注入没有黑盒替身, 所以判据① 的两半"
+              "都取不到, 判据② 只剩通道一那条黑盒读数", channel='B')
     pre = application.services_debug.clock_error.read_clock_error_event(ser)          # 本次是一条**未闭合**的
     cnt0 = application.services_debug.event_rows.event_area_count(ser, application.services_debug.clock_error.EVENT_CODE_CLOCK_ERROR)
-    print("   基线: 表钟=%s | 时钟故障口 条数=%s | 最新一条 %s"
-          % (t0 or "读不出", "读不出" if cnt0 is None else cnt0, _row_txt(pre)))
+    runlog.emit('text', "   基线: 表钟=%s | 时钟故障口 条数=%s | 最新一条 %s"
+          % (t0 or "读不出", "读不出" if cnt0 is None else cnt0, _row_txt(pre)), channel='B')
 
     # ---- 阶段二(第 1 步): Check_And_Correct_RTC 里那三条判定各停一次 ----
     # 三条各是一个**调用点**, 靠 `prev` 定死; 它们每秒走一遍, 所以"等一次自然命中"就够,
@@ -222,7 +224,7 @@ def part_clock(ctx):
                            (("prev", "Check_And_Correct_RTC", "Diff_Days", 1), ("Buff2", "PTime", "g_MeterTime", "g_MeterTime_Backup"), "超前 1000 天 Diff_Days")):
         r = None
         if have_wb:
-            print("   第 1 步: 等 %s 的调用点 %s" % (_what, breakpoint.text(_bp)))
+            runlog.emit('text', "   第 1 步: 等 %s 的调用点 %s" % (_what, breakpoint.text(_bp)), channel='B')
             r = breakpoint.wait_at(g, _bp, RTC_WAIT, fields={name: (name, "text" if name == "PTime" else "bytes") for name in _v}, label="断[R] 第 1 步「%s」%s" % (_what, breakpoint.text(_bp)))
         _jv = _vals(r)
         _cur = _ts_internal((r or {}).get("g_MeterTime")) if (r or {}).get("g_MeterTime") is not None else None
@@ -274,20 +276,20 @@ def part_clock(ctx):
             watch=("prev", "Recd_TimeError", "Write_RecdData", 1), watch_vars=("buff", "sour"), at_vars=("g_MeterTime", "g_MeterTime_Backup"), timeout=application.services_debug.lamp.HIT_WAIT,
             label="断[A] 注入 g_MeterTime[5] 年字节 −1 → 停在落库那一句 %s"
                   % breakpoint.text(("prev", "Recd_TimeError", "Write_RecdData", 1)), crit=None)
-        print("   第 2、3 步: 注入造倒退, 停到落库那一句 → %s" % _stop_txt(r_hit))
+        runlog.emit('text', "   第 2、3 步: 注入造倒退, 停到落库那一句 → %s" % _stop_txt(r_hit), channel='B')
     _buff = gdb_bytes(_vals(r_hit).get("buff")) if r_hit else []
     _f = _fields(_buff)
     post = application.services_debug.clock_error.read_clock_error_event(ser)
     cnt1 = application.services_debug.event_rows.event_area_count(ser, application.services_debug.clock_error.EVENT_CODE_CLOCK_ERROR)
-    print("   读回: 时钟故障口 条数=%s | 最新一条 %s" % ("读不出" if cnt1 is None else cnt1,
-                                                        _row_txt(post)))
+    runlog.emit('text', "   读回: 时钟故障口 条数=%s | 最新一条 %s" % ("读不出" if cnt1 is None else cnt1,
+                                                        _row_txt(post)), channel='B')
     if _f:
-        print("   第 3 步 停点读到记录体: 发生时刻=%s(%s) 结束时刻=%s(%s) 发生源=%s"
+        runlog.emit('text', "   第 3 步 停点读到记录体: 发生时刻=%s(%s) 结束时刻=%s(%s) 发生源=%s"
               % (_hex(_f["发生时刻"]), _rec_ts(_f["发生时刻"]) or "还原不出",
                  _hex(_f["结束时刻"]), _rec_ts(_f["结束时刻"]) or "空",
-                 _f["发生源"]))
-        print("                        发生侧电能=%s" % _hex(_f["发生侧电能"]))
-        print("                        结束侧电能=%s" % _hex(_f["结束侧电能"]))
+                 _f["发生源"]), channel='B')
+        runlog.emit('text', "                        发生侧电能=%s" % _hex(_f["发生侧电能"]), channel='B')
+        runlog.emit('text', "                        结束侧电能=%s" % _hex(_f["结束侧电能"]), channel='B')
 
     # 判据① 白盒那一半: 停在**发生支自己的**写库那一句 ⇒ "判故障并落库"这条路真走过
     ctx.J.add("① 固件在年字节倒退时走到发生支的落库那一句(TaskRecord.c:1549 的 prev)",
@@ -372,7 +374,7 @@ def part_clock(ctx):
             g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.services_debug.clock_error.CE_INJ_ASSIGN, watch=("prev", "Recd_TimeError", "Write_RecdData", 1), watch_vars=("buff", "sour"),
             at_vars=("g_MeterTime", "g_MeterTime_Backup"), timeout=ROUND_WAIT, crit=None,
             label="断[A] 通道三前置: 再注入一次造一条未闭合记录")
-        print("   通道三前置: 再注入一次 → %s" % _stop_txt(r_hit2))
+        runlog.emit('text', "   通道三前置: 再注入一次 → %s" % _stop_txt(r_hit2), channel='B')
     _chan(ser, ctx, g, have_wb, "E", "日期及星期", WRITE_DI_WK, _body_wk, ("prev", "CMD_WriteData", "Recd_TimeError", 2), ("pFrame",),
           CB_WAIT)
 
@@ -391,7 +393,7 @@ def part_clock(ctx):
     oldest_pre = application.services_debug.clock_error.read_clock_error_event(ser, REC_CAP, wait=WAIT)
     rounds = 0
     if not have_wb:
-        print("   !! 第 6 步要 %d 次注入 ⇒ 没有调试会话时整步不做" % BURST)
+        runlog.emit('text', "   !! 第 6 步要 %d 次注入 ⇒ 没有调试会话时整步不做" % BURST, channel='B')
     else:
         for k in range(1, BURST + 1):
             rk = breakpoint.inject_hit(g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.services_debug.clock_error.CE_INJ_ASSIGN,
@@ -399,20 +401,20 @@ def part_clock(ctx):
                                        timeout=ROUND_WAIT, crit=None,
                                        label="断[A] 第 6 步 第 %d/%d 回 注入" % (k, BURST))
             if (rk or {}).get("ok") is not True:
-                print("   !! 第 6 步 第 %d 回: 没停在落库那一句 ⇒ 连造停在这一回" % k)
+                runlog.emit('text', "   !! 第 6 步 第 %d 回: 没停在落库那一句 ⇒ 连造停在这一回" % k, channel='B')
                 break
             ctk = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
             if not ctk:
-                print("   !! 第 6 步 第 %d 回: 表钟读不出 ⇒ 组不出闭合帧, 连造停在这一回" % k)
+                runlog.emit('text', "   !! 第 6 步 第 %d 回: 表钟读不出 ⇒ 组不出闭合帧, 连造停在这一回" % k, channel='B')
                 break
             _c, _s = _send_di(ser, WRITE_DI_WK, _body_wk(ctk),
                               "645 写日期及星期(第 %d 回的闭合)" % k, wait=BURST_WAIT)
             if _c != 0x94:
-                print("   !! 第 6 步 第 %d 回: 闭合帧没被受理(应答命令字 %s) ⇒ 连造停在这一回"
-                      % (k, "无" if _c is None else "0x%02X" % _c))
+                runlog.emit('text', "   !! 第 6 步 第 %d 回: 闭合帧没被受理(应答命令字 %s) ⇒ 连造停在这一回"
+                      % (k, "无" if _c is None else "0x%02X" % _c), channel='B')
                 break
             rounds += 1
-        print("   第 6 步: 连造成功 %d/%d 回" % (rounds, BURST))
+        runlog.emit('text', "   第 6 步: 连造成功 %d/%d 回" % (rounds, BURST), channel='B')
     cnt_burst = application.services_debug.event_rows.event_area_count(ser, application.services_debug.clock_error.EVENT_CODE_CLOCK_ERROR)
     oldest_post = application.services_debug.clock_error.read_clock_error_event(ser, REC_CAP, wait=WAIT)
     _cap_ok = None if cnt_burst is None else (cnt_burst == REC_CAP)
@@ -457,7 +459,7 @@ def _chan(ser, ctx, g, have_wb, tag, what, di, body_fn, bp, bp_vars, wait):
     """
     ct = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     if not ct:
-        print("   !! 通道「%s」: 表钟读不出 ⇒ 组不出这一帧(它的数据域要写当前表钟)" % what)
+        runlog.emit('text', "   !! 通道「%s」: 表钟读不出 ⇒ 组不出这一帧(它的数据域要写当前表钟)" % what, channel='B')
         ctx.J.add("② 通道「%s」" % what, None, "表钟读不出 ⇒ 没做成", crit=None)
         return
     before = application.services_debug.clock_error.read_clock_error_event(ser)
@@ -471,8 +473,8 @@ def _chan(ser, ctx, g, have_wb, tag, what, di, body_fn, bp, bp_vars, wait):
         r = breakpoint.fire_hit(g, bp, do_send, timeout=wait, vars=bp_vars, crit=None,
                                 label="断[%s] 645 写「%s」→ 停在清除口 %s"
                                       % (tag, what, breakpoint.text(bp)))
-        print("   第 5 步 通道「%s」: %s | 应答=%s"
-              % (what, _stop_txt(r), "无" if not res else ("0x%02X" % res[0][0] if res[0][0] is not None else "无")))
+        runlog.emit('text', "   第 5 步 通道「%s」: %s | 应答=%s"
+              % (what, _stop_txt(r), "无" if not res else ("0x%02X" % res[0][0] if res[0][0] is not None else "无")), channel='B')
     else:
         do_send()
     after = application.services_debug.clock_error.read_clock_error_event(ser)

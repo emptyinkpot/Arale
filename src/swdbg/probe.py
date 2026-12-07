@@ -50,7 +50,7 @@ import atexit
 # 方向: swdbg → common.machspec(卡带的名字只是槽里的字符串默认值), **不是** swdbg → machine。
 # ⚠ 模块级读一次, 给下面 `Probe()` 的默认参数用。没装卡带时是 None —— `import` 照旧能
 #   (只是不报错), 真去连表时 `open()` 会先过一遍 `machspec.ready(...)` 并点名缺了哪几项。
-from common import loglabel   # 字形(含调试行 `[调试] [SWD] …`)的唯一定义处
+from common import runlog
 from common import machspec
 from swdbg import jlink      # 只为一个名字: `FROM_CARD` 哨兵(见下)
 from swdbg import probe_cmsis  # 两端的 backend 名与异常类; 只取名字, 连接仍经 probesel
@@ -125,20 +125,20 @@ class Probe(object):
         self.trace = True
 
     def _trace(self, text):
-        # ⚠ 字形**不在这里拼** —— 走 `loglabel.debug_line`(2026-09-18 并: 原先这里手写 `[SWD]`,
+        # ⚠ 字形**不在这里拼** —— 走 `runlog.debug_line`(2026-09-18 并: 原先这里手写 `[SWD]`,
         #   是"调试侧留痕"这个维度上第三条各拼各的通路, 另两条在 `breakpoint._trace_emit`/`_warn`)。
         if getattr(self, "trace", False):
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_SWD, text))
+            runlog.emit("debug", source=runlog.DEBUG_SWD, message=text, channel='A')
 
     def _trace_sel(self, text):
         """「该用哪一支探针」那一路的留痕 —— 来源格是 `[探针]`, **不是** `[SWD]`。
 
-        分工见 `loglabel` 里那一行: **读**归 SWD(连上之后读了哪个地址、读回来什么),
+        分工见 `runlog` 里那一行: **读**归 SWD(连上之后读了哪个地址、读回来什么),
         **选**归探针(枚举到几支、哪一支读 CPUID 证明成功、最后选中谁)。合成一条的话,
         "探针连上了但读不到"与"探针压根没选出来"在日志里就长得一样了。
         """
         if getattr(self, "trace", False):
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_PROBE, text))
+            runlog.emit("debug", source=runlog.DEBUG_PROBE, message=text, channel='A')
 
     # ---------------------------- 生命周期 ----------------------------
     def _resolve(self):

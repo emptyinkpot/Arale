@@ -5,7 +5,7 @@ from meterlib.p698 import encode_request
 from application import operations as app_ops, meter as app_clocks
 from application.meter import Meter
 
-from common.loglabel import opout
+from common import runlog
 
 from meterlib.p698 import DAR, build_timetag698
 
@@ -118,8 +118,11 @@ def keep698_send(ser, omd, param, timetag=None, wait=3.0, head=""):
     ack = Meter.attach(ser).exchange(encode_request('action',3,omd,data=param,timetag=timetag),timeout=wait)
     frame = ack['request_frame']
     dar = ack.get("dar") if ack else None
-    opout(head, frame, ("DAR=%d(%s)" % (dar, DAR.get(dar, "?"))) if dar is not None
-           else "无应答 / 不是 87 01 动作应答", ok=(dar == 0))
+    runlog.emit('operation',
+        name=head,
+        frame=frame,
+        detail='DAR=%d(%s)' % (dar, DAR.get(dar, '?')) if dar is not None else '无应答 / 不是 87 01 动作应答',
+        ok=dar == 0, channel='A')
     return dar, ack, frame
 
 
@@ -127,12 +130,12 @@ def keep698_send(ser, omd, param, timetag=None, wait=3.0, head=""):
 
 def keep698_intro(have_wb, wb_waived=False):
     """第一步 · 开场: 本段走哪条入口、本次有没有断点会话 —— 只打印, 不判。"""
-    print("\n===== 12-1 保电·解除: 698 Action 0x80017F/0x800180 (裁决锚点 TaskRelay.c:851) =====")
+    runlog.emit("text", "\n===== 12-1 保电·解除: 698 Action 0x80017F/0x800180 (裁决锚点 TaskRelay.c:851) =====", channel='A')
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(对外行为可判, 『裁决算出来的新态是什么』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(对外行为可判, 『裁决算出来的新态是什么』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
 
 
@@ -195,12 +198,12 @@ def keep698_judge_timetag(step, s_pre, dar_want=KEEP698_DAR_TIMESTAMP,
 def keep698_end_notes(have_wb, wb_waived=False):
     """收尾把本次够不到的那两块讲明白 —— 只打印, 不记条目(它们不是判据, 是本次范围)。"""
     if not have_wb:
-        print("   · 未做: 断点观测(白盒) —— %s; 要证『OMD 解出来的就是那一个 cmd、裁决算出来的 "
+        runlog.emit("text", "   · 未做: 断点观测(白盒) —— %s; 要证『OMD 解出来的就是那一个 cmd、裁决算出来的 "
               "newSta 就是 TAB_RelaySta 那一格』需接探针重跑(断点 = TaskRelay.c:851, 见脚本 BP_STA)"
-              % ("用户本次指定只做黑盒" if wb_waived else "本次无调试会话"))
-    print("   · 本次走的是 **698 Action** 那条入口(DLT698App.c:11652 → :11798); 645 那条入口"
+              % ("用户本次指定只做黑盒" if wb_waived else "本次无调试会话"), channel='A')
+    runlog.emit("text", "   · 本次走的是 **698 Action** 那条入口(DLT698App.c:11652 → :11798); 645 那条入口"
           "(DLT645App.c:3428 → :3504)是 10-1 的地盘。两条入口汇合到同一个 Set_RelayCmdR, "
-          "裁决层那几条两处同形 —— 本条只证 698 这一条真能到得了。")
+          "裁决层那几条两处同形 —— 本条只证 698 这一条真能到得了。", channel='A')
 
 
 

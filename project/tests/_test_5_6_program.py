@@ -1,3 +1,5 @@
+from common import runlog
+
 from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
 """在证什么: 第1结算日成功写进去之后, 『编程』与『结算日编程』两条事件口各落一条; 写参那一刻固件真走到
@@ -107,8 +109,8 @@ def part_program(ctx):
     t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     pre = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT, 1, wait=WAIT)
     pre_sub = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT_SUB, 1, wait=WAIT)
-    print("   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | %s 最新一条[%s] | %s 最新一条[%s]"
-          % (t0, d0, alt, OAD_PROG, _row_txt(pre), OAD_PROG_SUB, _row_txt(pre_sub)))
+    runlog.emit('text', "   基线: 表钟=%s | 结算日 d0=%d → 本次写 alt=%d | %s 最新一条[%s] | %s 最新一条[%s]"
+          % (t0, d0, alt, OAD_PROG, _row_txt(pre), OAD_PROG_SUB, _row_txt(pre_sub)), channel='B')
     # crit=None: 判据表 5-6 的条目是 ①②③④⑤ —— "记录口几何"没有对应条目, 只进日志。
     ctx.J.add("记录口几何(%s / %s)" % (OAD_PROG, OAD_PROG_SUB), None,
               "『编程』容量 %d 条 / 单条 %d 字节(发生时刻 6 + 操作者 4 + 10 个标识各 4) / 索引区首址 0x%04X; "
@@ -145,7 +147,7 @@ def part_program(ctx):
         # ---- 阶段三(第 5 步前半): 两条口触发后的最新一条 ----
         post = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT, 1, wait=WAIT)
         post_sub = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT_SUB, 1, wait=WAIT)
-        print("   写#1 后: %s [%s] | %s [%s]" % (OAD_PROG, _row_txt(post), OAD_PROG_SUB, _row_txt(post_sub)))
+        runlog.emit('text', "   写#1 后: %s [%s] | %s [%s]" % (OAD_PROG, _row_txt(post), OAD_PROG_SUB, _row_txt(post_sub)), channel='B')
 
         # ---- 阶段四(第 5 步后半): 同一上电周期内再写一次 —— 『编程』口应就地改写(序号不动),
         #      『结算日编程』口应再新增一条(序号再 +1)。pDIs 每停一次都读一遍, 看它怎么排。 ----
@@ -159,15 +161,15 @@ def part_program(ctx):
                             falsify="固件第二次写参没走 Recd_Program ⇒ 那一支的落库位置与第一次不是同一处")
         post2 = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT, 1, wait=WAIT)
         post_sub2 = commands.read_event_row(ser, application.services_debug.program.PROG_EVENT_SUB, 1, wait=WAIT)
-        print("   写#2 后: %s [%s] | %s [%s]"
-              % (OAD_PROG, _row_txt(post2), OAD_PROG_SUB, _row_txt(post_sub2)))
+        runlog.emit('text', "   写#2 后: %s [%s] | %s [%s]"
+              % (OAD_PROG, _row_txt(post2), OAD_PROG_SUB, _row_txt(post_sub2)), channel='B')
     finally:
         # ---- 复原: 写回 d0 并读回验(表无净变的兜底) ----
         w3, _n3 = commands.write_billday(ser, d0, wait=WAIT)
         v2 = commands.read_billday(ser, wait=WAIT)
         ok_back = bool(v2 and v2[1] == d0)
-        print("   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
-              % (d0, w3, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"))
+        runlog.emit('text', "   复原: 写回 d0=%d → %s; 读回=%s ⇒ %s"
+              % (d0, w3, (v2[1] if v2 else None), "已复原" if ok_back else "**没复原**, 请人工核"), channel='B')
         if not ok_back:
             ctx.J.add("结算日写回 d0 未确认", False,
                       "写回应答=%s / 读回=%s —— 表可能留在 alt=%s 号上, 需人工核"
@@ -180,8 +182,8 @@ def part_program(ctx):
     #   `hit` 在 `record()` 里就被拿去定 `ok` 并折进 `detail` 了(5-3 判据② 因此吃过一次假 FAIL)。
     _vals = (r_rec or {}).get("vars") or (r_rec or {}).get("at_vals") or {}
     if r_rec is not None:
-        print("      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")))
-        print("      停时读到: %s" % _vals)
+        runlog.emit('text', "      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")), channel='B')
+        runlog.emit('text', "      停时读到: %s" % _vals, channel='B')
         ctx.J.extend([r_rec])           # ③ 整条原样收下 —— 它自己带的 ok/name/detail 就是这一次的读数
         # `fire_hit` 没停到时 `vars` 是空的 ⇒ ④ 也记"没做成", 不冒充成"入参为空"。
         ctx.J.add("Recd_Program 入参非空(pOper 操作者 / pDIs 参数项)",

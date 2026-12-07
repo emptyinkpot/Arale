@@ -1,25 +1,35 @@
-"""Q/ND 10902 39/41-2023蓝牙基础操作与字段解析；每个基础操作发送一次请求。"""
+"""Q/ND 10902 39/41-2023蓝牙模块698对象定义与基础操作；每个基础操作发送一次请求。"""
 from application.result import recorded
 from copy import deepcopy
-from uuid import UUID
 
-from application import objects as _objects698
 from application.operations import collection, failed, operation
 from meterlib import p698 as p
 
-AD_FLAGS = 0x01  # Bluetooth GAP：广播标志
-AD_SHORT_NAME = 0x08  # Bluetooth GAP：设备简称
-AD_COMPLETE_NAME = 0x09  # Bluetooth GAP：完整设备名称
-AD_UUID128_INCOMPLETE = 0x06  # Bluetooth GAP：部分128位服务UUID
-AD_UUID128_COMPLETE = 0x07  # Bluetooth GAP：完整128位服务UUID
-AD_MANUFACTURER = 0xFF  # Bluetooth GAP：厂商指定数据
-DEVICE_METER = 1  # Q/ND 10902 35-2023 附录G：电能表
-DEVICE_COLLECTOR = 2  # Q/ND 10902 35-2023 附录G：采集器
-DEVICE_HANDHELD = 3  # Q/ND 10902 35-2023 附录G：手持设备
-DEVICE_TESTER = 4  # Q/ND 10902 35-2023 附录G：检测设备
-DEVICE_LOAD_SWITCH = 5  # Q/ND 10902 35-2023 附录G：负荷开关
-SLAVE_AUTO_PAIR = bytes.fromhex('FFFFFFFFFFFF')  # Q/ND 10902 39-2023 F.5：首从机自动配对
-SLAVE_UNUSED = bytes.fromhex('FFFFFFFFFFF1')  # Q/ND 10902 39-2023 F.5：不建立连接
+OAD_BLE_MODULES = 'F20B0200'  # Q/ND 10902 41-2023 表28：蓝牙模块列表，只读
+OAD_BLE_PORT = 'F20B0201'  # Q/ND 10902 41-2023 表28：蓝牙端口1
+OAD_BLE_SLAVES = 'F20B0400'  # Q/ND 10902 41-2023 表28：从设备列表
+OAD_BLE_CONNECTIONS = 'F20B0500'  # Q/ND 10902 41-2023 表28：连接信息，只读
+OAD_BLE_PARAMETERS = 'F20B0600'  # Q/ND 10902 41-2023 表28：工作参数
+OAD_BLE_LOCKS = 'F20B0700'  # Q/ND 10902 41-2023 表28：锁具列表
+OMD_BLE_RESET = 'F20B0100'  # Q/ND 10902 41-2023 表28：端口复位
+OMD_BLE_ENABLE = 'F20B0300'  # Q/ND 10902 41-2023 表28：端口授权开启
+OMD_BLE_CONFIGURE_PORT = 'F20B7F00'  # Q/ND 10902 41-2023 表28：配置端口；电表暂不支持
+OMD_BLE_CALIBRATION = 'F20B8000'  # Q/ND 10902 41-2023 表28：误差检定
+OMD_BLE_PASSWORD = 'F20B8100'  # Q/ND 10902 41-2023 表28：更新配对密码
+BLE_ENABLE_UNLIMITED = 255  # Q/ND 10902 41-2023：无限时长开启；0关闭
+BLE_PULSE_SECOND = 0  # Q/ND 10902 41-2023：秒脉冲
+BLE_PULSE_DEMAND = 1  # Q/ND 10902 41-2023：需量周期
+BLE_PULSE_RATE_SWITCH = 2  # Q/ND 10902 41-2023：时段投切
+BLE_PULSE_FORWARD_HARMONIC = 3  # Q/ND 10902 41-2023：正向谐波脉冲
+BLE_PULSE_REVERSE_HARMONIC = 4  # Q/ND 10902 41-2023：反向谐波脉冲
+BLE_PULSE_REACTIVE = 5  # Q/ND 10902 41-2023：无功脉冲
+BLE_PULSE_ACTIVE = 6  # Q/ND 10902 41-2023：有功脉冲
+BLE_PULSE_EXIT = 255  # Q/ND 10902 41-2023：退出检定模式
+BLE_POWER_4_DBM = 0  # Q/ND 10902 41-2023：4dBm档
+BLE_POWER_0_DBM = 1  # Q/ND 10902 41-2023：0dBm档
+BLE_POWER_MINUS_4_DBM = 2  # Q/ND 10902 41-2023：-4dBm档
+BLE_POWER_MINUS_8_DBM = 3  # Q/ND 10902 41-2023：-8dBm档
+BLE_POWER_MINUS_20_DBM = 4  # Q/ND 10902 41-2023：-20dBm档
 
 
 def _integer(value, low, high, name):
@@ -106,24 +116,24 @@ def _decode_list(oad, raw, diagnostics):
     decoded = []
     for i, item in enumerate(rows):
         path = f'$[{i}]'
-        if oad == _objects698.OAD_BLE_MODULES:
+        if oad == OAD_BLE_MODULES:
             index, module, password, mode, serial = _structure(item, 5, path)
             row = dict(index=field(index, p.D_Unsigned, path+'.index', low=1, high=255),
                 info=info(module, path+'.info'),
                 password=field(password, p.D_VisibleString, path+'.password', size=6),
                 pairing_mode=field(mode, p.D_Enum, path+'.pairing_mode', low=0, high=3),
                 serial=field(serial, p.D_OctetString, path+'.serial', size=20))
-        elif oad in (_objects698.OAD_BLE_SLAVES, _objects698.OAD_BLE_LOCKS):
+        elif oad in (OAD_BLE_SLAVES, OAD_BLE_LOCKS):
             mac, asset = _structure(item, 2, path)
             row = dict(mac=field(mac, p.D_OctetString, path+'.mac', size=6),
                 asset=field(asset, p.D_OctetString, path+'.asset',
-                            size=11 if oad == _objects698.OAD_BLE_LOCKS else None, maximum=32))
-        elif oad == _objects698.OAD_BLE_CONNECTIONS:
+                            size=11 if oad == OAD_BLE_LOCKS else None, maximum=32))
+        elif oad == OAD_BLE_CONNECTIONS:
             address, masters, slaves = _structure(item, 3, path)
             row = dict(port=port(address, path+'.port'),
                 masters=[info(v, f'{path}.masters[{j}]') for j,v in enumerate(_field(masters,p.D_Array,path+'.masters'))],
                 slaves=[info(v, f'{path}.slaves[{j}]') for j,v in enumerate(_field(slaves,p.D_Array,path+'.slaves'))])
-        elif oad == _objects698.OAD_BLE_PARAMETERS:
+        elif oad == OAD_BLE_PARAMETERS:
             address, power, adv, scan = _structure(item, 4, path)
             row = dict(port=port(address, path+'.port'),
                 power=field(power,p.D_Unsigned,path+'.power',low=0,high=4),
@@ -141,27 +151,27 @@ def _decode_list(oad, raw, diagnostics):
 
 @recorded
 def read_modules(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'read', _objects698.OAD_BLE_MODULES, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'read', OAD_BLE_MODULES, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
 def read_slaves(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'read', _objects698.OAD_BLE_SLAVES, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'read', OAD_BLE_SLAVES, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
 def read_connections(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'read', _objects698.OAD_BLE_CONNECTIONS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'read', OAD_BLE_CONNECTIONS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
 def read_parameters(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'read', _objects698.OAD_BLE_PARAMETERS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'read', OAD_BLE_PARAMETERS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
 def read_locks(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'read', _objects698.OAD_BLE_LOCKS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'read', OAD_BLE_LOCKS, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 def _devices_value(devices, locks=False):
@@ -176,12 +186,12 @@ def _devices_value(devices, locks=False):
 @recorded
 def write_slaves(meter, devices, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """写从机MAC及资产号，允许FF/F1特殊地址供脚本验证初始化行为。"""
-    return operation(meter, 'write', _objects698.OAD_BLE_SLAVES, _devices_value(devices), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'write', OAD_BLE_SLAVES, _devices_value(devices), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
 def write_locks(meter, devices, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'write', _objects698.OAD_BLE_LOCKS, _devices_value(devices, locks=True), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'write', OAD_BLE_LOCKS, _devices_value(devices, locks=True), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 def _parameters_value(parameters):
@@ -200,36 +210,36 @@ def _parameters_value(parameters):
 
 @recorded
 def write_parameters(meter, parameters, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'write', _objects698.OAD_BLE_PARAMETERS, _parameters_value(parameters), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'write', OAD_BLE_PARAMETERS, _parameters_value(parameters), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
-def set_enabled(meter, enabled, *, minutes=_objects698.BLE_ENABLE_UNLIMITED, index=1, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+def set_enabled(meter, enabled, *, minutes=BLE_ENABLE_UNLIMITED, index=1, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """开启或关闭端口；生效、广播消失及参数保持由脚本观察。"""
     if type(enabled) is not bool:
         raise ValueError('enabled使用bool')
     _integer(index, 1, 1, '规范蓝牙端口序号')
     duration = _integer(minutes, 1, 255, '授权分钟数') if enabled else 0
-    return operation(meter, 'action', _objects698.OMD_BLE_ENABLE,
+    return operation(meter, 'action', OMD_BLE_ENABLE,
                      (p.D_Struct, [(p.D_Unsigned, index), (p.D_Unsigned, duration)]), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
-def reset_port(meter, port=_objects698.OAD_BLE_PORT, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
-    return operation(meter, 'action', _objects698.OMD_BLE_RESET, (p.D_OAD, _port(port)), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+def reset_port(meter, port=OAD_BLE_PORT, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+    return operation(meter, 'action', OMD_BLE_RESET, (p.D_OAD, _port(port)), chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
-def update_password(meter, password, *, port=_objects698.OAD_BLE_PORT, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+def update_password(meter, password, *, port=OAD_BLE_PORT, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """更新固定6字节ASCII密码；认证由已有698安全会话处理。"""
     value = (p.D_Struct, [(p.D_OAD, _port(port)), (p.D_VisibleString, _text(password, size=6))])
-    return operation(meter, 'action', _objects698.OMD_BLE_PASSWORD, value, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'action', OMD_BLE_PASSWORD, value, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
-def calibration_value(pulse, meter_address, channels, *, port=_objects698.OAD_BLE_PORT,
-                      interval_ms=2, power=_objects698.BLE_POWER_0_DBM):
+def calibration_value(pulse, meter_address, channels, *, port=OAD_BLE_PORT,
+                      interval_ms=2, power=BLE_POWER_0_DBM):
     """校验并编码六字段检定Data，不执行通信。"""
-    if type(pulse) is not int or pulse not in (*range(7), _objects698.BLE_PULSE_EXIT):
+    if type(pulse) is not int or pulse not in (*range(7), BLE_PULSE_EXIT):
         raise ValueError('脉冲类型使用规范枚举0～6或255')
     channels = list(channels)
     if not 1 <= len(channels) <= 5:
@@ -242,19 +252,19 @@ def calibration_value(pulse, meter_address, channels, *, port=_objects698.OAD_BL
 
 
 @recorded
-def configure_calibration(meter, pulse, meter_address, channels, *, port=_objects698.OAD_BLE_PORT,
-                          interval_ms=2, power=_objects698.BLE_POWER_0_DBM, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+def configure_calibration(meter, pulse, meter_address, channels, *, port=OAD_BLE_PORT,
+                          interval_ms=2, power=BLE_POWER_0_DBM, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """发送完整六字段检定参数；255退出仍使用同一参数结构。"""
     value = calibration_value(pulse, meter_address, channels, port=port,
                               interval_ms=interval_ms, power=power)
-    return operation(meter, 'action', _objects698.OMD_BLE_CALIBRATION, value, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
+    return operation(meter, 'action', OMD_BLE_CALIBRATION, value, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list)
 
 
 @recorded
 def snapshot_config(meter, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """保存可写列表/工作参数；启停剩余时长没有可读属性，单独标明。"""
     entries = {oad: operation(meter, 'read', oad, chip=chip, timeout=timeout, quiet=quiet, timetag=timetag, decoder=_decode_list) for oad in
-        (_objects698.OAD_BLE_SLAVES, _objects698.OAD_BLE_PARAMETERS, _objects698.OAD_BLE_LOCKS)}
+        (OAD_BLE_SLAVES, OAD_BLE_PARAMETERS, OAD_BLE_LOCKS)}
     return collection(dict(entries=entries, enable_state=None,
         enable_state_reason='规范未提供启停剩余授权时长读取属性'), entries.values())
 
@@ -263,9 +273,9 @@ def snapshot_config(meter, *, chip='管理芯', timeout=3.0, quiet=False, timeta
 def restore_config(meter, snapshot, *, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """批量发送快照中的可写配置；读回由调用方显式执行。"""
     rows, steps = [], []
-    writers = {_objects698.OAD_BLE_SLAVES: lambda v: _devices_value(v),
-               _objects698.OAD_BLE_LOCKS: lambda v: _devices_value(v, locks=True),
-               _objects698.OAD_BLE_PARAMETERS: _parameters_value}
+    writers = {OAD_BLE_SLAVES: lambda v: _devices_value(v),
+               OAD_BLE_LOCKS: lambda v: _devices_value(v, locks=True),
+               OAD_BLE_PARAMETERS: _parameters_value}
     for oad, saved in snapshot['data']['entries'].items():
         row = dict(address=oad, response=None)
         try:
@@ -289,90 +299,9 @@ def restore_config(meter, snapshot, *, chip='管理芯', timeout=3.0, quiet=Fals
 
 
 @recorded
-def configure_port(meter, description, mac, *, port=_objects698.OAD_BLE_PORT, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
+def configure_port(meter, description, mac, *, port=OAD_BLE_PORT, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
     """表28方法127；规范注明电表暂不支持，是否发送由调用方决定。"""
     info = (p.D_Struct, [(p.D_VisibleString, _text(description, maximum=32)),
                         (p.D_OctetString, _octets(mac,size=6))])
     value = (p.D_Struct, [(p.D_OAD,_port(port)),info])
-    return operation(meter,'action',_objects698.OMD_BLE_CONFIGURE_PORT,value,chip=chip,timeout=timeout,quiet=quiet,timetag=timetag, decoder=_decode_list)
-
-
-def mac_from_meter_address(address, device_type=DEVICE_METER):
-    """通信地址十进制数字转低40bit，保留前导零输入；输出规范显示顺序。"""
-    if isinstance(address, str):
-        if not address.isascii() or not address.isdecimal() or len(address) > 12:
-            raise ValueError('通信地址使用最多12位十进制数字')
-        address = int(address)
-    address = _integer(address, 0, min(999999999999, (1 << 40) - 1), '通信地址')
-    device_type = _integer(device_type, 0, 63, '设备类型')
-    raw = ((3 << 46) | (device_type << 40) | address).to_bytes(6, 'big')
-    if not decode_mac(raw)['static_bits_valid']:
-        raise ValueError('静态随机地址剩余46位不能全0或全1')
-    return ':'.join(f'{v:02X}' for v in raw)
-
-
-def decode_mac(mac):
-    raw = _octets(mac, size=6)
-    value = int.from_bytes(raw, 'big')
-    random_part = value & ((1 << 46) - 1)
-    return dict(mac=':'.join(f'{v:02X}' for v in raw),
-        static_bits_valid=value >> 46 == 3 and random_part not in (0, (1 << 46) - 1),
-        device_type=(value >> 40) & 63, meter_address=f'{value & ((1 << 40) - 1):012d}',
-        address_type=None)  # 地址位模式无法证明控制器实际采用random地址类型。
-
-
-def decode_advertisement(raw, *, scan_response=False):
-    """解析实际AD字节串；扫描响应和广播的FF字段结构分别解析。"""
-    raw = _octets(raw)
-    result = dict(raw=raw, scan_response=scan_response, sections=[], errors=[],
-                  service_uuids=[], manufacturers=[], names=[], unparsed=b'')
-    offset = 0
-    while offset < len(raw):
-        length = raw[offset]
-        if length == 0:
-            if any(raw[offset + 1:]):
-                result['errors'].append('AD结束字节后存在非零内容')
-            break
-        if offset + length + 1 > len(raw):
-            result['errors'].append(f'偏移{offset}的AD长度超出实收数据')
-            result['unparsed'] = raw[offset:]
-            break
-        kind, data = raw[offset + 1], raw[offset + 2:offset + length + 1]
-        result['sections'].append(dict(type=kind, data=data, offset=offset))
-        offset += length + 1
-        if kind == AD_FLAGS:
-            if len(data) == 1:
-                result['flags'] = data[0]
-            else:
-                result['errors'].append('广播标志长度应为1')
-        elif kind in (AD_SHORT_NAME, AD_COMPLETE_NAME):
-            key = 'short_name' if kind == AD_SHORT_NAME else 'complete_name'
-            result[key + '_raw'] = data
-            name = dict(type=kind, raw=data, value=None)
-            result['names'].append(name)
-            try:
-                result[key] = name['value'] = data.decode('utf-8')
-            except UnicodeDecodeError:
-                result['errors'].append('设备名称非UTF-8')
-        elif kind in (AD_UUID128_COMPLETE, AD_UUID128_INCOMPLETE):
-            if len(data) % 16:
-                result['errors'].append('128位服务UUID长度无效')
-            else:
-                result['service_uuids'].extend(str(UUID(bytes=v[::-1]))
-                    for v in (data[i:i+16] for i in range(0, len(data), 16)))
-        elif kind == AD_MANUFACTURER:
-            if scan_response:
-                if len(data) != 8:
-                    result['errors'].append('扫描响应厂商字段应为2字节厂商码+6字节MAC')
-                else:
-                    result['manufacturers'].append(dict(company_bytes=data[:2], mac_bytes=data[2:]))
-            elif len(data) != 21:
-                result['errors'].append('广播厂商字段应为类别1+厂商2+特征2+PIN16字节')
-            else:
-                pin = data[5:]
-                pin_mode = 'disabled' if pin == b'\xFF' * 16 else 'ciphertext_unspecified'
-                if pin[6:] == b'\xFF' * 10 and all(v < 128 for v in pin[:6]):
-                    pin_mode = 'plaintext_fallback'
-                result['manufacturers'].append(dict(device_type=data[0], company_bytes=data[1:3],
-                    feature_code=int.from_bytes(data[3:5], 'little'), pin=pin, pin_mode=pin_mode))
-    return result
+    return operation(meter,'action',OMD_BLE_CONFIGURE_PORT,value,chip=chip,timeout=timeout,quiet=quiet,timetag=timetag, decoder=_decode_list)

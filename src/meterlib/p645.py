@@ -21,10 +21,11 @@ AA80 为什么在这里(而不是独立成第三个协议文件)
 运行(在 帧收发基础/src 下, 与其他 `python -m` 同规矩):
     python -m meterlib.p645          # 离线自检(不开串口)
 """
+from meterlib import frame as frame_types
 import sys
 
 
-from common import profile, loglabel
+from common import profile, runlog
 
 
 def table_address():
@@ -54,14 +55,14 @@ BROADCAST_ADDR = b"\x99" * 6      # 645 广播地址(协议标准, 通用)
 
 
 # ============================ 组帧 ============================
-def frame_645(cmd, data, addr=None, preamble=True, proto=loglabel.PROTO_645):
+def frame_645(cmd, data, addr=None, preamble=True, proto=frame_types.PROTO_645):
     """
     645 帧: [FE*4] 68 + 地址(6) + 68 + 控制码 + 长度L + 数据域 + CS + 16
       * 数据域线上编码 = 值 +0x33/字节 (收帧先 -0x33)
       * CS = 全帧(含两个68,不含末尾16)逐字节累加和取低字节   [本表实测, 见经验总结]
     例(进入厂内): cmd=0x1F data=0F 55 FF addr=AA*6
 
-    ⚠ 返回的是 `loglabel.Frame` —— 它**就是** `bytes`, 只是把"这一帧是哪个协议"钉在字节上
+    ⚠ 返回的是 `frame_types.Frame` —— 它**就是** `bytes`, 只是把"这一帧是哪个协议"钉在字节上
       (发帧/判定两行都从它取, 所以两处不可能标成两个协议)。默认 `645`; **AA80 那一族**走
       645 封装但要单列一格, 由 `read_aa80_645` 传 `proto=PROTO_AA80` —— 那是全仓唯一一处例外,
       因为"读的是私有 RAM 区"与"读一块普通 DI"在日志里必须一眼分得出。
@@ -71,7 +72,7 @@ def frame_645(cmd, data, addr=None, preamble=True, proto=loglabel.PROTO_645):
     body = b"\x68" + addr + b"\x68" + bytes([cmd, len(enc)]) + enc
     cs = (sum(body) & 0xFF)
     fr = body + bytes([cs]) + b"\x16"
-    return loglabel.Frame((b"\xFE\xFE\xFE\xFE" + fr) if preamble else fr, proto)
+    return frame_types.Frame((b"\xFE\xFE\xFE\xFE" + fr) if preamble else fr, proto)
 
 
 def read_di(di, *, addr=None):
@@ -203,7 +204,7 @@ def read_aa80_645(region, addr, length, table_addr=None):
     length = max(1, min(AA80_MAX_LEN, int(length)))
     pl = bytes([region, 0xAA, 0x80, 0x04]) + int(addr).to_bytes(4, "little") + bytes([length])
     # 全仓唯一一处 645 封装但要单列协议格的: 读私有 RAM/FLASH 区, 见 frame_645 的 docstring
-    return frame_645(0x11, pl, addr=(table_addr or table_address()), proto=loglabel.PROTO_AA80)
+    return frame_645(0x11, pl, addr=(table_addr or table_address()), proto=frame_types.PROTO_AA80)
 
 
 # ============================ 应答解码 ============================
@@ -251,7 +252,7 @@ def selftest():
     ok = True
 
     def chk(label, cond, extra=""):
-        print("%-42s %s%s" % (label, "OK" if cond else "FAIL", ("  " + extra) if extra else ""))
+        runlog.emit("text", "%-42s %s%s" % (label, "OK" if cond else "FAIL", ("  " + extra) if extra else ""), channel='A')
         return bool(cond)
 
     # 1) 645 厂内帧应重建出已验证请求
@@ -318,14 +319,14 @@ def selftest():
     c5, seg5, w5 = decode_645_reply(b"\xfe\x68\x00\xff" + ans)
     ok &= chk("跳过噪声取后面那条真帧", c5 == 0x91 and seg5 == seg, w5)
 
-    print("SELFTEST p645:", "ALL PASS" if ok else "HAS FAILURE")
+    runlog.emit("text", "SELFTEST p645:", "ALL PASS" if ok else "HAS FAILURE", channel='B')
     return ok
 
 
 def main(argv=None):
-    from common.console import ensure_utf8_stdout
+    from common.runlog import ensure_utf8_stdout
     ensure_utf8_stdout()
-    print("== meterlib.p645 离线自检(不开串口) ==")
+    runlog.emit("text", "== meterlib.p645 离线自检(不开串口) ==", channel='B')
     ok = selftest()
     return 0 if ok else 1
 

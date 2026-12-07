@@ -33,6 +33,8 @@ from __future__ import print_function
 import sys
 
 
+from common import runlog
+
 from swdbg import elf as elfsym                              # 符号那一半: 复用, 不重写
 from swdbg.elf import (_str, _type_die, _array_count, _walk_type,
                       _resolve_type)   # DWARF 类型链: 单一实现住 swdbg.elf, 这里只引用
@@ -104,9 +106,9 @@ class Symbol(object):
         return "<Symbol %s @0x%08X size=%d %s>" % (self.name, self.addr, self.size, self.section)
 
 
-# 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 迁自 meterlib)。
+# 控制台 UTF-8 编码统一由 common/runlog.py 提供。
 # 本包只依赖 common(不是 meterlib), 故可直接引 —— 原先各内联一份的理由(它住在协议层)已消失。
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 
 
 def sha256(path):
@@ -345,33 +347,33 @@ def main(argv=None):
         syms = symbols(args.out, pattern=args.pattern)
         ck = cross_check(args.out, pattern=args.pattern)
     except Exception as e:
-        print("!! %s" % e)
+        runlog.emit('text', "!! %s" % e, channel='B')
         return 2
 
     if args.json:
         import json
-        print(json.dumps({"describe": d, "cross_check": ck["stats"],
+        runlog.emit('text', json.dumps({"describe": d, "cross_check": ck["stats"],
                           "symbols": [s.as_dict() for s in syms]},
-                         ensure_ascii=False, indent=2, default=str))
+                         ensure_ascii=False, indent=2, default=str), channel='B')
         return 0
 
-    print("== .out 探测: %s ==" % args.out)
-    print("   sha256 %s" % sha256(args.out))
-    print("   RAM 对象 %d 个; DWARF 调试信息: %s" % (d["ram_objects"], "有" if d["has_debug"] else "**没有**"))
-    print("   .bss %d B / .no_init %d B / 其它可分配 %d B" % (d["bss"], d["noinit"], d["other"]))
+    runlog.emit('text', "== .out 探测: %s ==" % args.out, channel='B')
+    runlog.emit('text', "   sha256 %s" % sha256(args.out), channel='B')
+    runlog.emit('text', "   RAM 对象 %d 个; DWARF 调试信息: %s" % (d["ram_objects"], "有" if d["has_debug"] else "**没有**"), channel='B')
+    runlog.emit('text', "   .bss %d B / .no_init %d B / 其它可分配 %d B" % (d["bss"], d["noinit"], d["other"]), channel='B')
     st = ck["stats"]
-    print("   DWARF 匹配 %d / 地址可核 %d / 大小可核 %d" % (st["dwarf_matched"], st["dwarf_addr"], st["dwarf_size"]))
-    print("   地址冲突 %d; 大小真冲突(类型比 .symtab 大) %d; 对齐填充 %d(正常)"
-          % (st["addr_conflict"], st["size_type_bigger"], st["size_padding"]))
+    runlog.emit('text', "   DWARF 匹配 %d / 地址可核 %d / 大小可核 %d" % (st["dwarf_matched"], st["dwarf_addr"], st["dwarf_size"]), channel='B')
+    runlog.emit('text', "   地址冲突 %d; 大小真冲突(类型比 .symtab 大) %d; 对齐填充 %d(正常)"
+          % (st["addr_conflict"], st["size_type_bigger"], st["size_padding"]), channel='B')
     if st["addr_conflict"] or st["size_type_bigger"]:
-        print("   ⚠ 有真冲突, 进报告 §7")
-    print("   -- 符号(最多 30 条) --")
+        runlog.emit('text', "   ⚠ 有真冲突, 进报告 §7", channel='B')
+    runlog.emit('text', "   -- 符号(最多 30 条) --", channel='B')
     for s in syms[:30]:
-        print("   %-30s @0x%08X [%3dB] %-10s %-18s %s"
+        runlog.emit('text', "   %-30s @0x%08X [%3dB] %-10s %-18s %s"
               % (s.name, s.addr, s.size, s.section, s.type_name or "-",
-                 "volatile" if s.volatile else ("const" if s.volatile is False else "?")))
+                 "volatile" if s.volatile else ("const" if s.volatile is False else "?")), channel='B')
     if len(syms) > 30:
-        print("   … 另有 %d 条" % (len(syms) - 30))
+        runlog.emit('text', "   … 另有 %d 条" % (len(syms) - 30), channel='B')
     return 0
 
 

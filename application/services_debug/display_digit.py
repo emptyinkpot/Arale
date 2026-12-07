@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """display_digit —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from swdbg import breakpoint
 from application import objects as _objects698
 
@@ -137,9 +138,9 @@ def disp_read_digits(ser, oi=DISPLAY_HARMONIC_OI, idxs=None, wait=2.0, verbose=T
             row[attr] = disp_scalar_ud(ud, oad)
             if verbose:
                 b = bytes(ud or b"")
-                print("      %-10s %s" % (
+                runlog.emit("text", "      %-10s %s" % (
                     oad, ("%d" % row[attr][1]) if row[attr] else "读不到(ud=%s)" % (
-                        b.hex(" ").upper() if b else "空")))
+                        b.hex(" ").upper() if b else "空")), channel='A')
         out[idx] = row
     return out
 
@@ -224,13 +225,13 @@ def disp_gdispara_decode(raw):
 
 def disp_digit_intro():
     """第一步 · 开场: 本项在比什么(只打印, 不判)。"""
-    print("\n== 1-3 电能数据 · 支持 2/4 位小数与尾数 ==")
+    runlog.emit("text", "\n== 1-3 电能数据 · 支持 2/4 位小数与尾数 ==", channel='A')
 
 
 
 def disp_digit_readings(ser, oi=DISPLAY_HARMONIC_OI, idxs=None, wait=2.0):
     """第二步 · ③ 读: 位数对象族(`0220{02,04,06,08}{01..05}` 标量 GET) → 逐项字典。只读不比。"""
-    print("   [串口观测] 位数对象标量 GET(%s 族, 索引 01..05 = 第 0..4 项):" % oi)
+    runlog.emit("text", "   [串口观测] 位数对象标量 GET(%s 族, 索引 01..05 = 第 0..4 项):" % oi, channel='A')
     return disp_read_digits(ser, oi=oi, idxs=idxs, wait=wait)
 
 
@@ -272,7 +273,7 @@ def disp_digit_scale(got):
             % " | ".join(det3),
             crit="③", obs=judge.SERIAL, falsify="量纲折算错 ⇒ 三个对象不再差 100 的幂")
     else:
-        print("   ③ 明细: %s" % " | ".join(det3))
+        runlog.emit("text", "   ③ 明细: %s" % " | ".join(det3), channel='A')
         add("③ 698 读数按对象位数量纲", ok3,
             "%d 个非零项对拍: %s" % (nz, " | ".join(det3)),
             crit="③", obs=judge.SERIAL, falsify="量纲折算错(如 4位用 /1000) ⇒ 三个对象不再差 100 的幂")
@@ -294,8 +295,8 @@ def disp_digit_dote(inj, dot_points=(0, 2, 4), bp_sw=DISP_BPT_SWITCH, bp_end=DIS
     # ---------- ① 改 DotE → 液晶位数随之切换(断点观测) ----------
     # 三点: 0 / 2 是本版**合法配置范围**(TAB_DispParaLmt[DotE]={0,2})内的两个端点, 4 越界但
     # `switch` 有 case 4 —— 拿它把"显示逻辑本身支持 4 位"与"配置表不放行 4 位"分开写清。
-    print("   [断点观测] 注入 g_DispPara[DotE]=%s, 停 :3137 → 等 :3199 读 dot:"
-          % "/".join(str(k) for k in dot_points))
+    runlog.emit("text", "   [断点观测] 注入 g_DispPara[DotE]=%s, 停 :3137 → 等 :3199 读 dot:"
+          % "/".join(str(k) for k in dot_points), channel='A')
     ok1 = True
     det1 = []
     for k in dot_points:
@@ -312,8 +313,8 @@ def disp_digit_dote(inj, dot_points=(0, 2, 4), bp_sw=DISP_BPT_SWITCH, bp_end=DIS
         dot = kwh_num(out["vars"].get("dot"))
         back = kwh_num(out["vars"].get(DISP_DOT_NAME))
         u64 = kwh_num(out["vars"].get("u64"))
-        print("      DotE=%-2d → 读回 g_DispPara[DotE]=%-4s dot=%-4s u64=%-14s (停 @%s)" % (
-            k, back, dot, u64, out["hit"].where()))
+        runlog.emit("text", "      DotE=%-2d → 读回 g_DispPara[DotE]=%-4s dot=%-4s u64=%-14s (停 @%s)" % (
+            k, back, dot, u64, out["hit"].where()), channel='A')
         good = (dot == k)
         ok1 = ok1 and good
         det1.append("DotE=%d→dot=%s%s" % (k, dot, "" if good else "(不符)"))
@@ -339,7 +340,7 @@ def disp_digit_borrow_floor(inj, bp_sw=DISP_BPT_SWITCH, bp_end=DISP_BPT_END):
             crit="②a", obs=judge.DEBUG, falsify="漏掉 :3174 的下限夹取 ⇒ dot 仍为进位值")
         return _rec_close(recs, why)
     # ---------- ②a 借位下限(断点观测) ----------
-    print("   [断点观测] 注入 g_DispPara[Borrow]=2(进位为 0), 看 :3174 是否把 dot 抬到 2:")
+    runlog.emit("text", "   [断点观测] 注入 g_DispPara[Borrow]=2(进位为 0), 看 :3174 是否把 dot 抬到 2:", channel='A')
     out, err = _disp_shot(inj, "②a", [(DISP_BORROW_NAME, 2)],
                           at=bp_sw, watch=bp_end,
                           watch_vars=("dot", DISP_BORROW_NAME, DISP_DOT_NAME),
@@ -352,8 +353,8 @@ def disp_digit_borrow_floor(inj, bp_sw=DISP_BPT_SWITCH, bp_end=DISP_BPT_END):
         dot = kwh_num(out["vars"].get("dot"))
         bor = kwh_num(out["vars"].get(DISP_BORROW_NAME))
         dot_e = kwh_num(out["vars"].get(DISP_DOT_NAME))
-        print("      注入前(停 :3137) DotE=%s Borrow=%s | 注入后 :3199 dot=%s Borrow=%s" % (
-            out["at_vals"].get(DISP_DOT_NAME), out["at_vals"].get(DISP_BORROW_NAME), dot, bor))
+        runlog.emit("text", "      注入前(停 :3137) DotE=%s Borrow=%s | 注入后 :3199 dot=%s Borrow=%s" % (
+            out["at_vals"].get(DISP_DOT_NAME), out["at_vals"].get(DISP_BORROW_NAME), dot, bor), channel='A')
         # dot@:3199 = DotE - max(进位, Borrow); 本台进位恒 0 ⇒ 期望 = DotE - Borrow。
         exp = None if (dot_e is None or bor is None) else dot_e - bor
         good = (dot is not None and exp is not None and dot == exp and bor == 2)
@@ -382,7 +383,7 @@ def disp_digit_borrow_write(inj, big_u64=DISP_BIG_U64, bp_sw=DISP_BPT_SWITCH, bp
     # ⚠ 这一次会让**固件自己**把 Borrow 写进 EEPROM(`Set_DispPara:1850 Write_ParaData`), 本台没有
     #   反向复位口 ⇒ 用 `then_assigns` 在 `:1849`(Fetch_CRC 正要跑)把 Borrow 改回 0, 于是固件算出
     #   来的 CRC 与写进 EEPROM 的都是 {DotE:2, Borrow:0} = **原值** —— 证联动与"表侧净零"同一次完成。
-    print("   [断点观测] 注入 u64=%d 造进位, 看 :3171 是否把 Borrow 由 0 写成 dot:" % big_u64)
+    runlog.emit("text", "   [断点观测] 注入 u64=%d 造进位, 看 :3171 是否把 Borrow 由 0 写成 dot:" % big_u64, channel='A')
     out, err = _disp_shot(inj, "②b", [("u64", big_u64)], at=bp_sw, watch=bp_setdp,
                           watch_vars=(DISP_BORROW_NAME,), at_vars=(DISP_BORROW_NAME,),
                           then_assigns=[(DISP_BORROW_NAME, 0)])
@@ -393,9 +394,9 @@ def disp_digit_borrow_write(inj, big_u64=DISP_BIG_U64, bp_sw=DISP_BPT_SWITCH, bp
     else:
         bor_in = kwh_num(out["at_vals"].get(DISP_BORROW_NAME))
         bor = kwh_num(out["vars"].get(DISP_BORROW_NAME))
-        print("      停 :3137 时 Borrow=%s → 停 Set_DispPara:1849 时 Borrow=%s(这就是 :3171 写下的); "
+        runlog.emit("text", "      停 :3137 时 Borrow=%s → 停 Set_DispPara:1849 时 Borrow=%s(这就是 :3171 写下的); "
               "随即按 then_assigns 改回 0, 让固件自己的 Fetch_CRC/Write_ParaData 落回原值" % (
-                  bor_in, bor, ))
+                  bor_in, bor, ), channel='A')
         good = (bor_in == 0 and bor is not None and bor > 0)
         add("②b 借位写入(:3171 把 Borrow 改成 dot)", good,
             "Borrow 由 %s 变 %s(@Set_DispPara:1849, 即 :3171 调进来的那一刻; 同一次已把它改回 0 再"
@@ -416,7 +417,7 @@ def disp_digit_netzero(gd):
     if gd is None:
         why.append("收尾 AA80 直读 g_DispPara 失败 ⇒ ②b 的 EEPROM 净零未经核对")
     else:
-        print("   [收尾] AA80 g_DispPara = %s" % gd["raw"])
+        runlog.emit("text", "   [收尾] AA80 g_DispPara = %s" % gd["raw"], channel='A')
         add("收尾: g_DispPara 已回到 {DotE:2, Borrow:0}", None,
             "AA80 直读 DotE=%d Borrow=%d —— %s" % (
                 gd["dot"], gd["borrow"],

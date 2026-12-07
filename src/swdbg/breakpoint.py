@@ -121,21 +121,18 @@ import threading
 import time
 import traceback
 
-from common import events      # 机器可读的事件流(第二路输出, 2026-09-17)。
-from common import faultlog    # 故障台账: 会话开不了 / 起不来时必须留下一笔(2026-09-20)
+from common import runlog
 #   方向 **swdbg → common** 是允许的(`judge` 也是这么来的); **绝不能** import meterlib ——
 #   本包号称"零 meterlib 依赖", 而 `events` 住中立层正是为了两边都能用(见其模块头)。
 #   本文件里的落点全在**已有的**卡口上(见 `_trace_sent`/`_trace_recv`/`_trace_srv` 与 `_ev_halt`):
 #   按本仓 §2.7 的判据, "哪些动作有记录"必须靠**卡口少**来保证, 不靠"记得在每个函数里补一句"。
 from common import judge       # 记录形状/观测常量的唯一定义处(中立层, 方向 swdbg → common)
-from common import loglabel    # 字形(含调试行 `[调试] [来源] …`)的唯一定义处, 同上一行的方向
 # ⚠ 2026-09-18 修: 下面几处降级行首前缀**原先写的是 `_JR.MARK_DEGRADED`, 而 `judge` 里根本没有这个名字**
-#   —— `MARK_DEGRADED`/`MARK_NOTE` 的定义在 `common/runlog`(随 `loglabel` 一起, 见那两行的注释)。
+#   —— `MARK_DEGRADED`/`MARK_NOTE` 的定义在 `common/runlog`(随 `runlog` 一起, 见那两行的注释)。
 #   犯错的代价: `Session._warn` 的**每一句**降级/提醒都会在打印那一行 `AttributeError` 抛出去,
 #   而那正是本函数承诺"**不打断**整个取证"的地方 —— 于是"报告一个问题"这件事本身变成新问题:
 #   现场是 2026-09-18 探针停在 `:3652` 后读寄存器, `_warn` 一抛, 整趟深入直接从 `step_one_pc` 里崩掉,
 #   前面积累的四趟结论也一并丢掉。字形**只在 runlog 定义一次**, 故这里也去那儿取。
-from common import runlog      # 降级/提醒行首字形(`MARK_DEGRADED`/`MARK_NOTE`)的唯一定义处
 # 断点源码侧事实那一段的依赖: C 文本原语(抠注释/认读写)与 C 源码结构索引(函数范围/行归属)。
 # 两者都**不认表**、不碰 .out, 故一个住中立层、一个住本包 —— 见 `csrc.py` 头。
 from common import ctext
@@ -188,10 +185,10 @@ DAP_TARGET = machspec.get("DAP_TARGET")
 #   不在这儿再写一个: "核哪几项"各引擎不同(probe 压根不用 gdb), 清单在调用处, 机制只该有一份。
 
 def _pair_window(name_of):
-    """把一整段「触发窗口」套进配对号里 —— **一条实现, 几个窗口共用**(见 `common/events.pairing`)。
+    """把一整段「触发窗口」套进配对号里 —— **一条实现, 几个窗口共用**(见 `runlog.pairing`)。
 
     配对号要回答的是"**停住那一刻读到的值, 对应的是哪一帧**": 一次窗口里, 后台线程在发串口帧、
-    主线程在等断点停, 这两半必须盖上同一个号才认得出来是一件事。号由 `common/events` 提供环境值
+    主线程在等断点停，串口帧和断点事件通过 `common/runlog` 提供的配对号关联。
     (不是传参: 串口那半在 meterlib 里, 而 `swdbg` **不许 import meterlib** —— 边界铁律)。
 
     为什么是装饰器, 不是在函数体里写 `with`: 这几个函数的体都长(几十到上百行)、出口还不止一个
@@ -209,7 +206,7 @@ def _pair_window(name_of):
                 _n = name_of(*a, **k)
             except Exception:
                 _n = "%s(名字算不出)" % getattr(fn, "__name__", "?")
-            with events.pairing(_n):
+            with runlog.pairing(_n):
                 return fn(*a, **k)
         return wrap
     return deco
@@ -947,7 +944,7 @@ class Session(object):
         #   `getattr(self, "trace", False)` 判)。这是本模块里 `[探针]` 那一格的**唯一**落笔处 ——
         #   与 `[SWD]`(连上之后读什么)分开: "探针没选出来"与"gdb 这边的毛病"要能一眼分开。
         for _rep in (getattr(self, "probe_report", None) or []):
-            self._trace_emit(_rep, who=loglabel.DEBUG_PROBE)
+            self._trace_emit(_rep, who=runlog.DEBUG_PROBE)
         # 原先这里还有两个"被筛掉多少条"的计数(`_trace_skipped`/`_srv_skipped`)。2026-09-18 起
         # **不再筛任何一条**(见 `_trace_emit` 的 docstring), 计数恒为 0, 遂一并删掉。
 
@@ -975,10 +972,11 @@ class Session(object):
                 judge.degradation(what, msg) if what else {"what": msg, "detail": msg})
         except AttributeError:
             pass
-        # ⚠ 字形**不在这里拼** —— 走 `runlog` 那两个常量(它们由 `loglabel.debug_line` 出)。
+        # ⚠ 字形**不在这里拼** —— 走 `runlog` 那两个常量(它们由 `runlog.debug_line` 出)。
         #   原先这里手写 `"[gdb] !! "`/`"[gdb] 注 "`, 是同一件事的第二个落笔处, 且来源写死成 gdb。
-        print("   %s%s" % (runlog.MARK_DEGRADED if what else runlog.MARK_NOTE, msg),
-              file=sys.stderr if self.quiet else sys.stdout)
+        runlog.emit("debug", source=runlog.DEBUG_GDB,
+                    message=("!! " if what else "注 ") + msg,
+                    stream="stderr" if self.quiet else None, channel='A')
 
     # ---------------------------- 强制留痕(2026-09-15) ----------------------------
     # 这三个函数是**唯一的留痕出口**。调用点只有两个: `_send`(发) 与 `_spawn_reader`(收)。
@@ -999,7 +997,7 @@ class Session(object):
         if not getattr(self, "trace", False):
             return
         with _TRACE_LOCK:
-            print("   %s" % loglabel.debug_line(who, text))
+            runlog.emit("debug", source=who, message=text, channel='A')
 
     def _trace_srv(self, text):
         """一条 JLinkGDBServerCL 的原始行 → 留痕。
@@ -1017,7 +1015,7 @@ class Session(object):
           server 不是同一个程序, 它自己的那些行自然长得不一样。假会话(`Session.__new__`)
           没有 `backend` ⇒ 按 J-Link 那一族判(那是本模块 2026-09-20 前唯一的一端)。
         """
-        events.emit("srv", text=text, noise=self._is_srv_noise(text))
+        runlog.emit("srv", text=text, noise=self._is_srv_noise(text), channel='A')
         self._trace_emit(text, who="srv")
 
     def _is_srv_noise(self, text):
@@ -1031,7 +1029,7 @@ class Session(object):
     def _trace_sent(self, cmd):
         """一条 MI 命令**发出去**了。发侧**全打**, 不筛 —— 命令是有限的, 而且"发了什么"
         正是复查时最需要的(发的和读回来的对不上, 一眼就能看出来)。"""
-        events.emit("gdb.cmd", cmd=cmd)          # ★ 事件流: 发侧**全打**(与下面那句同一个判据)
+        runlog.emit("gdb.cmd", cmd=cmd, channel='A')          # ★ 事件流: 发侧**全打**(与下面那句同一个判据)
         self._trace_emit("→ %s" % cmd)
 
     def _trace_recv(self, text):
@@ -1048,7 +1046,7 @@ class Session(object):
         s = text.strip()
         if not s or s == "(gdb)":
             return                      # 提示符与空行**不是记录**(与 `_next` 的判据同一口径)
-        events.emit("gdb.reply", text=s)
+        runlog.emit("gdb.reply", text=s, channel='A')
         self._trace_emit("← %s" % s)
 
     # ---------------------------- 生命周期 ----------------------------
@@ -1222,7 +1220,7 @@ class Session(object):
             # server **自己吐的那几行**。2026-09-20 那次失败里, 那几行显示的是
             # `Connected to target` / `Waiting for GDB connection...` —— 服务器那头**是通的**,
             # 病灶在别处; 只看一句"10s 没起来"会把人支去查探针和 USB, 那两样当时都是好的。
-            faultlog.record("GDB-SESSION", subsystem="gdb", text=msg,
+            runlog.record("GDB-SESSION", subsystem="gdb", text=msg,
                        tried=["起 GDB Server", "等它吐可服务的信号(超时 10s)"],
                        snapshot={"端口": self.port, "探针端": self.backend,
                                  "命令行": cmd, "server 最后三行": list(self._err[-3:])},
@@ -1689,11 +1687,13 @@ class Session(object):
         no = str(no)
         self._bps[no] = (*row, "0x%X" % actual)
         if anchor is not None:
-            events.emit("bp.anchor", spec=anchor_spec_txt(spec) if mode else loc,
-                        loc=loc, addr="%08X" % actual, insn=anchor.get("insn", ""))
-        events.emit("bp.set", no=no, spec=loc, addr="%X" % actual)
+            runlog.emit("bp.anchor", spec=anchor_spec_txt(spec) if mode else loc,
+                        loc=loc, addr="%08X" % actual, insn=anchor.get("insn", ""), channel='A')
+        runlog.emit("bp.set", no=no, spec=loc, addr="%X" % actual, channel='A')
         if not self.quiet:
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "断点 %s → %s @0x%X" % (no, loc, actual)))
+            runlog.emit('debug',
+                source=runlog.DEBUG_GDB,
+                message='断点 %s → %s @0x%X' % (no, loc, actual), channel='A')
         return no
 
     def clear_breaks(self, timeout=5.0):
@@ -2081,16 +2081,16 @@ class Session(object):
 
         ⚠ **没有去用 `Hit.dog_fed` 那个墙钟**(`_mk_hit` 里算了却只在 `repr` 里露一脸的那个):
           它只到**秒**, 而且**只在喂了狗时**才有值。事件层的 `t`/`clock` 是**毫秒、且每条都有**
-          (见 common/events 模块头 ③)。拿它只会更差、更全不了, 所以这里不碰它。
+          (见 common/runlog 的配对号说明)。拿它只会更差、更全不了, 所以这里不碰它。
         """
-        if not events.enabled() or rec.get("_halt_seen"):
+        if not runlog.enabled() or rec.get("_halt_seen"):
             return
         rec["_halt_seen"] = True             # ⚠ 盖在 rec 上, 不是 self 上: `_pending` 存的正是它,
         f = rec.get("frame") or {}           #   盖在这儿才能让"两条路记同一次"认得出是同一停
         _file = f.get("file")
-        events.emit("halt", via=via, reason=rec.get("reason"), bkptno=rec.get("bkptno"),
+        runlog.emit("halt", via=via, reason=rec.get("reason"), bkptno=rec.get("bkptno"),
                  func=f.get("func"), addr=f.get("addr"), line=f.get("line"),
-                 file=os.path.basename(str(_file)) if _file else None)
+                 file=os.path.basename(str(_file)) if _file else None, channel='A')
 
     def _note_stopped(self, rec, via):
         """`*stopped` 到手 → **`self._stopped` 只许从这里被置真**。
@@ -2157,7 +2157,9 @@ class Session(object):
                 return hit, vals
             self.other_hits.append(hit)
             if not self.quiet:
-                print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "(掠过非目标断点 %s %s)" % (hit.bkptno, hit.where())))
+                runlog.emit('debug',
+                    source=runlog.DEBUG_GDB,
+                    message='(掠过非目标断点 %s %s)' % (hit.bkptno, hit.where()), channel='A')
             self.go()                     # 不是等的那个: 放行继续等
 
     def wait_only(self, bpno, timeout=10.0, vars=(), drop=False):
@@ -2259,7 +2261,7 @@ class Session(object):
                          `_drop` 命中后趁停住撤掉该断点再放行(见 `clear_breaks` 的 ⚠)。
 
         返回 dict: hit(Hit|None) / vars / result(触发函数的返回值) / error(触发里抛的异常)
-                   / pair(这一段的配对号, 见 `common/events.pairing`)。
+                   / pair(这一段的配对号, 见 `runlog.pairing`)。
 
         ⚠ 2026-09-10 实踩(这颗雷藏了很久): 上面文档里一直写着 `timeout`, 但代码里**从来没从
         `kw` 里取过它** —— 于是 `t.join(timeout=timeout + join_extra)` 当场 `NameError`。
@@ -2292,8 +2294,8 @@ class Session(object):
                 drop_ = True                      # 命中路径: 趁停住撤(撤断点的唯一时机)
             except GdbError as exc:
                 # 下不上 = 白盒这一半做不成 —— 但**这一次照样发**(与 fire_hit 同律: 降级只能降白盒)。
-                print("   !! with_trigger: 断点 %s 没下上(%s) → 白盒这一半不做, 触发帧照发"
-                      % (_anchor_txt(bpno), exc))
+                runlog.emit("text", "   !! with_trigger: 断点 %s 没下上(%s) → 白盒这一半不做, 触发帧照发"
+                      % (_anchor_txt(bpno), exc), channel='A')
                 bpno = None
         box = {}
 
@@ -2310,10 +2312,10 @@ class Session(object):
         # 这一段的**边界就是那句话的边界** —— "后台线程发的那一帧" 与 "主线程在 `wait_break` 上
         # 等到的这一停"是同一件事的两半, 出了这个窗口它们就再也对不上了。
         # ⚠ 配对号是**全局**的(不是线程局部), 否则后台那半程(帧全在那儿)一条都盖不上章 ——
-        #   见 `common/events.pairing` 的 ①。
+        #   配对号统一由 `runlog.pairing` 提供。
         # ⚠ `t.join` 超时后线程可能**还活着**(`trigger_alive` 会如实报): 它之后发的事件就不带
         #   这个号了。**不为此延长窗口** —— 那种情况本来就要当"没做成"看, 不该假装还在配对里。
-        with events.pairing(_pair_name) as _pw:
+        with runlog.pairing(_pair_name) as _pw:
             t = threading.Thread(target=run, name="breakpoint-trigger")
             t.daemon = True
             t.start()
@@ -2355,13 +2357,15 @@ class Session(object):
         """
         cands = gdbinit.calls_of(self, func)
         if not self.quiet:
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "%s 里有 %d 个可注入的调用点, 找 `call %s`" % (func, len(cands), callee)))
+            runlog.emit('debug',
+                source=runlog.DEBUG_GDB,
+                message='%s 里有 %d 个可注入的调用点, 找 `call %s`' % (func, len(cands), callee), channel='A')
         for a in cands:
             if a["callee"] == callee:
                 if not self.quiet:
-                    print("   %s" % loglabel.debug_line(
-                        loglabel.DEBUG_GDB, "注入点 %s @0x%08X  %s   (%s)"
-                        % (a["loc"], a["addr"], a["insn"], a["why"])))
+                    runlog.emit('debug',
+                        source=runlog.DEBUG_GDB,
+                        message='注入点 %s @0x%08X  %s   (%s)' % (a['loc'], a['addr'], a['insn'], a['why']), channel='A')
                 return a
         raise GdbError("在 %s 里找不到紧跟 `call %s` 的指令\n"
                        "  函数名/被调名拼错? 还是被内联掉了(那就得换一个断点)?\n"
@@ -2395,9 +2399,13 @@ class Session(object):
                            % (func, callee,
                               ", ".join(sorted(set(c["callee"] for c in cands))) or "(一个都没有)"))
         if not self.quiet:
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "%s 里有 %d 处 `call %s`:" % (func, len(hits), callee)))
+            runlog.emit('debug',
+                source=runlog.DEBUG_GDB,
+                message='%s 里有 %d 处 `call %s`:' % (func, len(hits), callee), channel='A')
             for i, a in enumerate(hits):
-                print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "  [%d] %s @0x%08X  %s" % (i, a["loc"], a["addr"], a["insn"])))
+                runlog.emit('debug',
+                    source=runlog.DEBUG_GDB,
+                    message='  [%d] %s @0x%08X  %s' % (i, a['loc'], a['addr'], a['insn']), channel='A')
         return hits
 
     def decision_anchor(self, func, callee):
@@ -2452,10 +2460,12 @@ class Session(object):
             if a["addr"] is None or a["target"] is None or a["fallthru"] is None:
                 raise GdbError("判定断点的地址解析不了: %r" % (a,))
             if not self.quiet:
-                print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "判定断点 %s @0x%08X  %s   (前一句 %r)"
-                      % (a["loc"], a["addr"], a["insn"], a["prev"])))
-                print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "  跳 = 0x%08X(不执行)   不跳 = 0x%08X %s"
-                      % (a["target"], a["fallthru"], a["fallthru_insn"])))
+                runlog.emit('debug',
+                    source=runlog.DEBUG_GDB,
+                    message='判定断点 %s @0x%08X  %s   (前一句 %r)' % (a['loc'], a['addr'], a['insn'], a['prev']), channel='A')
+                runlog.emit('debug',
+                    source=runlog.DEBUG_GDB,
+                    message='  跳 = 0x%08X(不执行)   不跳 = 0x%08X %s' % (a['target'], a['fallthru'], a['fallthru_insn']), channel='A')
             return a
         raise GdbError("在 %s 里找不到 `call %s` 之后的条件分支\n"
                        "  函数名/被调名拼错? 还是被内联掉了(那就得换一个断点)?" % (func, callee))
@@ -2679,8 +2689,8 @@ class Session(object):
                 try:
                     bp_gate = _place(gate)
                 except GdbError as exc:
-                    print("   !! with_inject: 汇合点断点 %s 没下上(%s) → 本次不注入(一个字都没改)"
-                          % (_desc(gate), exc))
+                    runlog.emit("text", "   !! with_inject: 汇合点断点 %s 没下上(%s) → 本次不注入(一个字都没改)"
+                          % (_desc(gate), exc), channel='A')
                     out["unavailable"], out["note"] = True, "汇合点断点下不上: %s" % exc
                     return out
                 # ⚠ **放行核心, 且必须排在起触发线程之前**(2026-09-14 实跑踩出来的, 见下)。
@@ -2708,7 +2718,7 @@ class Session(object):
                                        "\n   (等它期间还掠过 %d 次**非目标**停靠(不是我们登记的断点"
                                        " ⇒ 多半是残留/叫停通知; 见 _clear_stale_fpb 的 ⚠)" % stray
                                        if stray else "")))
-                    print("   !! with_inject: %s" % out["note"])
+                    runlog.emit("text", "   !! with_inject: %s" % out["note"], channel='A')
                     self._disarm(bp_gate)     # 没命中 ⇒ 断点还挂着, 收走(收尾会放行核心)
                     self.ensure_running()     # 触发线程还等着串口应答, 必须放行
                     _settle()                 # 也要把**触发那一帧的结果**记下来(见下 ⚠)
@@ -2719,14 +2729,15 @@ class Session(object):
                                        "正常返回", out.get("result") is not None))
                     return out
                 if not self.quiet:
-                    print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "汇合点 %s @%s —— 这一次调用认下来了, 接着挂注入点"
-                          % (_desc(gate), g_hit.where())))
+                    runlog.emit('debug',
+                        source=runlog.DEBUG_GDB,
+                        message='汇合点 %s @%s —— 这一次调用认下来了, 接着挂注入点' % (_desc(gate), g_hit.where()), channel='A')
                 # 汇合点命中的那一刻核停着 —— `at` 要趁这个时候挂(见 `ensure_stopped` 的 ⚠)。
             try:
                 bp_at = _place(at) if own_at else at
             except GdbError as exc:
                 # 白盒这半没做成 —— 但**一个字都没改**(没停住就没注入)。大声说, 别伪装成"没命中"。
-                print("   !! with_inject: 注入停靠点 %s 没下上(%s) → 本次不注入" % (_desc(at), exc))
+                runlog.emit("text", "   !! with_inject: 注入停靠点 %s 没下上(%s) → 本次不注入" % (_desc(at), exc), channel='A')
                 out["unavailable"], out["note"] = True, "注入点下不上: %s" % exc
                 if bp_gate is not None:
                     self._disarm(bp_gate)
@@ -2745,7 +2756,7 @@ class Session(object):
                                        "(已给触发= %s)" % getattr(trigger, "__name__", trigger)
                                        if trigger is not None else
                                        "(**没给触发** —— 若那段代码不是热点, 干等必然等不到)"))
-                print("   !! with_inject: %s" % out["note"])
+                runlog.emit("text", "   !! with_inject: %s" % out["note"], channel='A')
                 if own_at:
                     self._disarm(bp_at)       # 它的收尾会放行核心, 触发线程随后自己收线
                 self.ensure_running()         # 没撤断点的那些也要放行: 否则触发线程永远等不到串口应答
@@ -2759,8 +2770,8 @@ class Session(object):
                 try:
                     bp_w = _place(watch) if own_w else watch
                 except GdbError as exc:
-                    print("   !! with_inject: 判据断点 %s 没下上(%s) → 不注入(注了也没人在看)"
-                          % (_desc(watch), exc))
+                    runlog.emit("text", "   !! with_inject: 判据断点 %s 没下上(%s) → 不注入(注了也没人在看)"
+                          % (_desc(watch), exc), channel='A')
                     out["unavailable"], out["note"] = True, "判据断点下不上: %s" % exc
                     if own_at:
                         self._drop_bp(bp_at)
@@ -2926,7 +2937,7 @@ class Session(object):
         st = self._cmd("-exec-step-instruction", timeout=10.0)
         if not st or st.get("_class") != "^running":
             if st and st.get("_class") == "^error" and not self.quiet:
-                print("   %s单步被拒: %s" % (runlog.MARK_DEGRADED, st.get("msg")))
+                runlog.emit("text", "   %s单步被拒: %s" % (runlog.MARK_DEGRADED, st.get("msg")), channel='A')
             return None
         end = time.time() + timeout
         while True:
@@ -3001,8 +3012,8 @@ class Session(object):
         #   (2e13 低 32 位), 而调用方看到的是"注了却没触发" ⇒ 会去怀疑断点/固件, 而不是这一行。
         #   静默截断 = 本仓最忌讳的那类错。**定宽标量到 8B 都支持**; 再宽/非标量按 4B 并**喊出来**。
         if size not in (1, 2, 4, 8):
-            print("   %s%s 的 sizeof=%d 不在 (1,2,4,8) —— 按 4B 写, 调用方自担"
-                  % (runlog.MARK_DEGRADED, expr, size))
+            runlog.emit("text", "   %s%s 的 sizeof=%d 不在 (1,2,4,8) —— 按 4B 写, 调用方自担"
+                  % (runlog.MARK_DEGRADED, expr, size), channel='A')
             size = 4
         old = self._read_mem(addr, size)
         cast = {1: "unsigned char", 2: "unsigned short", 4: "unsigned int",
@@ -3028,17 +3039,18 @@ class Session(object):
             on_stack = False
         if on_stack:
             self._stack_injected.add(addr)
-            print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "↑ 这是**栈上局部量**(0x%08X ≥ $sp=%s) ⇒ **不登记收尾还原** —— "
-                  "函数一返回那里就是别人的栈槽, 按老地址写回会踩坏无关变量" % (addr, sp)))
-        print("   %s" % loglabel.debug_line(
-            loglabel.DEBUG_GDB, "注入 %-30s @0x%08X [%dB]  %s → %s"
-            % (expr, addr, size, old.hex(" ").upper() if old else "?", value)))
+            runlog.emit('debug',
+                source=runlog.DEBUG_GDB,
+                message='↑ 这是**栈上局部量**(0x%08X ≥ $sp=%s) ⇒ **不登记收尾还原** —— 函数一返回那里就是别人的栈槽, 按老地址写回会踩坏无关变量' % (addr, sp), channel='A')
+        runlog.emit('debug',
+            source=runlog.DEBUG_GDB,
+            message='注入 %-30s @0x%08X [%dB]  %s → %s' % (expr, addr, size, old.hex(' ').upper() if old else '?', value), channel='A')
         # ★ 事件流: **改过哪块内存、从什么改成什么**。`old` 是写之前读回来的那几字节(读不到就是
         #   None) —— "注了什么"与"注之前是什么"必须成对记下, 否则复盘时说不清那个值是本来就那样
         #   还是被我们改的。`on_stack` 一并记: 它决定收尾**还不还**(见上面那段 ⚠), 是这条记录的
         #   一部分(只有看事件的人知道"这个量不会被还原", 才不会把残留当成固件行为)。
-        events.emit("inject", expr=expr, where="mem", addr="0x%08X" % addr, size=size,
-                 old=old.hex(" ").upper() if old else None, new=str(value), on_stack=bool(on_stack))
+        runlog.emit("inject", expr=expr, where="mem", addr="0x%08X" % addr, size=size,
+                 old=old.hex(" ").upper() if old else None, new=str(value), on_stack=bool(on_stack), channel='A')
         return (expr, addr, size, old)
 
     def _inject_reg(self, expr, value, why):
@@ -3056,13 +3068,13 @@ class Session(object):
             raise GdbError("inject: `set var %s = %s` 失败: %s" % (expr, value, w.get("msg")))
         # ⚠ **不登记 `_injected`** = 收尾不写回。与 `_stack_injected` 同一条理由(见那里的 ⚠):
         #   它的存储只在**这一帧**活着时才是它的, 按"老地址"写回既不可能(没地址)也无意义。
-        print("   %s" % loglabel.debug_line(
-            loglabel.DEBUG_GDB, "注入 %-30s @(寄存器: %s)  %s → %s   [不登记收尾还原 —— 无地址可写回]"
-            % (expr, why.split('"')[1] if '"' in why else "?", old.decode("utf-8", "replace"), value)))
+        runlog.emit('debug',
+            source=runlog.DEBUG_GDB,
+            message='注入 %-30s @(寄存器: %s)  %s → %s   [不登记收尾还原 —— 无地址可写回]' % (expr, why.split('"')[1] if '"' in why else '?', old.decode('utf-8', 'replace'), value), channel='A')
         # ★ 事件流: 走 `set var` 的**寄存器驻留**那一支 —— `addr=None`(没有地址可写回, 收尾也不
         #   还原)。`where="reg"` 让读方一眼看出这次注入与上面那种"改内存"不是一回事。
-        events.emit("inject", expr=expr, where="reg", addr=None, size=0,
-                 old=old.decode("utf-8", "replace"), new=str(value), on_stack=None)
+        runlog.emit("inject", expr=expr, where="reg", addr=None, size=0,
+                 old=old.decode("utf-8", "replace"), new=str(value), on_stack=None, channel='A')
         return (expr, None, 0, old)
 
     def _read_mem(self, addr, size):
@@ -3118,7 +3130,9 @@ class Session(object):
             try:
                 self.ensure_stopped()
             except Exception as exc:
-                print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "还原注入前叫不停核心(%s) ⇒ 放弃还原, 注入值留在 RAM" % exc))
+                runlog.emit('debug',
+                    source=runlog.DEBUG_GDB,
+                    message='还原注入前叫不停核心(%s) ⇒ 放弃还原, 注入值留在 RAM' % exc, channel='A')
                 return
         try:
             while self._injected:
@@ -3128,8 +3142,9 @@ class Session(object):
                 if addr in self._stack_injected:
                     # 栈上局部量(见 `inject()` 里那段): **有意跳过**, 而且要**说出来** ——
                     # 静默跳过与静默写坏一样坏, 这里让人一眼看得见"谁没被还原、为什么"。
-                    print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "跳过还原 %-26s @0x%08X —— 栈上局部量, 那一帧早没了"
-                          "(写回会踩别的函数的栈槽)" % (expr, addr)))
+                    runlog.emit('debug',
+                        source=runlog.DEBUG_GDB,
+                        message='跳过还原 %-26s @0x%08X —— 栈上局部量, 那一帧早没了(写回会踩别的函数的栈槽)' % (expr, addr), channel='A')
                     continue
                 cast = {1: "char", 2: "short", 4: "int"}[size]
                 val = "0x" + old[::-1].hex().upper() if size > 1 else "0x%02X" % old[0]
@@ -3137,18 +3152,20 @@ class Session(object):
                     r = self._cmd('-interpreter-exec console "set {unsigned %s}0x%08X = %s"'
                                   % (cast, addr, val))
                     bad = bool(r) and r.get("_class") == "^error"
-                    print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "还原 %-30s @0x%08X ← %s%s"
-                          % (expr, addr, val,
-                             " (失败! %s)" % (r or {}).get("msg") if bad else "")))
+                    runlog.emit('debug',
+                        source=runlog.DEBUG_GDB,
+                        message='还原 %-30s @0x%08X ← %s%s' % (expr, addr, val, ' (失败! %s)' % (r or {}).get('msg') if bad else ''), channel='A')
                 except Exception as exc:
-                    print("   %s" % loglabel.debug_line(loglabel.DEBUG_GDB, "还原 %-30s @0x%08X ← %s (异常: %s)" % (expr, addr, val, exc)))
+                    runlog.emit('debug',
+                        source=runlog.DEBUG_GDB,
+                        message='还原 %-30s @0x%08X ← %s (异常: %s)' % (expr, addr, val, exc), channel='A')
         finally:
             if was_running:
                 try:
                     self.ensure_running()
                 except Exception as exc:
-                    print("   %s还原注入后没能放行核心(%s) —— 收尾请跑 python -m swdbg.restore"
-                          % (runlog.MARK_DEGRADED, exc))
+                    runlog.emit("text", "   %s还原注入后没能放行核心(%s) —— 收尾请跑 python -m swdbg.restore"
+                          % (runlog.MARK_DEGRADED, exc), channel='A')
 
     def restore_injections(self):
         self._restore_injections_locked()
@@ -3173,28 +3190,30 @@ def session(out=None, watchdog=None, inject_allow=(), **kw):
     """`Session(...)` 的函数式糖(与 `probe.Probe()` / `snapshot` 的用法并列)。"""
     return Session(out=out, watchdog=watchdog, inject_allow=inject_allow, **kw)
 
-def open_or_none(out=None, watchdog=None, inject_allow=(), source=loglabel.DEBUG_GDB, **kw):
+def open_or_none(out=None, watchdog=None, inject_allow=(), source=runlog.DEBUG_GDB, **kw):
     """尽力开一个调试会话: 成了 → Session; 开不了(没接 J-Link / 口被占) → None, **并大声说明原因**。
 
     为什么要它: 同一份操作清单应当能在"接着 J-Link / 没接 J-Link"两种台面上都跑(见 `trigger`)。
     但降级**必须说出声** —— 否则断点取证判 TBD 时, 人分不清是"这台没接 J-Link"还是"接了、但这次没命中",
     这两种 TBD 的含义完全不同。
 
-    `source=` 是调试行**来源格**里的那个词(词表见 `loglabel.DEBUG_SOURCES`), 不是自由标签 ——
+    `source=` 是调试行**来源格**里的那个词(词表见 `runlog.DEBUG_SOURCES`), 不是自由标签 ——
     本函数打出的每一行都带它。2026-09-18 并字形时由 `tag=` 改名而来: `tag=` 在本仓别处意思是
-    "帧 id / 自由串"(见 `loglabel` 开头那段), 一个参数扛两种意思正是这次要拆掉的东西;
+    "帧 id / 自由串"(见 `runlog` 开头那段), 一个参数扛两种意思正是这次要拆掉的东西;
     改名之前三个探针脚本传的是 `tag="probe"` —— 那是**第四个来源**, 不在词表里, 也没人登记过。
     """
     # ⚠ 先验来源, 且在 `try` **外面**: 传错了是**代码写错**, 不该被下面那个 `except` 吞成
     #   "打不开调试会话 ⇒ 判 TBD" —— 那会把人往"这台没接 J-Link"上引, 查半天查不到。
-    loglabel.debug_line(source, "")          # 只起校验作用, 结果丢掉
+    runlog.debug_line(source, "")          # 只起校验作用, 结果丢掉
     try:
         s = Session(out=out, watchdog=watchdog, inject_allow=inject_allow, **kw)
         s.open()
         # ⚠ 字形**不在这里拼**: 原先此处手写 `"   [%s] %s" % (tag, …)`, 与 `_trace_emit`/`_warn`/
         #   `probe._trace` 并列, 是同一个维度上第 N 条各拼各的通路 —— 横幅记的是"这一场调试会话
         #   是什么样", 和 gdb 说的每一句话同属一路, 就该走同一个落笔处。
-        print("   %s" % loglabel.debug_line(source, s.describe()))
+        runlog.emit('debug',
+            source=source,
+            message=s.describe(), channel='A')
         return s
     except Exception as exc:
         # ★ 这两句是**降级**, 得让 `runlog` 数得到 —— `scan()` 认的是前缀逐字等于 `MARK_DEGRADED`,
@@ -3202,13 +3221,16 @@ def open_or_none(out=None, watchdog=None, inject_allow=(), source=loglabel.DEBUG
         #   原先手写 `"   [%s] !! …" % tag` ⇒ 默认 "gdb" 时碰巧对得上, 传别的 tag 就**静默漏账**。
         # 这一笔是**结论**: 本轮的断点观测没了。它与上面 `_start_server` 那笔根因各说一半
         # (那笔说"server 为什么起不来", 这笔说"所以这一轮白盒没了"), 复盘时先看这笔。
-        faultlog.record("GDB-SESSION", subsystem="gdb", exc=exc,
+        runlog.record("GDB-SESSION", subsystem="gdb", exc=exc,
                    tried=["open_or_none 里开一次完整会话"],
                    snapshot={"source": source},
                    next_step="python -m swdbg.restore, 再跑一次")
-        print("   %s" % loglabel.debug_line(source, "!! 打不开调试会话 —— 本轮只跑串口观测, 断点取证判 TBD"))
-        print("   %s" % loglabel.debug_line(source, "!! 原因: %s" % (
-            str(exc).replace("\n", "\n   " + loglabel.debug_line(source, "   ")))))
+        runlog.emit('debug',
+            source=source,
+            message='!! 打不开调试会话 —— 本轮只跑串口观测, 断点取证判 TBD', channel='A')
+        runlog.emit('debug',
+            source=source,
+            message='!! 原因: %s' % exc, indent_lines=True, channel='A')
         return None
 
 def _ev_hit(tag, verdict, r):
@@ -3233,12 +3255,12 @@ def _ev_hit(tag, verdict, r):
     _kw = {}
     if r.get("pair") is not None:
         _kw["pair"] = r["pair"]
-    events.emit("bp.hit", tag=tag, verdict=verdict,
+    runlog.emit("bp.hit", tag=tag, verdict=verdict,
              bkptno=None if hit is None else hit.bkptno,
              reason=None if hit is None else hit.reason,
              where=None if hit is None else hit.where(),
              vars=r.get("vars") or None,
-             error=None if r.get("error") is None else str(r["error"]), **_kw)
+             error=None if r.get("error") is None else str(r["error"]), **_kw, channel='A')
 
 def report(tag, r):
     """把 `trigger()`/`with_trigger()` 的返回打成**一行标准取证**, 返回 verdict 字符串。
@@ -3248,17 +3270,17 @@ def report(tag, r):
     (硬性规矩 5: 串口不足判定就是 TBD, 不许拔高成 PASS, 也不许冤枉成 FAIL)。"""
     hit, vals = r.get("hit"), r.get("vars") or {}
     if r.get("error") is not None:
-        print("== 断点取证 %s: FAIL(触发动作自己报错: %s)" % (tag, r["error"]))
+        runlog.emit("text", "== 断点取证 %s: FAIL(触发动作自己报错: %s)" % (tag, r["error"]), channel='A')
         _ev_hit(tag, "FAIL", r)
         return "FAIL"
     if hit is None:
         extra = "" if not r.get("trigger_alive") else "(触发线程仍在跑)"
-        print("== 断点取证 %s: TBD(没命中该断点)%s" % (tag, extra))
+        runlog.emit("text", "== 断点取证 %s: TBD(没命中该断点)%s" % (tag, extra), channel='A')
         _ev_hit(tag, "TBD", r)
         return "TBD"
     body = "  ".join("%s=%s" % (k, v if v is not None else "(该行读不到)") for k, v in vals.items())
-    print("== 断点取证 %s: PASS  停在 %s bkpt=%s%s"
-          % (tag, hit.where(), hit.bkptno, ("  |  " + body) if body else ""))
+    runlog.emit("text", "== 断点取证 %s: PASS  停在 %s bkpt=%s%s"
+          % (tag, hit.where(), hit.bkptno, ("  |  " + body) if body else ""), channel='A')
     _ev_hit(tag, "PASS", r)
     return "PASS"
 
@@ -3308,7 +3330,7 @@ def trigger(sess, bpno, fn, *args, **kw):
         # ⚠ **没会话这一路也要开配对窗口**: 台面上没接 J-Link 时白盒那半程不做, 但**帧照样发**
         #   (见本函数开头"两种台面都能跑"), 于是这一段的 `serial.tx/rx` 更需要一个配对号 ——
         #   否则它成了整份事件流里唯一没有归属的那几帧, 而"是哪次触发的"恰恰只能靠这个号答。
-        with events.pairing(_pn or "触发(无会话) ← %s" % getattr(fn, "__name__", "?")) as _pw:
+        with runlog.pairing(_pn or "触发(无会话) ← %s" % getattr(fn, "__name__", "?")) as _pw:
             try:
                 return {"hit": None, "vars": {}, "result": fn(*args, **kw),
                         "error": None, "trigger_alive": False, "pair": _pw.no}
@@ -3429,8 +3451,8 @@ def fire_hit(sess, bp, fn, *args, label="断点", timeout=30.0, vars=(), drop=Fa
         # 下不上断点 = 白盒这一半做不成 —— 但**这一次照样发**(理由见上面"照发是承重的"那段):
         # 直呼 fn, 返回 None。⚠ 必须**大声**打印: 静默吞掉的话, "白盒观测没做成"会伪装成
         # "白盒观测做了、只是没命中"(两者在汇总里都长成 ok=None), 而前者要修的是断点/环境。
-        print("   !! fire_hit: 断点 %s 没下上(%s) → 白盒这一次不做, 触发帧照发"
-              % (_anchor_txt(bp), exc))
+        runlog.emit("text", "   !! fire_hit: 断点 %s 没下上(%s) → 白盒这一次不做, 触发帧照发"
+              % (_anchor_txt(bp), exc), channel='A')
         trigger(None, None, fn, *args, timeout=timeout, _vars=tuple(vars), _drop=drop, _join=join,
                 _pair_name=label, **kw)
         return None
@@ -3491,8 +3513,8 @@ def wait_hit(sess, bpno, timeout, vars=(), label="断点", crit=None, falsify=No
         except GdbError as exc:
             # 下不上 = 白盒这一半做不成。**不许记 FAIL** —— 那会把"断点错了/环境不对"冤枉成固件问题
             # (与 `expect_no_hit` 同一条)。
-            print("   !! wait_hit: 断点 %s 没下上(%s) → 白盒这一次不做"
-                  % (_anchor_txt(bp), exc))
+            runlog.emit("text", "   !! wait_hit: 断点 %s 没下上(%s) → 白盒这一次不做"
+                  % (_anchor_txt(bp), exc), channel='A')
             return record(label, {"hit": None, "vars": {}, "error": exc}, ok=None, crit=crit,
                           falsify=falsify, detail="断点没下上: %s" % exc)
     res = sess.wait_only(bpno, timeout, vars=vars, drop=(drop or own_bp is not None))
@@ -3523,12 +3545,12 @@ def expect_no_hit(sess, bp, window, label="断点(否定期望)", crit=None, fal
     有意不同: 注入造的状态没有可降级的黑盒替身, 断点只是"少了一条观察通路"。)
     """
     if sess is None:
-        print("   !! expect_no_hit: 没有调试会话 → 白盒这一半不做(%s); 触发帧照发" % label)
+        runlog.emit("text", "   !! expect_no_hit: 没有调试会话 → 白盒这一半不做(%s); 触发帧照发" % label, channel='A')
         if trigger is not None:
             try:
                 trigger(*trigger_args)
             except Exception as exc:
-                print("   !! expect_no_hit: 触发动作抛错: %r" % exc)
+                runlog.emit("text", "   !! expect_no_hit: 触发动作抛错: %r" % exc, channel='A')
         return None
     own_bp = None
     if isinstance(bp, (tuple, list, dict)):
@@ -3536,7 +3558,7 @@ def expect_no_hit(sess, bp, window, label="断点(否定期望)", crit=None, fal
             bpno, own_bp = to_bpno(sess, bp)
         except GdbError as exc:
             # 下不上 = 白盒这一半做不成。**不许记 FAIL** —— 那会把"断点错了/环境不对"冤枉成固件问题。
-            print("   !! expect_no_hit: 断点 %s 没下上(%s) → 这一次不做" % (_anchor_txt(bp), exc))
+            runlog.emit("text", "   !! expect_no_hit: 断点 %s 没下上(%s) → 这一次不做" % (_anchor_txt(bp), exc), channel='A')
             return record(label, {"hit": None, "vars": {}, "error": exc}, ok=None, crit=crit,
                           falsify=falsify, detail="断点没下上: %s" % exc)
     else:
@@ -3613,7 +3635,7 @@ def inject_decide(sess, at, assigns, decide, follow, watch_vars=(), at_vars=(),
     没会话 → `None`; 没停到注入点/断点下不上/单步没走成 → `ok=None`(**没做成**, 绝不记 FAIL)。
     """
     if sess is None:
-        print("   !! inject_decide: 没有调试会话 → 这一次不做(%s)" % label)
+        runlog.emit("text", "   !! inject_decide: 没有调试会话 → 这一次不做(%s)" % label, channel='A')
         return None
     res = sess.with_inject(at, assigns, watch=decide, watch_vars=watch_vars, at_vars=at_vars,
                            timeout=timeout, trigger=trigger, trigger_args=trigger_args,
@@ -3696,7 +3718,7 @@ def inject_miss(sess, at, assigns, watch=None, watch_vars=(), at_vars=(),
       **阈值由调用方定**: "多少算同一次执行"是子项语义, 不是本层能定的。
     """
     if sess is None:
-        print("   !! inject_miss: 没有调试会话 → 注入观测这一次不做(%s)" % label)
+        runlog.emit("text", "   !! inject_miss: 没有调试会话 → 注入观测这一次不做(%s)" % label, channel='A')
         return None
     res = sess.with_inject(at, assigns, watch=watch, watch_vars=watch_vars,
                            at_vars=at_vars, timeout=(window if timeout is None else timeout),
@@ -3785,7 +3807,7 @@ def inject_hit(sess, at, assigns, watch=None, watch_vars=(), at_vars=(), label="
       而注入**没有可降级的黑盒替身** —— 它本身就是白盒那一半, 没会话就只剩"不做", 不能假装发过什么。
     """
     if sess is None:
-        print("   !! inject_hit: 没有调试会话 → 注入观测这一次不做(%s)" % label)
+        runlog.emit("text", "   !! inject_hit: 没有调试会话 → 注入观测这一次不做(%s)" % label, channel='A')
         return None
     res = sess.with_inject(at, assigns, watch=watch, watch_vars=watch_vars,
                            at_vars=at_vars, timeout=timeout,
@@ -3950,7 +3972,7 @@ def inject_hold(sess, at, assigns, ticks, at_vars=(), watch=None, watch_vars=(),
     注入本身就是白盒那一半, 没会话就是"不做"。
     """
     if sess is None:
-        print("   !! inject_hold: 没有调试会话 → 逐拍重注这一次不做(%s)" % label)
+        runlog.emit("text", "   !! inject_hold: 没有调试会话 → 逐拍重注这一次不做(%s)" % label, channel='A')
         return None
     if not isinstance(at, (dict, tuple, list)):
         raise GdbError("inject_hold: `at` 收 (源文件, 行号) / 字面量锚点 / {'srcfile':…, 'line':…}; "
@@ -3964,9 +3986,9 @@ def inject_hold(sess, at, assigns, ticks, at_vars=(), watch=None, watch_vars=(),
     bp_w = None
     if watch is not None:
         bp_w = to_bpno(sess, watch)[0]
-    print("   逐拍重注 %s ×%d 拍%s" % (_anchor_txt(at), int(ticks),
+    runlog.emit("text", "   逐拍重注 %s ×%d 拍%s" % (_anchor_txt(at), int(ticks),
                                    (" | 等判据断点 %s" % _anchor_txt(watch)) if bp_w is not None
-                                   else ("(判到 %s 就停)" % str(stop_when)) if stop_when else ""))
+                                   else ("(判到 %s 就停)" % str(stop_when)) if stop_when else ""), channel='A')
     t0 = time.monotonic()
     try:
         for k in range(int(ticks)):
@@ -4031,7 +4053,7 @@ def inject_hold(sess, at, assigns, ticks, at_vars=(), watch=None, watch_vars=(),
         out["ok"] = False
         out["detail"] = ("逐拍重注整整 %d 拍, 始终没能%s ⇒ 条件被按住整个窗口, 固件仍未动"
                          % (n, _what))
-    print("   %s %s: %s" % ("[OK]" if out["ok"] else "[--]", label, out["detail"]))
+    runlog.emit("text", "   %s %s: %s" % ("[OK]" if out["ok"] else "[--]", label, out["detail"]), channel='A')
     return out
 
 # ============================================================================

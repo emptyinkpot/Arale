@@ -52,7 +52,9 @@ _p = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isdir(os.path.join(_p, "src")) and os.path.dirname(_p) != _p:
     _p = os.path.dirname(_p)
 
-from common.console import ensure_utf8_stdout
+from common import runlog
+
+from common.runlog import ensure_utf8_stdout
 from swdbg import breakpoint          # 断点写法 + 源码侧事实(不连探针的那一半住 swdbg)
 from swdbg import csrc                # C 源码结构索引(函数定义行/函数体那几行), 断点换算要用
 from swdbg import gdbinit             # 锚点 → 地址(离线地图), 与运行时同一个换算
@@ -315,7 +317,7 @@ def main():
     ensure_utf8_stdout()
     argv = sys.argv[1:]
     if argv and argv[0] in ("-h", "--help"):
-        print(__doc__); return 0
+        runlog.emit('text', __doc__, channel='B'); return 0
     as_json = "--json" in argv
     if as_json:
         argv.remove("--json")
@@ -323,27 +325,27 @@ def main():
     while "--out" in argv:
         i = argv.index("--out")
         if i + 1 >= len(argv):
-            print("!! --out 后面要跟 .out 的路径"); return 2
+            runlog.emit('text', "!! --out 后面要跟 .out 的路径", channel='B'); return 2
         out = argv[i + 1]
         argv = argv[:i] + argv[i + 2:]
     while "--src-root" in argv:
         i = argv.index("--src-root")
         if i + 1 >= len(argv):
-            print("!! --src-root 后面要跟路径"); return 2
+            runlog.emit('text', "!! --src-root 后面要跟路径", channel='B'); return 2
         src_root = argv[i + 1]
         argv = argv[:i] + argv[i + 2:]
     # `--anchors` 可以给多次(每条一个断点), 与位置参数(测试脚本)**可以同时给**
     while "--anchors" in argv:
         i = argv.index("--anchors")
         if i + 1 >= len(argv):
-            print("!! --anchors 后面要跟 文件:行号:变量1,变量2"); return 2
+            runlog.emit('text', "!! --anchors 后面要跟 文件:行号:变量1,变量2", channel='B'); return 2
         try:
             given.append(parse_anchor_arg(argv[i + 1]))
         except ValueError as e:
-            print("!! %s" % e); return 2
+            runlog.emit('text', "!! %s" % e, channel='B'); return 2
         argv = argv[:i] + argv[i + 2:]
     if argv and (argv[0].startswith("-")):
-        print("!! 不认识的开关: %s" % " ".join(argv)); return 2
+        runlog.emit('text', "!! 不认识的开关: %s" % " ".join(argv), channel='B'); return 2
     if argv:
         scripts = argv
     elif given:
@@ -357,20 +359,20 @@ def main():
                    for dp, _d, fs in os.walk(_tdir)
                    for f in sorted(fs) if f.startswith("_test_") and f.endswith(".py")]
     if not scripts and not given:
-        print("!! 没找到 _test_*.py, 也没给 --anchors"); return 2
+        runlog.emit('text', "!! 没找到 _test_*.py, 也没给 --anchors", channel='B'); return 2
     if not out:
         out = out_from_cartridge()
         if out and not as_json:
-            print("地图: %s (来自卡带 project/firmware.py)" % out)
+            runlog.emit('text', "地图: %s (来自卡带 project/firmware.py)" % out, channel='B')
     if not src_root:
         src_root = src_root_from_cartridge()
         if src_root and not as_json:
-            print("源码根: %s (来自卡带 project/firmware.py)" % src_root)
+            runlog.emit('text', "源码根: %s (来自卡带 project/firmware.py)" % src_root, channel='B')
         elif not src_root:
-            print("!! 拿不到源码根 —— 用 --src-root 指定(卡带没声明或不在本仓)")
+            runlog.emit('text', "!! 拿不到源码根 —— 用 --src-root 指定(卡带没声明或不在本仓)", channel='B')
             return 2
     if not os.path.isdir(src_root):
-        print("!! 源码根不在盘上: %s" % src_root); return 2
+        runlog.emit('text', "!! 源码根不在盘上: %s" % src_root, channel='B'); return 2
 
     # `--json`: 一条契约给程序吃。**它不做任何判红绿** ——
     # 和文本路径一样只报事实; "这个断点可不可信"由检查按自己的判据口径去判。
@@ -378,7 +380,7 @@ def main():
         import json
         r = collect(scripts, src_root, given, out)
         r["ok"] = not r["problems"]
-        print(json.dumps(r, ensure_ascii=False, indent=2))
+        runlog.emit('text', json.dumps(r, ensure_ascii=False, indent=2), channel='B')
         return 0 if r["ok"] else 1
 
     rc, idx, per, want = 0, SrcIndex(src_root, out=out), [], []
@@ -389,14 +391,14 @@ def main():
             if spec[0] != "line" and spec[1] not in want:
                 want.append(spec[1])
     for w in idx.build_map(want):
-        print("!! %s" % w); rc = 1
+        runlog.emit('text', "!! %s" % w, channel='B'); rc = 1
     for py, got, problems in per:
-        print("\n== %s ==" % _rel(py, _p))
+        runlog.emit('text', "\n== %s ==" % _rel(py, _p), channel='B')
         for p in problems:
-            print("   !! %s" % p); rc = 1
+            runlog.emit('text', "   !! %s" % p, channel='B'); rc = 1
         if not got:
             if not problems:
-                print("   (脚本里没有 BP_* 断点)")
+                runlog.emit('text', "   (脚本里没有 BP_* 断点)", channel='B')
             continue
         by_path = {}
         for suffix, spec, vs in got:
@@ -404,28 +406,28 @@ def main():
                 path, line = idx.resolve(spec)
             except ValueError as e:
                 # 换算不到源码行 = 这个断点**核不了** —— 说出来, 别让它悄悄溜过去
-                print("   !! 断[%s] %s(%s)" % (suffix, e, text(spec)))
+                runlog.emit('text', "   !! 断[%s] %s(%s)" % (suffix, e, text(spec)), channel='B')
                 rc = 1
                 continue
             by_path.setdefault(path, []).append((suffix, line, vs))
         for path in sorted(by_path):
-            print(breakpoint.render(breakpoint.facts(path, by_path[path])))
+            runlog.emit('text', breakpoint.render(breakpoint.facts(path, by_path[path])), channel='B')
 
     # 命令行喂进来的断点(文档/xlsx 上抄的清单, 还没进任何脚本)
     if given:
-        print("\n== 命令行给的断点(--anchors) ==")
+        runlog.emit('text', "\n== 命令行给的断点(--anchors) ==", channel='B')
         rows = []
         for fname, line, vs in given:
             try:
                 path, line = idx.resolve(("line", fname, line))
             except ValueError as e:
-                print("   !! %s" % e); rc = 1
+                runlog.emit('text', "   !! %s" % e, channel='B'); rc = 1
                 continue
             rows += breakpoint.facts(path, [(str(line), line, vs)])
         if rows:
-            print(breakpoint.render(rows))
+            runlog.emit('text', breakpoint.render(rows), channel='B')
     for w in idx.warn:
-        print("   -- %s" % w)
+        runlog.emit('text', "   -- %s" % w, channel='B')
     return rc
 
 

@@ -74,7 +74,7 @@ def _load_pyocd():
 def _quiet_pyocd():
     """把 pyOCD 自己的日志压到 ERROR。
 
-    理由: 本仓的日志有固定的字形与筛选规则(`common/loglabel`), pyOCD 的 INFO/WARN 行
+    理由: 本仓的日志有固定的字形与筛选规则(`common/runlog`), pyOCD 的 INFO/WARN 行
     (例如 `Board ID DC1C is not recognized`)是**它自己格式的**, 混进来会污染逐行校验。
     "探针干了什么"由本层与门面的 `[SWD]` 留痕负责 —— 那是给人读的, 格式是统一的。
     ⚠ 只压级别, **不吞异常**: 真出错仍然抛, 由本层包成人话。

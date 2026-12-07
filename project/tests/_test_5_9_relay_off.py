@@ -1,3 +1,5 @@
+from common import runlog
+
 from common.gdbvalue import gdb_bytes
 from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
@@ -14,7 +16,7 @@ import application.services_debug.relay as _defs_relay
 from application.meter import Meter
 from common import judge
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -148,10 +150,10 @@ def part_relay(ctx):
     t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
     pre = commands.read_event_row(ser, ev, 1, wait=WAIT)
     cnt_pre = application.services_debug.event_rows.event_area_count(ser, ev)
-    print("   前置: 继电器动作许可 %s —— %s" % ("通" if allowed else "闭锁", why_gate))
-    print("   基线: 表钟=%s | g_RelayCmd[0]=%s | %s 最新一条=%s | 条数=%s"
+    runlog.emit('text', "   前置: 继电器动作许可 %s —— %s" % ("通" if allowed else "闭锁", why_gate), channel='B')
+    runlog.emit('text', "   基线: 表钟=%s | g_RelayCmd[0]=%s | %s 最新一条=%s | 条数=%s"
           % (t0, application.services_debug.relay.n8txt(cmd_pre), ev, (pre or {}).get("ts"),
-             "读不出" if cnt_pre is None else cnt_pre))
+             "读不出" if cnt_pre is None else cnt_pre), channel='B')
 
     # ---- 阶段二(第 1 步): 发第 1 回 0x1C, 停在三条判据那一句, 读判据里那个量 ----
     def do_cmd():
@@ -237,8 +239,8 @@ def part_relay(ctx):
     #   `hit` 在 `record()` 里就被拿去定 `ok` 并折进 `detail` 了(5-3 判据② 因此吃过一次假 FAIL)。
     _vals = (r_rec or {}).get("vars") or (r_rec or {}).get("at_vals") or {}
     if r_rec is not None:
-        print("      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")))
-        print("      停时读到: %s" % _vals)
+        runlog.emit('text', "      断[A] 记录: ok=%s | %s" % (r_rec.get("ok"), r_rec.get("detail")), channel='B')
+        runlog.emit('text', "      停时读到: %s" % _vals, channel='B')
         ctx.J.extend([r_rec])           # ③ 整条原样收下 —— 它自己带的 ok/name/detail 就是这一次的读数
         # ② 方向: 落库那一句已经按 action 把 id 二选一了, 所以 id 就是**固件判出来的方向**。
         #   DWARF 里枚举是强类型, 打出来就是枚举名, 所以直接断名字, 不硬编码数字。

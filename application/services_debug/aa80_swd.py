@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """aa80_swd —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 
-from meterlib import watch
+from application.services_debug import watch
 from common.judge import rec
 
 
@@ -52,7 +53,7 @@ def aa80_vs_swd_compare(ser, names, pb, *, stable=(), resolve=None, read_aa80=No
     stable = set(stable or ())
     recs, details = [], []
     n_static = n_drift = n_bad = 0
-    print("\n===== AA80(串口) vs SWD(J-Link) 逐字节对照: %d 个变量 =====" % len(names))
+    runlog.emit("text", "\n===== AA80(串口) vs SWD(J-Link) 逐字节对照: %d 个变量 =====" % len(names), channel='A')
     for name in names:
         az = resolve(name) if resolve else None
         if not az:
@@ -92,5 +93,5 @@ def aa80_vs_swd_compare(ser, names, pb, *, stable=(), resolve=None, read_aa80=No
         else:
             recs.append(rec("② %s 静止期间不漂移" % name, True, "SWD 两次读数相同",
                             crit="②", falsify=_XS_FALSIFY["②"]))
-    print("   -- 静止可比 %d / 漂移 %d / 不一致或无应答 %d --" % (n_static, n_drift, n_bad))
+    runlog.emit("text", "   -- 静止可比 %d / 漂移 %d / 不一致或无应答 %d --" % (n_static, n_drift, n_bad), channel='A')
     return recs, details, "AA80 ↔ SWD 两通路对照"

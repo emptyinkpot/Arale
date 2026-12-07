@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """clock_sync —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from swdbg import breakpoint
 
 
@@ -156,9 +157,9 @@ def clock_offset_samples(ser, n=3, gap=1.0, wait=2.0, tag=""):
         if i != n - 1:
             time.sleep(gap)
     if tag:
-        print("   -- %s 双芯差采样(%d/%d 有效) --" % (tag, len(offs), n))
+        runlog.emit("text", "   -- %s 双芯差采样(%d/%d 有效) --" % (tag, len(offs), n), channel='A')
         for x in lines:
-            print(x)
+            runlog.emit("text", x, channel='A')
     return offs, lines
 
 
@@ -216,12 +217,12 @@ def wall_offset_samples(ser, n=8, gap=2.0, wait=3.0, tag=""):
     offs, lines = _wall_series(ser, n=n, gap=gap, wait=wait)
     est = max(offs) if offs else None
     if tag:
-        print("   -- %s 管理芯−墙钟采样(%d/%d 有效; 取 max 作估计) --" % (tag, len(offs), n))
+        runlog.emit("text", "   -- %s 管理芯−墙钟采样(%d/%d 有效; 取 max 作估计) --" % (tag, len(offs), n), channel='A')
         for x in lines:
-            print(x)
+            runlog.emit("text", x, channel='A')
         if est is not None:
-            print("   ⇒ %s 偏移估计 = %+.2fs(单次误差 ≤1s 且单边, 故取 max: n=%d ⇒ ≤%.2fs)"
-                  % (tag, est, n, 1.0 / n))
+            runlog.emit("text", "   ⇒ %s 偏移估计 = %+.2fs(单次误差 ≤1s 且单边, 故取 max: n=%d ⇒ ≤%.2fs)"
+                  % (tag, est, n, 1.0 / n), channel='A')
     return est, lines
 
 
@@ -480,10 +481,10 @@ def clock_sync_evidence(ser, hit_bp=None, inject_bp=None, bp=None, decide=None,
     follow_at = bp.get("follow")
     wb = bool(follow_at and bp.get("vars") is not None)
     if not wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(②b/③b 的内部指令路径未取证 —— 见 direct_trigger 与 CLAUDE.md『两种观测』)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(②b/③b 的内部指令路径未取证 —— 见 direct_trigger 与 CLAUDE.md『两种观测』)", channel='A')
     elif not wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做", channel='A')
 
     # ---- 基线: 双芯钟各读一次(偏差起点) ----
     m0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=wait))
@@ -669,7 +670,7 @@ def _inject_shot(ser, shot, cb, why, decide=None):
                "固件把阈值写成 ≥%d 或无条件跟随 ⇒ 差 %+ds 时判定照样跟随 ⇒ 这一次**落点落在"
                "被保护那一支**" % (max(abs(delta), 2), delta))
     if cb is None or decide is None:
-        print("   !! %s —— 没有注入回调/没解析出判定断点 ⇒ 这一次不做(注入没有可降级的黑盒替身)" % name)
+        runlog.emit("text", "   !! %s —— 没有注入回调/没解析出判定断点 ⇒ 这一次不做(注入没有可降级的黑盒替身)" % name, channel='A')
         return rec(name, None, "没有调试会话(或判定断点没解析出)⇒ 注入观测这一次没做成",
                    crit=crit, falsify=falsify)
     # ⚠ `delta < 0` 必须等**秒足够大**再执行: `g_MeterTime[0] + (-1)` 在秒 = 0 处会绕成 255

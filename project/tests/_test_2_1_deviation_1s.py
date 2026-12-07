@@ -1,3 +1,5 @@
+from common import runlog
+
 from application import operations as app_ops, meter as app_clocks
 # -*- coding: utf-8 -*-
 from application.meter import Meter
@@ -57,11 +59,11 @@ def cleanup_clock(ctx):
     """
     try:
         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        print("   -- 收尾: 把计量芯钟拨回真实时间 %s(管理芯自动跟随) --" % now)
+        runlog.emit('text', "   -- 收尾: 把计量芯钟拨回真实时间 %s(管理芯自动跟随) --" % now, channel='B')
         app_ops.dar_value(app_clocks.set_clock(Meter.attach(ctx.ser), now, chip='计量芯', timeout=3.0))
     except Exception as exc:
-        print("   !! 收尾拨钟失败(%r)—— 表钟可能停在拨偏后的时刻; "
-              "收尾请跑 python scripts/_restore_all.py" % (exc,))
+        runlog.emit('text', "   !! 收尾拨钟失败(%r)—— 表钟可能停在拨偏后的时刻; "
+              "收尾请跑 python scripts/_restore_all.py" % (exc,), channel='B')
 
 
 if __name__ == "__main__":

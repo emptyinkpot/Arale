@@ -21,7 +21,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 sys.dont_write_bytecode = True
 from application import meter, objects as o, operations as op, services
 from application.services import rates
-from application.result import save
+from common import runlog
 from meterlib import p698 as p
 
 script = importlib.import_module('project.tests_com._test_3_2_rate_schedule_blackbox_collect')
@@ -200,13 +200,13 @@ class RateScheduleChecks(unittest.TestCase):
     def test_full_collector_records_all_tables_boundaries_weekdays_and_restores(self):
         original = copy.deepcopy(self.device.values)
         output = io.StringIO()
-        collector = script.Collector(self.device, Path('unused.json'), csv.writer(output), output, measure_seconds=1)
+        collector = script.Collector(self.device, csv.writer(output), output, measure_seconds=1)
         def energy(*args, **kwargs):
             self.assertEqual(kwargs['slots'], tuple(range(1, 14)))
             items = {base[:6] + f'{slot:02X}': dict(value=Decimal(str(self.clock.now)), diagnostics=[])
                      for base in script.ENERGY_OADS for slot in range(1, 14)}
             return op.collection(dict(items=items))
-        with patch.object(script, 'save'), patch.object(script.energy, 'read_slots', side_effect=energy):
+        with patch.object(script.runlog, 'emit'), patch.object(script.energy, 'read_slots', side_effect=energy):
             collector.collect()
         measurements = collector.evidence['measurements']
         self.assertEqual(len(measurements), 294)
@@ -256,20 +256,20 @@ class RateScheduleChecks(unittest.TestCase):
         self.assertFalse(any(k in collector.evidence for k in ('passed', 'verdict')))
         with tempfile.TemporaryDirectory(dir=ROOT / 'scripts') as folder:
             path = Path(folder) / 'evidence.json'
-            save(path, collector.evidence)
+            runlog.emit('result', data=collector.evidence, path=path, channel='B')
             self.assertIn('公共假日与周休日重合', path.read_text(encoding='utf-8'))
 
     def test_unexpected_current_write_acceptance_is_kept_and_restored(self):
         original = copy.deepcopy(self.device.values)
         output = io.StringIO()
-        collector = script.Collector(self.device, Path('unused.json'), csv.writer(output), output, measure_seconds=1)
+        collector = script.Collector(self.device, csv.writer(output), output, measure_seconds=1)
         write = self.device.write
         def accept_one(key, value):
             if key == o.DAY_CURRENT[4]:
                 self.device.values[key] = copy.deepcopy(value)
                 return 0
             return write(key, value)
-        with patch.object(script, 'save'), patch.object(self.device, 'write', side_effect=accept_one), \
+        with patch.object(script.runlog, 'emit'), patch.object(self.device, 'write', side_effect=accept_one), \
                 patch.object(collector, 'measure'):
             collector.collect()
         rows = collector.evidence['current_writes']
@@ -282,13 +282,13 @@ class RateScheduleChecks(unittest.TestCase):
     def test_backup_readback_mismatch_stops_before_runtime_and_restores(self):
         original = copy.deepcopy(self.device.values)
         output = io.StringIO()
-        collector = script.Collector(self.device, Path('unused.json'), csv.writer(output), output, measure_seconds=1)
+        collector = script.Collector(self.device, csv.writer(output), output, measure_seconds=1)
         write = self.device.write
         def drop_one(key, value):
             if key == o.DAY_BACKUP[6] and value == script.table_raw(script.DAY_TABLES[7]):
                 return 0  # 模拟应答成功却未保存，后续不得按此表安排运行场景。
             return write(key, value)
-        with patch.object(script, 'save'), patch.object(self.device, 'write', side_effect=drop_one):
+        with patch.object(script.runlog, 'emit'), patch.object(self.device, 'write', side_effect=drop_one):
             with self.assertRaisesRegex(RuntimeError, '读回内容与本轮配置不符'):
                 collector.collect()
         self.assertEqual(collector.evidence['measurements'], [])
@@ -298,15 +298,15 @@ class RateScheduleChecks(unittest.TestCase):
     def test_exception_still_restores_and_null_is_kept(self):
         original = copy.deepcopy(self.device.values)
         output = io.StringIO()
-        collector = script.Collector(self.device, Path('unused.json'), csv.writer(output), output, measure_seconds=1)
-        with patch.object(script, 'save'), patch.object(collector, 'abnormal_inputs', side_effect=RuntimeError('采集中断')):
+        collector = script.Collector(self.device, csv.writer(output), output, measure_seconds=1)
+        with patch.object(script.runlog, 'emit'), patch.object(collector, 'abnormal_inputs', side_effect=RuntimeError('采集中断')):
             with self.assertRaisesRegex(RuntimeError, '采集中断'):
                 collector.collect()
         self.assertEqual(self.device.values, original)
         item = dict(value=None, diagnostics=[])
         sample = dict(at='clock', clocks={}, energy=dict(result=op.collection(dict(items={
             script.ENERGY_OADS[0][:6] + '01': item}))))
-        with patch.object(script, 'save'), patch.object(collector, 'slots', return_value=sample):
+        with patch.object(script.runlog, 'emit'), patch.object(collector, 'slots', return_value=sample):
             collector.measure('null原样')
         values_at = script.CSV_COLUMNS.index('开始电量')
         self.assertEqual(list(csv.reader(io.StringIO(output.getvalue())))[0][values_at:values_at + 3],
@@ -314,7 +314,7 @@ class RateScheduleChecks(unittest.TestCase):
         output.seek(0)
         output.truncate()
         sample['energy'] = dict(error=dict(type='TimeoutError', message='模拟超时'))
-        with patch.object(script, 'save'), patch.object(collector, 'slots', return_value=sample):
+        with patch.object(script.runlog, 'emit'), patch.object(collector, 'slots', return_value=sample):
             collector.measure('读取失败')
         row = list(csv.reader(io.StringIO(output.getvalue())))[0]
         self.assertEqual(row[values_at:values_at + 3], ['', '', ''])

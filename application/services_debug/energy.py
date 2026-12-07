@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """energy —— 应用层。判据/取数/渲染在这儿; 协议编解码在meterlib.p698，事务收发在application.meter。"""
+from common import runlog
 from application.debug.observations import report_trigger
 
 
@@ -102,7 +103,7 @@ from meterlib import p698
 from application.meter import Meter
 
 from common import judge
-from meterlib import watch
+from application.services_debug import watch
 from common.judge import rec
 
 
@@ -436,7 +437,7 @@ def _rec_bag():
 def _rec_close(recs, why):
     """一步的收尾: 半途中止的原因打屏(原先由 `ctx.hold` 代打的那几行), 再把证据记录交给脚本。"""
     for w in why:
-        print("      · %s" % w)
+        runlog.emit("text", "      · %s" % w, channel='A')
     return recs
 
 
@@ -465,11 +466,11 @@ def unproven_records(entries, why, falsify=None):
 
 def energy_mirror_intro():
     """第一步 · 开场: 本项在比什么 / g_CurkWh 长什么样 / 两边单位与进位制的差别 —— 只打印, 不判。"""
-    print("\n== 1-2 电能数据 · 与计量芯保持一致 ==")
+    runlog.emit("text", "\n== 1-2 电能数据 · 与计量芯保持一致 ==", channel='A')
 
     def say_block():
         """开场把"在比什么 / 表长什么样 / 单位与进位制"讲清楚 —— 这份 log 要能直接拿去讲。"""
-        print("""
+        runlog.emit("text", """
 【本项在比什么】
   计量芯把电能数据用串口帧送给管理芯, 管理芯原样存进 RAM 里的 g_CurkWh 这张表; 电表再用
   698 规约把表里的数报给主站。本项做三件事, 都是只读:
@@ -496,7 +497,7 @@ def energy_mirror_intro():
       高 3 字节是残留、不参与 —— 所以表里那 8 字节常看着像天文数字, 那是高位垃圾, 不是电量。
   · 本台编译开关 TP_SoftVer = TP_Debug(UserCfg.h:13), 故 kWhData.c:246 那段
       `#if (TP_SoftVer == TP_Release) u64 /= C_IMP` **没有编进去**, 换算里没有脉冲常数这一项。
-  · 比对一律在**整数**上做, 不折浮点; 下面为了人读才额外标 kWh 近似值。""")
+  · 比对一律在**整数**上做, 不折浮点; 下面为了人读才额外标 kWh 近似值。""", channel='A')
 
     say_block()
 
@@ -535,18 +536,18 @@ def energy_mirror_stable(cols, oads=("00000400", "00100400"), n_rounds=3):
         same = all(x == rounds[0] for x in rounds)
         p = energy_col_parse(rounds[0])
         e = CURKWH_OAD_ROW.get(oad)
-        print("   698 报回 %s(%s) 的整列 —— 共 %s 项, 每项 9 字节 = 1 字节类型标记 + 8 字节大端整数:"
+        runlog.emit("text", "   698 报回 %s(%s) 的整列 —— 共 %s 项, 每项 9 字节 = 1 字节类型标记 + 8 字节大端整数:"
               % (oad, CURKWH_ENY_NAMES[e] if e is not None else "组合有功(表里无对应行)",
-                 p["count"] if p else "?"))
+                 p["count"] if p else "?"), channel='A')
         if p:
             for r, (lead, v) in enumerate(p["slots"]):
-                print("      第 %d 项 %-9s 类型 0x%02X | %s  ->  整数 %-12d  (报文单位 = 0.0001 kWh, 即 %.4f kWh)"
+                runlog.emit("text", "      第 %d 项 %-9s 类型 0x%02X | %s  ->  整数 %-12d  (报文单位 = 0.0001 kWh, 即 %.4f kWh)"
                       % (r + 1, "(总电量)" if r == 0 else "(费率 %d)" % r, lead,
-                         v.to_bytes(8, "big", signed=lead == 0x14).hex(" ").upper(), v, v / 10000.0))
+                         v.to_bytes(8, "big", signed=lead == 0x14).hex(" ").upper(), v, v / 10000.0), channel='A')
             if p["tail"]:
-                print("      尾部 %s(数组声明之外的余量)" % p["tail"].hex(" ").upper())
+                runlog.emit("text", "      尾部 %s(数组声明之外的余量)" % p["tail"].hex(" ").upper(), channel='A')
         else:
-            print("      (不是 `01 <项数>` 数组形态, 原文 %s)" % rounds[0].hex(" ").upper())
+            runlog.emit("text", "      (不是 `01 <项数>` 数组形态, 原文 %s)" % rounds[0].hex(" ").upper(), channel='A')
         add("⑤ %s 多帧读回稳定(n=%d)" % (oad, n_rounds), same,
             "%d 轮字节%s相同, 首轮 %s" % (n_rounds, "" if same else "不", rounds[0].hex(" ").upper()),
             crit="⑤", falsify="帧间内容抖动 ⇒ 各轮字节不等")
@@ -562,19 +563,19 @@ def energy_mirror_store_decode(blob):
     读不成(`blob is None`)返回 `None` —— ②③④ 三步据此各自记「未做成」, 不拿空数据凑结论。"""
     slots = kwh_rows(blob) if blob else None
     if slots is None:
-        print("   [白盒] AA80 直读 g_CurkWh 失败 ⇒ ②③④ 无存储侧证据")
+        runlog.emit("text", "   [白盒] AA80 直读 g_CurkWh 失败 ⇒ ②③④ 无存储侧证据", channel='A')
         return None
     tot = dict((e, slots.get((e, 0))) for e in range(CURKWH_NENY))
-    print("   [白盒] 直接从管理芯 RAM 读 g_CurkWh 的 10 个「总」格(第 0 列) —— 逐次读回拼接, 不是原子快照:")
-    print("          列格式: 原始计数(小端 8B) 校验码(2B) 检查 | 折合 kWh")
+    runlog.emit("text", "   [白盒] 直接从管理芯 RAM 读 g_CurkWh 的 10 个「总」格(第 0 列) —— 逐次读回拼接, 不是原子快照:", channel='A')
+    runlog.emit("text", "          列格式: 原始计数(小端 8B) 校验码(2B) 检查 | 折合 kWh", channel='A')
     for e in range(CURKWH_NENY):
         s = tot[e]
         ok = kwh_slot_ok(s)
-        print("            %-5s 计数 %-22s 校验 %-5s %-4s | %.6f kWh"
+        runlog.emit("text", "            %-5s 计数 %-22s 校验 %-5s %-4s | %.6f kWh"
               % (CURKWH_ENY_NAMES[e], kwh_slot_val(s) if s else "(缺)",
                  s[8:10].hex(" ").upper() if s else "--",
                  {True: "对", False: "不对", None: "?"}[ok],
-                 kwh_slot_units(s) if s else 0.0))
+                 kwh_slot_units(s) if s else 0.0), channel='A')
 
     return slots
 
@@ -705,7 +706,7 @@ def energy_mirror_alloc(slots, cols, oads=("00000400", "00100400")):
     nchk, n_prem = _scan["nchk"], _scan["n_prem"]
 
     if live_n is None or live_n < 0:
-        print("   ④ 明细: %s" % KWH_ALLOC_RANGE_WHY)
+        runlog.emit("text", "   ④ 明细: %s" % KWH_ALLOC_RANGE_WHY, channel='A')
         add("④a 费率项 CRC 全部配对(费率分摊的前提)", None,
             KWH_ALLOC_RANGE_WHY + " ⇒ **不拿 12 顶上去**", crit="④a",
             falsify="费率项从未被合法写过 ⇒ 该项缓存恒无效、Get_CurkWh 回退 EEPROM")
@@ -720,10 +721,10 @@ def energy_mirror_alloc(slots, cols, oads=("00000400", "00100400")):
             "本台面 ④a 无分辨力 ⇒ 等式也无分辨力", crit="④b",
             falsify="费率项读污染/漏加 ⇒ 和不等于总")
     else:
-        print("   ④ 明细 —— 费率分摊: 每个电类的「总」列 是否等于 费率 1..%d 各列之和" % live_n)
-        print("      两侧都是原始计数(1 单位 = 0.000001 kWh), 同一把尺子; 各列要先能过校验码才拿来相加")
+        runlog.emit("text", "   ④ 明细 —— 费率分摊: 每个电类的「总」列 是否等于 费率 1..%d 各列之和" % live_n, channel='A')
+        runlog.emit("text", "      两侧都是原始计数(1 单位 = 0.000001 kWh), 同一把尺子; 各列要先能过校验码才拿来相加", channel='A')
         for _l in lines:
-            print("        " + _l)
+            runlog.emit("text", "        " + _l, channel='A')
         add("④a 费率项 CRC 全部配对(费率分摊的前提)", ok4a,
             ("总项与 rate 1..%d(= 运行期费率数)的 2B CRC 全部配对" % live_n)
             + ("" if ok4a else " —— 明细: " + " | ".join(lines)),
@@ -766,19 +767,19 @@ def energy_mirror_compare(slots, cols, oads=("00000400", "00100400")):
     n_ok3b, n_bad3b, det3b = 0, 0, []
     bad3b_vals = []                              # CRC 校不过的项各自的 698 回读值
     n_nocv = 0                                   # 落在换算登记表外的 OAD ⇒ 拒算, 记未证
-    print("   ③ 逐项对拍 —— 表里存的数 与 698 报出去的数")
-    print("      存侧的数先按该 OAD 的 dot 换算(本项 10 个 OAD 全是 dot=4 ⇒ 除 100), 再与 698 报回的整数比。")
-    print("      比之前先看存侧的校验码: 对不上就说明这一格没被完整写过, 固件自己不认它 —— 那种格")
-    print("      不参与比, 只看它有没有被固件拦下来(回读既不该等于它的换算值, 各坏格回读也不该各报各的)。")
+    runlog.emit("text", "   ③ 逐项对拍 —— 表里存的数 与 698 报出去的数", channel='A')
+    runlog.emit("text", "      存侧的数先按该 OAD 的 dot 换算(本项 10 个 OAD 全是 dot=4 ⇒ 除 100), 再与 698 报回的整数比。", channel='A')
+    runlog.emit("text", "      比之前先看存侧的校验码: 对不上就说明这一格没被完整写过, 固件自己不认它 —— 那种格", channel='A')
+    runlog.emit("text", "      不参与比, 只看它有没有被固件拦下来(回读既不该等于它的换算值, 各坏格回读也不该各报各的)。", channel='A')
     n = 0                                        # 对拍序号, 跨 OAD 连续编, 方便按号点数
     for oad in oads:
         e = CURKWH_OAD_ROW.get(oad)              # 显式表, 不用 byte1>>4 推(谐波族会撞车, 见常量说明)
         if e is None:
-            print("      %s: 这是组合电量, 表里没有对应行(固件按组合方式现算), 不参与对拍" % oad)
+            runlog.emit("text", "      %s: 这是组合电量, 表里没有对应行(固件按组合方式现算), 不参与对拍" % oad, channel='A')
             continue                             # 组合类等无 g_CurkWh 行的 OAD: 无可对拍对象
         p = energy_col_parse(cols[oad][0]) if cols[oad][0] else None
         if not p:
-            print("      %s: 这次没读到整列, 不参与对拍" % oad)
+            runlog.emit("text", "      %s: 这次没读到整列, 不参与对拍" % oad, channel='A')
             continue
         for r, (_lead, val) in enumerate(p["slots"]):
             s = slots.get((e, r))
@@ -787,7 +788,7 @@ def energy_mirror_compare(slots, cols, oads=("00000400", "00100400")):
             exp = kwh_to_698val(kwh_slot_val(s), oad)
             if exp is None:
                 n_nocv += 1
-                print("      %s 第 %d 项: 该 OAD 没登记换算参数 ⇒ 拒算, 不猜" % (oad, r + 1))
+                runlog.emit("text", "      %s 第 %d 项: 该 OAD 没登记换算参数 ⇒ 拒算, 不猜" % (oad, r + 1), channel='A')
                 continue
             n += 1
             raw = kwh_slot_val(s)
@@ -802,22 +803,22 @@ def energy_mirror_compare(slots, cols, oads=("00000400", "00100400")):
                     if len(det3a) < 6:
                         det3a.append("%s 第 %d 项: 698 报 %d, 存侧换算后应是 %d(存侧计数 %d)"
                                      % (CURKWH_ENY_NAMES[e], r + 1, val, exp, raw))
-                print("      [%d] %s" % (n, head))
-                print("          存侧: 表里第 %d 行第 %d 列, 10 字节 %s | %s"
-                      % (e, r, s[0:8].hex(" ").upper(), s[8:10].hex(" ").upper()))
-                print("                按小端读成整数     = %d   (原始计数; 高 3 字节固件不参与, 看着大也别当电量)"
-                      % raw)
-                print("                固件只取低 5 字节   = %d   = %.6f kWh   (原始计数 1 单位 = 0.000001 kWh)"
-                      % (raw & KWH_VAL_MASK5, (raw & KWH_VAL_MASK5) / 1000000.0))
-                print("                该 OAD dot=4, 除 100 = %d   <- 这才是 698 该报的数" % exp)
-                print("                校验码: 手算 %s, 格子里 %s  ⇒ 对得上, 这一格是完整写过的"
-                      % (kwh_crc2(s[0:8]).hex(" ").upper(), s[8:10].hex(" ").upper()))
-                print("          读侧: 698 第 %d 项 9 字节 %s | %s   (1 字节类型标记 + 8 字节大端)"
-                      % (r + 1, "%02X" % _lead, val.to_bytes(8, "big", signed=_lead == 0x14).hex(" ").upper()))
-                print("                按大端读成整数     = %d   (报文的数, 1 单位 = 0.0001 kWh = %.4f kWh)"
-                      % (val, val / 10000.0))
-                print("          比:   %d  %s  %d   ⇒ %s"
-                      % (exp, "==" if val == exp else "!=", val, "相等" if val == exp else "不相等"))
+                runlog.emit("text", "      [%d] %s" % (n, head), channel='A')
+                runlog.emit("text", "          存侧: 表里第 %d 行第 %d 列, 10 字节 %s | %s"
+                      % (e, r, s[0:8].hex(" ").upper(), s[8:10].hex(" ").upper()), channel='A')
+                runlog.emit("text", "                按小端读成整数     = %d   (原始计数; 高 3 字节固件不参与, 看着大也别当电量)"
+                      % raw, channel='A')
+                runlog.emit("text", "                固件只取低 5 字节   = %d   = %.6f kWh   (原始计数 1 单位 = 0.000001 kWh)"
+                      % (raw & KWH_VAL_MASK5, (raw & KWH_VAL_MASK5) / 1000000.0), channel='A')
+                runlog.emit("text", "                该 OAD dot=4, 除 100 = %d   <- 这才是 698 该报的数" % exp, channel='A')
+                runlog.emit("text", "                校验码: 手算 %s, 格子里 %s  ⇒ 对得上, 这一格是完整写过的"
+                      % (kwh_crc2(s[0:8]).hex(" ").upper(), s[8:10].hex(" ").upper()), channel='A')
+                runlog.emit("text", "          读侧: 698 第 %d 项 9 字节 %s | %s   (1 字节类型标记 + 8 字节大端)"
+                      % (r + 1, "%02X" % _lead, val.to_bytes(8, "big", signed=_lead == 0x14).hex(" ").upper()), channel='A')
+                runlog.emit("text", "                按大端读成整数     = %d   (报文的数, 1 单位 = 0.0001 kWh = %.4f kWh)"
+                      % (val, val / 10000.0), channel='A')
+                runlog.emit("text", "          比:   %d  %s  %d   ⇒ %s"
+                      % (exp, "==" if val == exp else "!=", val, "相等" if val == exp else "不相等"), channel='A')
             else:
                 bad3b_vals.append(val)
                 if val != exp:
@@ -827,16 +828,16 @@ def energy_mirror_compare(slots, cols, oads=("00000400", "00100400")):
                     if len(det3b) < 6:
                         det3b.append("%s 第 %d 项: 698 报 %d, 存侧计数 %d(校验码坏, 却原样放出去了)"
                                      % (CURKWH_ENY_NAMES[e], r + 1, val, raw))
-                print("      [%d] %s" % (n, head))
-                print("          存侧: 10 字节 %s | %s —— 校验码手算应是 %s, 对不上"
+                runlog.emit("text", "      [%d] %s" % (n, head), channel='A')
+                runlog.emit("text", "          存侧: 10 字节 %s | %s —— 校验码手算应是 %s, 对不上"
                       % (s[0:8].hex(" ").upper(), s[8:10].hex(" ").upper(),
-                         kwh_crc2(s[0:8]).hex(" ").upper()))
-                print("                ⇒ 这一格固件不认(回落成 0 或 EEPROM 里的值), 不拿它的计数 %d 当期望值"
-                      % raw)
-                print("          读侧: 698 第 %d 项 = %d" % (r + 1, val))
-                print("          看有没有被拦下: 回读 %d  %s  该格计数换算后本应是 %d  ⇒ %s"
+                         kwh_crc2(s[0:8]).hex(" ").upper()), channel='A')
+                runlog.emit("text", "                ⇒ 这一格固件不认(回落成 0 或 EEPROM 里的值), 不拿它的计数 %d 当期望值"
+                      % raw, channel='A')
+                runlog.emit("text", "          读侧: 698 第 %d 项 = %d" % (r + 1, val), channel='A')
+                runlog.emit("text", "          看有没有被拦下: 回读 %d  %s  该格计数换算后本应是 %d  ⇒ %s"
                       % (val, "!=" if val != exp else "==", exp,
-                         "拦下了(没把它放出去)" if val != exp else "没拦住(原样放出去了)"))
+                         "拦下了(没把它放出去)" if val != exp else "没拦住(原样放出去了)"), channel='A')
     if n_ok3a + n_bad3a == 0:
         add("③a 698 读回值 == g_CurkWh 存值经该 OAD 去路换算(只比 CRC 配对的项)", None,
             "本次没有 CRC 配对的项可对拍(或 %d 个项落在换算登记表外) ⇒ 无分辨力" % n_nocv,
@@ -906,15 +907,15 @@ def energy_mirror_fore(ser, trig=None, bp=None, wb_vars=None):
         add("① 计量芯来值 → g_CurkWh 逐字节无损", None, why[-1],
             crit="①", obs=judge.DEBUG, falsify="换算/截断/错位 ⇒ 帧内字节与存储字节不等")
         return _rec_close(recs, why)
-    print("   断[B] 停在 %s (STR1_Index=%d, 帧首字节=0x%02X, 断点号=%s)" % (
-        hit.where(), str1, f0, hit.bkptno))
-    print("      这一停同时看到两侧: 计量芯刚送来的帧里那 8 字节(大端) 与 表里存的那 8 字节(小端)。")
-    print("      下面是同 10 个电类挨个比 —— 字节序已各自换回同一整数, 比的是数, 不是字节排列。")
+    runlog.emit("text", "   断[B] 停在 %s (STR1_Index=%d, 帧首字节=0x%02X, 断点号=%s)" % (
+        hit.where(), str1, f0, hit.bkptno), channel='A')
+    runlog.emit("text", "      这一停同时看到两侧: 计量芯刚送来的帧里那 8 字节(大端) 与 表里存的那 8 字节(小端)。", channel='A')
+    runlog.emit("text", "      下面是同 10 个电类挨个比 —— 字节序已各自换回同一整数, 比的是数, 不是字节排列。", channel='A')
     for k in range(CURKWH_NENY):
         mark = "同" if frame[k] == stored[k] else "不同  <== 看这里"
-        print("        %-5s  帧内(帧头后 %d 字节起, 第 %d 类) = %-22d  "
+        runlog.emit("text", "        %-5s  帧内(帧头后 %d 字节起, 第 %d 类) = %-22d  "
               "表里(g_CurkWh 第 %d 组) = %-22d  %s"
-              % (CURKWH_ENY_NAMES[k], ENE_FRAME_OFF, k, frame[k], k, stored[k], mark))
+              % (CURKWH_ENY_NAMES[k], ENE_FRAME_OFF, k, frame[k], k, stored[k], mark), channel='A')
     diff = [k for k in range(CURKWH_NENY) if frame[k] != stored[k]]
     # 分辨力: 非零的项才是真证据(0==0 任何偏移都成立, 不算) —— 本台面上常只有 1 个非零电类,
     # 如实写出来, 免得把"10 处全同"读成 10 份独立证据。
@@ -986,9 +987,9 @@ def energy_mirror_cleared_evidence(pre, imm, a_slots, cols, oads=("00000400", "0
 
     _s = kwh_alloc_scan(a_slots, cols, oads)
     live_n = _s["live_n"]
-    print("   ⑥ 明细 —— 清零后正常跑(A 半): 与 ④ 同一把尺子(费率项可不可信 / Σ费率 是否等于 总)")
+    runlog.emit("text", "   ⑥ 明细 —— 清零后正常跑(A 半): 与 ④ 同一把尺子(费率项可不可信 / Σ费率 是否等于 总)", channel='A')
     for _l in _s["lines"]:
-        print("        " + _l)
+        runlog.emit("text", "        " + _l, channel='A')
     if live_n is None or live_n < 0:
         add("⑥a 清零后正常跑: 费率项 CRC 全部配对", None,
             KWH_ALLOC_RANGE_WHY + " ⇒ **不拿 12 顶上去**", crit="⑥a", falsify=_FALS)
@@ -1043,9 +1044,9 @@ def energy_mirror_restart_evidence(a_slots, b_slots, cols, oads=("00000400", "00
 
     _s = kwh_alloc_scan(b_slots, cols, oads)
     live_n = _s["live_n"]
-    print("   ⑦ 明细 —— 断电重启后(B 半): 与 ④/⑥ 同一把尺子")
+    runlog.emit("text", "   ⑦ 明细 —— 断电重启后(B 半): 与 ④/⑥ 同一把尺子", channel='A')
     for _l in _s["lines"]:
-        print("        " + _l)
+        runlog.emit("text", "        " + _l, channel='A')
     if live_n is None or live_n < 0:
         add("⑦a 断电重启后: 费率项 CRC 全部配对", None,
             KWH_ALLOC_RANGE_WHY + " ⇒ **不拿 12 顶上去**", crit="⑦a", falsify=_FALS)

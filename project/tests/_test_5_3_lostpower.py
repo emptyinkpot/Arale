@@ -60,7 +60,7 @@ from application.meter import Meter
 import time
 from common import runlog
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -122,13 +122,13 @@ def _D(ctx, key, value):
 
 def _abort(ctx, why):
     """前置条件不成立 ⇒ 这一轮到此为止(退 2)。现场已经采到的那些照样在 `ctx.data` 里。"""
-    print("   没做成(这一轮到此为止): %s" % why)
+    runlog.emit('text', "   没做成(这一轮到此为止): %s" % why, channel='B')
     raise execution.Stop(why)
 
 
 def _stop_unproven(ctx, why):
     """某一样**采不到**的统一出口: 出声 + 留下原因 + 继续跑(不许用别的数据顶替, 也不许中止整轮)。"""
-    print("   没采到: %s" % why)
+    runlog.emit('text', "   没采到: %s" % why, channel='B')
     return None
 
 
@@ -136,7 +136,7 @@ def _keep(rec):
     """断点那一次的记录丢进本次跑的贯通存储区(`runlog.store()`) —— **不进账本**, 故无判定。"""
     bag = runlog.store()
     if bag is None:
-        print("   !! 断点留痕没处可放(本次跑那一层没绑上) ⇒ 这一条只在上面那行日志里")
+        runlog.emit('text', "   !! 断点留痕没处可放(本次跑那一层没绑上) ⇒ 这一条只在上面那行日志里", channel='B')
         return rec
     if rec is not None:
         bag.setdefault("bp", []).append(rec)
@@ -233,7 +233,7 @@ def _read_attr3(ser):
 def _watch_bool(ser, name):
     """AA80(免断点)按名直读管理芯 RAM 里的一个 BOOL → `TRUE(0xAA)`/`FALSE(0x55)`/原始 hex/None。
 
-    地址与长度按名从当前画像的 `.out` 符号表解析(`meterlib.watch`), **不需要调试会话**。
+    地址与长度按名从当前画像的 `.out` 符号表解析(`application.services_debug.watch`), **不需要调试会话**。
     BOOL 枚举 = `{FALSE=0x55, TRUE=0xAA}`。读不到/符号解析不到 → None(`watch` 自己会打原因)。
     """
     got = watch.watch_vars(ser, (name,), tag="5_3_%s" % name, wait=WAIT).get(name)
@@ -286,8 +286,8 @@ def step_1_undervolt(ctx):
         #   没建图时 `wait_hit`/`with_inject` 一律报「这个会话还没有地图」, 白盒那几条会全空。
         gdbinit.build(g)
     else:
-        print("   !! 调试会话没开成(原因在本行上面的 `[调试]` 那几句) ⇒ 白盒这几条本次如实记未采集")
-    print("\n----- ① 欠压与发生 -----")
+        runlog.emit('text', "   !! 调试会话没开成(原因在本行上面的 `[调试]` 那几句) ⇒ 白盒这几条本次如实记未采集", channel='B')
+    runlog.emit('text', "\n----- ① 欠压与发生 -----", channel='B')
     # ⚠ 进厂内是前置: **读记录同样受 `Chk_SafeMode` 管** —— 厂外每条记录读回都被 DAR=20 打回, 而
     #   现象与「表里没记录」一模一样(帧合法、应答照回, 负载里却是 00 14 而非记录)。
     ctx.enter_factory()
@@ -313,11 +313,11 @@ def step_1_undervolt(ctx):
         "SVD_ISR": ("0x%08X" % svd) if svd is not None else None,
         "Is_PowerOff_bit8为0": (None if svd is None else (svd & 0x100) == 0),
     })
-    print("   判据现场: g_Volt[0]=%s | C_60Un=Un×60=%s | g_EventSta=%s | g_EventTmr=%s | "
+    runlog.emit('text', "   判据现场: g_Volt[0]=%s | C_60Un=Un×60=%s | g_EventSta=%s | g_EventTmr=%s | "
           "TAB_LostPDly=%s/%s | SVD->ISR=%s (Is_PowerOff=%s)"
           % (d1["g_Volt_0"], d1["C_60Un"], d1["g_EventSta"], d1["g_EventTmr"],
              d1["TAB_LostPDly"][0], d1["TAB_LostPDly"][1], d1["SVD_ISR"],
-             d1["Is_PowerOff_bit8为0"]))
+             d1["Is_PowerOff_bit8为0"]), channel='B')
 
     # ---- 基线: 表钟 + 掉电记录区头三条 + 记录区条数 ----
     # ⚠ **空记录区是合规的起点, 不是故障** —— `resolve_event_baseline` 对空区给 seq0=0。
@@ -339,8 +339,8 @@ def step_1_undervolt(ctx):
         "table_clock": t0, "seq0": seq0, "area_count": n_area,
         "row1": b0, "row2": rows0.get(2), "row3": rows0.get(3),
     })
-    print("   基线: 表钟=%s | 最新一条 %s | 记录区条数=%s | 本次基线序号=%s%s"
-          % (t0, _row_brief(b0), n_area, seq0, "(记录区为空 ⇒ 干净起点)" if b0 is None else ""))
+    runlog.emit('text', "   基线: 表钟=%s | 最新一条 %s | 记录区条数=%s | 本次基线序号=%s%s"
+          % (t0, _row_brief(b0), n_area, seq0, "(记录区为空 ⇒ 干净起点)" if b0 is None else ""), channel='B')
 
     # ---- 稳态对照: 判据恒真、状态不变时, 记录区这 N 秒里该不动(去抖计时复位) ----
     time.sleep(SAMPLE_GAP)
@@ -351,8 +351,8 @@ def step_1_undervolt(ctx):
         "row1_after": rows1.get(1),
         "area_count_after": application.services_debug.event_rows.event_area_count(ser, _objects698.EVENT_CODE_POWER_LOSS, wait=WAIT),
     })
-    print("   稳态 %.0fs: 序号 %s → %s(记录区条数 %s → %s)"
-          % (SAMPLE_GAP, d3["seq_before"], d3["seq_after"], n_area, d3["area_count_after"]))
+    runlog.emit('text', "   稳态 %.0fs: 序号 %s → %s(记录区条数 %s → %s)"
+          % (SAMPLE_GAP, d3["seq_before"], d3["seq_after"], n_area, d3["area_count_after"]), channel='B')
 
 
 def step_2_recover(ctx):
@@ -362,7 +362,7 @@ def step_2_recover(ctx):
     末句要的「实际断电核验」不在这里, 由**⑥**承担 —— 断电必须排在全程最后(见模块头)。
     """
     ser, g = ctx.ser, ctx.g
-    print("\n----- ② 注入恢复 -----")
+    runlog.emit('text', "\n----- ② 注入恢复 -----", channel='B')
     rows_b = _rows3(ser, quiet=True)
     t_b = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     rec = None
@@ -392,17 +392,17 @@ def step_2_recover(ctx):
         "baseline_row_before": _base_row(rows_b, seq0),
         "baseline_row_after": _base_row(rows_a, seq0),
     })
-    print("   注入: %s" % d["hit"])
-    print("   停时读到: sta=%s secs=%s | 结束时刻 buff[6..11]=%s ⇒ %s | 电能快照 buff[12..21]=%s"
+    runlog.emit('text', "   注入: %s" % d["hit"], channel='B')
+    runlog.emit('text', "   停时读到: sta=%s secs=%s | 结束时刻 buff[6..11]=%s ⇒ %s | 电能快照 buff[12..21]=%s"
           % (d["sta_old"], d["secs"], _hexs(buf[6:12]) if len(buf) >= 12 else "读不到",
-             d["buff6_11_结束时刻"] or "(读不到)", d["buff12_21_电能快照"]))
-    print("   基线行(序号=%s): 结束时刻 %s → %s"
+             d["buff6_11_结束时刻"] or "(读不到)", d["buff12_21_电能快照"]), channel='B')
+    runlog.emit('text', "   基线行(序号=%s): 结束时刻 %s → %s"
           % (seq0, (d["baseline_row_before"] or {}).get("t_end") or "(未结束)",
-             (d["baseline_row_after"] or {}).get("t_end") or "(仍未结束)"))
+             (d["baseline_row_after"] or {}).get("t_end") or "(仍未结束)"), channel='B')
     if rec is not None and rec.get("ok") is not True:
-        print("   ⚠ 这一笔没停到「记录结束」写库位置。若此时 698 读回的最新一行**已完整**(结束时刻"
+        runlog.emit('text', "   ⚠ 这一笔没停到「记录结束」写库位置。若此时 698 读回的最新一行**已完整**(结束时刻"
               "非空), 则无尾段可补 —— 能否走到 :4006 由守卫按「上一行完不完整」分工决定"
-              "(源码依据: TaskMetering.c:3958-3974 那道守卫)。")
+              "(源码依据: TaskMetering.c:3958-3974 那道守卫)。", channel='B')
 
 
 def step_3_occur(ctx):
@@ -411,7 +411,7 @@ def step_3_occur(ctx):
     这一笔**不注入** —— 是真正的自然到点。顺带记 `g_CheckAutoRptSta`(AA80 免断点)的前后值。
     """
     ser, g = ctx.ser, ctx.g
-    print("\n----- ③ 自然发生 -----")
+    runlog.emit('text', "\n----- ③ 自然发生 -----", channel='B')
     seq0 = ctx.state.get("seq0")
     rows_b = _rows3(ser, quiet=True)
     flag_b = _watch_bool(ser, "g_CheckAutoRptSta")
@@ -439,17 +439,17 @@ def step_3_occur(ctx):
         "new_seqs_after_baseline": new_seqs,
         "g_CheckAutoRptSta_before": flag_b, "g_CheckAutoRptSta_after": flag_a,
     })
-    print("   自然到点: %s" % d["hit"])
-    print("   停时读到: sta=%s | 新行 发生时刻 buff[0..5]=%s ⇒ %s | 结束时刻 buff[6..11]=%s"
+    runlog.emit('text', "   自然到点: %s" % d["hit"], channel='B')
+    runlog.emit('text', "   停时读到: sta=%s | 新行 发生时刻 buff[0..5]=%s ⇒ %s | 结束时刻 buff[6..11]=%s"
           "(本支应在 :3985 清零) | 电能快照=%s"
           % (d["sta_old"], _hexs(buf[0:6]) if buf else "读不到",
              d["buff0_5_发生时刻"] or "(读不到)",
-             _hexs(buf[6:12]) if len(buf) >= 12 else "读不到", d["buff12_21_电能快照"]))
-    print("   698: 基线之后新增序号=%s | 最新一条 %s"
-          % (new_seqs or "无", _row_brief(rows_a.get(1))))
-    print("   AA80 g_CheckAutoRptSta: %s → %s(该量是一次闩锁: 上报任务读到 TRUE 就写回 FALSE, "
+             _hexs(buf[6:12]) if len(buf) >= 12 else "读不到", d["buff12_21_电能快照"]), channel='B')
+    runlog.emit('text', "   698: 基线之后新增序号=%s | 最新一条 %s"
+          % (new_seqs or "无", _row_brief(rows_a.get(1))), channel='B')
+    runlog.emit('text', "   AA80 g_CheckAutoRptSta: %s → %s(该量是一次闩锁: 上报任务读到 TRUE 就写回 FALSE, "
           "见 TaskReport.c:2262-2270 —— 迟读多为 FALSE, 那是「已被消费」不是「没置过」; "
-          "`bFlag` 那个实参本脚本没有观测)" % (flag_b, flag_a))
+          "`bFlag` 那个实参本脚本没有观测)" % (flag_b, flag_a), channel='B')
 
 
 def step_4_guard(ctx):
@@ -460,10 +460,10 @@ def step_4_guard(ctx):
     `g_EventSta` 当时值 + 698 记录区前后条数/序号」, 逐回完整保存(不压成一个布尔)。
     """
     ser, g = ctx.ser, ctx.g
-    print("\n----- ④ 守卫两序连造 %d 回 -----" % N_ROUND)
+    runlog.emit('text', "\n----- ④ 守卫两序连造 %d 回 -----" % N_ROUND, channel='B')
     seq0 = ctx.state.get("seq0")
     for k in range(1, N_ROUND + 1):
-        print("   [第 %d/%d 回]" % (k, N_ROUND))
+        runlog.emit('text', "   [第 %d/%d 回]" % (k, N_ROUND), channel='B')
         rows_b = _rows3(ser, quiet=True)
         rec_e = rec_s = None
         if g is not None:
@@ -491,9 +491,9 @@ def step_4_guard(ctx):
             "seq_after": (rows_a.get(1) or {}).get("seq"),
             "new_seqs_after_baseline": sorted(s for s in by_seq if seq0 is not None and s > seq0),
         })
-        print("      退出: %s" % d["end_hit"])
-        print("      进入: %s" % d["start_hit"])
-        print("      698: 最新一条 %s → %s" % (_row_brief(rows_b.get(1)), _row_brief(rows_a.get(1))))
+        runlog.emit('text', "      退出: %s" % d["end_hit"], channel='B')
+        runlog.emit('text', "      进入: %s" % d["start_hit"], channel='B')
+        runlog.emit('text', "      698: 最新一条 %s → %s" % (_row_brief(rows_b.get(1)), _row_brief(rows_a.get(1))), channel='B')
 
 
 def step_5_oad698(ctx):
@@ -505,7 +505,7 @@ def step_5_oad698(ctx):
     如实留原因; 属性4(当前条数)与属性5(容量)照读。
     """
     ser = ctx.ser
-    print("\n----- ⑤ 698 对账与容量 -----")
+    runlog.emit('text', "\n----- ⑤ 698 对账与容量 -----", channel='B')
     seq0 = ctx.state.get("seq0")
     t = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
     rows = _rows3(ser, quiet=False)
@@ -532,14 +532,14 @@ def step_5_oad698(ctx):
         "cols_requested": list(_objects698.POWER_LOSS_RECORD_COLUMNS_EXTENDED),
         "g_CheckAutoRptSta": flag,
     })
-    print("   698: 表钟=%s | 记录区条数=%s | 属性4 当前条数=%s | 属性5 容量=%s | 属性7 → 总次数=%s "
-          "累计时长=%s" % (t, n_area, n4, n5, n7[0], n7[1]))
-    print("   基线之后新增序号=%s | 最新一条 %s" % (new_seqs or "无", _row_brief(rows.get(1))))
-    print("   列集合: 要求 %s | 读回 %s"
+    runlog.emit('text', "   698: 表钟=%s | 记录区条数=%s | 属性4 当前条数=%s | 属性5 容量=%s | 属性7 → 总次数=%s "
+          "累计时长=%s" % (t, n_area, n4, n5, n7[0], n7[1]), channel='B')
+    runlog.emit('text', "   基线之后新增序号=%s | 最新一条 %s" % (new_seqs or "无", _row_brief(rows.get(1))), channel='B')
+    runlog.emit('text', "   列集合: 要求 %s | 读回 %s"
           % ("/".join(_objects698.POWER_LOSS_RECORD_COLUMNS_EXTENDED),
              ("/".join("%08X" % c for c in cols) if cols is not None
-              else "读不出(原因见上面 [读回] 那几行)")))
-    print("   AA80 g_CheckAutoRptSta=%s" % flag)
+              else "读不出(原因见上面 [读回] 那几行)")), channel='B')
+    runlog.emit('text', "   AA80 g_CheckAutoRptSta=%s" % flag, channel='B')
 
 
 def step_6_powercut(ctx):
@@ -555,7 +555,7 @@ def step_6_powercut(ctx):
       「读不到记录」(4-6 同款踩点)。
     """
     ser = ctx.ser
-    print("\n----- ⑥ 实际断电与上电复核 -----")
+    runlog.emit('text', "\n----- ⑥ 实际断电与上电复核 -----", channel='B')
     # ---- 断电前基线: 只认基线之后新增的行(§十一) ----
     ctx.enter_factory()
     t_off_b = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=WAIT, quiet=True))
@@ -564,17 +564,17 @@ def step_6_powercut(ctx):
     seq_off = (rows_b.get(1) or {}).get("seq")
     if t_off_b is None or seq_off is None:
         _abort(ctx, "断电前的表钟或最新序号读不出 ⇒ 断电后分不开「本次新增」与原有记录")
-    print("\n" + "=" * 72)
-    print("真实断电复核(全程由脚本自动判定, 不用按回车)")
-    print("  断电前表钟 : %s" % t_off_b)
-    print("  断电前序号 : %s" % seq_off)
-    print("  断电前条数 : %s" % n_b)
-    print("请执行: 1) 现在切断被测表真实电源; 2) 保持断电 ≥ %d 秒; 3) 重新上电。" % POWER_MIN_OFF)
-    print("        (脚本自己认出断电与上电, 你只管操作电源)")
-    print("=" * 72)
+    runlog.emit('text', "\n" + "=" * 72, channel='B')
+    runlog.emit('text', "真实断电复核(全程由脚本自动判定, 不用按回车)", channel='B')
+    runlog.emit('text', "  断电前表钟 : %s" % t_off_b, channel='B')
+    runlog.emit('text', "  断电前序号 : %s" % seq_off, channel='B')
+    runlog.emit('text', "  断电前条数 : %s" % n_b, channel='B')
+    runlog.emit('text', "请执行: 1) 现在切断被测表真实电源; 2) 保持断电 ≥ %d 秒; 3) 重新上电。" % POWER_MIN_OFF, channel='B')
+    runlog.emit('text', "        (脚本自己认出断电与上电, 你只管操作电源)", channel='B')
+    runlog.emit('text', "=" * 72, channel='B')
 
     # ---- 必阻塞: 等**真实断电** ----
-    print("\n>>> 现在切断被测表真实电源 <<<")
+    runlog.emit('text', "\n>>> 现在切断被测表真实电源 <<<", channel='B')
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
         if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is None:
@@ -584,13 +584,13 @@ def step_6_powercut(ctx):
         _abort(ctx, "%.0fs 内表一直在应答 ⇒ 没有断电 ⇒ 本步中止(不是固件的事)"
                % POWER_OFF_TIMEOUT)
     t_off = time.time()
-    print("   [OK] 已确认断电(表不再应答)")
+    runlog.emit('text', "   [OK] 已确认断电(表不再应答)", channel='B')
 
-    print("   保持断电 %d 秒(资料未规定时长; 只为保证表真的复位)..." % POWER_MIN_OFF)
+    runlog.emit('text', "   保持断电 %d 秒(资料未规定时长; 只为保证表真的复位)..." % POWER_MIN_OFF, channel='B')
     time.sleep(POWER_MIN_OFF)
 
     # ---- 必阻塞: 等**重新上电** ----
-    print(">>> 现在可以重新上电了 <<<")
+    runlog.emit('text', ">>> 现在可以重新上电了 <<<", channel='B')
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
         if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is not None:
@@ -600,7 +600,7 @@ def step_6_powercut(ctx):
         _abort(ctx, "%.0fs 内表一直不应答 ⇒ 没有上电 ⇒ 本步中止(不是固件的事)"
                % POWER_OFF_TIMEOUT)
     t_on = time.time()
-    print("   [OK] 已确认上电(表恢复应答), 实测断电 %.1fs" % (t_on - t_off))
+    runlog.emit('text', "   [OK] 已确认上电(表恢复应答), 实测断电 %.1fs" % (t_on - t_off), channel='B')
 
     ctx.enter_factory()          # 断电会丢厂内态, 读记录前必须重进
     time.sleep(0.5)
@@ -644,60 +644,60 @@ def step_6_powercut(ctx):
         "rows_before_off": rows_b, "rows_after_on": rows_a,
         "new_seqs_after_baseline": new_seqs, "新增条数": len(new_seqs),
     })
-    print("   断电前: 表钟=%s 序号=%s 条数=%s" % (t_off_b, seq_off, n_b))
-    print("   上电后: 表钟=%s 序号=%s 条数=%s | 基线之后新增=%s"
-          % (t_on_read, (rows_a.get(1) or {}).get("seq"), n_a, new_seqs or "无"))
-    print("   AA80(免会话) 上电后: g_EventSta[%d]=%s | g_EventTmr[%d]=%s | SVD->ISR=%s"
+    runlog.emit('text', "   断电前: 表钟=%s 序号=%s 条数=%s" % (t_off_b, seq_off, n_b), channel='B')
+    runlog.emit('text', "   上电后: 表钟=%s 序号=%s 条数=%s | 基线之后新增=%s"
+          % (t_on_read, (rows_a.get(1) or {}).get("seq"), n_a, new_seqs or "无"), channel='B')
+    runlog.emit('text', "   AA80(免会话) 上电后: g_EventSta[%d]=%s | g_EventTmr[%d]=%s | SVD->ISR=%s"
           % (EV_LOSTPOWER, sta_on, EV_LOSTPOWER, tmr_on,
-             ("0x%08X" % svd_on) if svd_on is not None else "读不回"))
-    print("   断电前/后表钟只并列保存原始值(§十一: 断没断期间走时由人判断, 脚本不解释)")
+             ("0x%08X" % svd_on) if svd_on is not None else "读不回"), channel='B')
+    runlog.emit('text', "   断电前/后表钟只并列保存原始值(§十一: 断没断期间走时由人判断, 脚本不解释)", channel='B')
 
 
 def _dump_data(ctx):
     """最终实测数据汇总 —— 逐条打印本次现场实际采到的东西(不打判据, 不出总账)。"""
     d = getattr(ctx, "data", None) or {}
-    print("\n== 5-3 掉电事件 实测数据汇总（本次现场实际采集结果） ==")
+    runlog.emit('text', "\n== 5-3 掉电事件 实测数据汇总（本次现场实际采集结果） ==", channel='B')
 
-    print("[基础] 工程=%s 表号=%s | 记录区容量 NUM_LostPower=%d | 本次连造 %d 回"
-          % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(), NUM_LOSTPOWER, N_ROUND))
-    print("   现场无载体/无法采集: ⑥ 断电之后没有调试会话(`_Run.open_session` 复用 `session_obj`,")
-    print("      无重开路径) ⇒ ⑥ 的白盒那一半(断点)未采集, 只有免会话的 AA80 按名直读那三条")
-    print("   现场无载体/无法采集: 交流源在台面外, 「降到 124V」与「升到启动电压以上」两侧都造不出")
-    print("   现场无载体/无法采集: 属性7(%s)在掉电对象上被固件挡住 ⇒ 总次数/累计时长读不出" % OAD_EV_IDX)
-    print("   实现核查: `g_EventSta[EV_LostPower]` 是 `static __no_init BOOL`(TaskMetering.c:277),")
-    print("      上电不归零、不取 EEPROM; 掉电/全失压被特意排除在批量初始化之外(`i < EV_EventNum-2`),")
-    print("      只在「既非 TRUE(0xAA) 也非 FALSE(0x55)」时按最新一条记录的头尾形状反推(:472-488)")
-    print("      ⇒ 上电后补不补一笔只能看上电后实际读到的序号, 脚本不预测 (BOOL 编码: Config/TypeDef.h:26-27)")
-    print("   实现核查: `Get_RecordData0` 属性7 支首道门 `if (pRecd[3].pos != 0)`(DLT698App.c:9184);")
-    print("      `TAB_LostPower[3] = {0x20240200, 0, 0,}`(DLT698App.c:2448) ⇒ pos=0 ⇒ 整支跳过、负载为空。")
-    print("      总次数实住记录口头部(Platform/RecdData.c:141-166 的 idx, 读出走 `Read_RecdData(id,…,0,0,0)`),")
-    print("      固件里**没有** RAM 台账可直读 ⇒ AA80 那条路由也走不通")
-    print("   实现核查: `Set_CheckAutoRptStaFlag(bFlag){ g_CheckAutoRptSta = bFlag; }`(TaskReport.c:2227-2230),")
-    print("      唯一调用点 = TaskMetering.c:3994(「记录开始」支收尾); 本脚本采的是那个**全局量**, 不是 bFlag;")
-    print("      守卫两个出口 = TaskMetering.c:3965 / :3972 两处 `return`, 三条断点预算装不下 ⇒ 未采集")
+    runlog.emit('text', "[基础] 工程=%s 表号=%s | 记录区容量 NUM_LostPower=%d | 本次连造 %d 回"
+          % (CURRENT.PROJECT, CURRENT.TABLE_ADDR.hex().upper(), NUM_LOSTPOWER, N_ROUND), channel='B')
+    runlog.emit('text', "   现场无载体/无法采集: ⑥ 断电之后没有调试会话(`_Run.open_session` 复用 `session_obj`,", channel='B')
+    runlog.emit('text', "      无重开路径) ⇒ ⑥ 的白盒那一半(断点)未采集, 只有免会话的 AA80 按名直读那三条", channel='B')
+    runlog.emit('text', "   现场无载体/无法采集: 交流源在台面外, 「降到 124V」与「升到启动电压以上」两侧都造不出", channel='B')
+    runlog.emit('text', "   现场无载体/无法采集: 属性7(%s)在掉电对象上被固件挡住 ⇒ 总次数/累计时长读不出" % OAD_EV_IDX, channel='B')
+    runlog.emit('text', "   实现核查: `g_EventSta[EV_LostPower]` 是 `static __no_init BOOL`(TaskMetering.c:277),", channel='B')
+    runlog.emit('text', "      上电不归零、不取 EEPROM; 掉电/全失压被特意排除在批量初始化之外(`i < EV_EventNum-2`),", channel='B')
+    runlog.emit('text', "      只在「既非 TRUE(0xAA) 也非 FALSE(0x55)」时按最新一条记录的头尾形状反推(:472-488)", channel='B')
+    runlog.emit('text', "      ⇒ 上电后补不补一笔只能看上电后实际读到的序号, 脚本不预测 (BOOL 编码: Config/TypeDef.h:26-27)", channel='B')
+    runlog.emit('text', "   实现核查: `Get_RecordData0` 属性7 支首道门 `if (pRecd[3].pos != 0)`(DLT698App.c:9184);", channel='B')
+    runlog.emit('text', "      `TAB_LostPower[3] = {0x20240200, 0, 0,}`(DLT698App.c:2448) ⇒ pos=0 ⇒ 整支跳过、负载为空。", channel='B')
+    runlog.emit('text', "      总次数实住记录口头部(Platform/RecdData.c:141-166 的 idx, 读出走 `Read_RecdData(id,…,0,0,0)`),", channel='B')
+    runlog.emit('text', "      固件里**没有** RAM 台账可直读 ⇒ AA80 那条路由也走不通", channel='B')
+    runlog.emit('text', "   实现核查: `Set_CheckAutoRptStaFlag(bFlag){ g_CheckAutoRptSta = bFlag; }`(TaskReport.c:2227-2230),", channel='B')
+    runlog.emit('text', "      唯一调用点 = TaskMetering.c:3994(「记录开始」支收尾); 本脚本采的是那个**全局量**, 不是 bFlag;", channel='B')
+    runlog.emit('text', "      守卫两个出口 = TaskMetering.c:3965 / :3972 两处 `return`, 三条断点预算装不下 ⇒ 未采集", channel='B')
 
     for k, title in (("undervolt", "一·欠压与发生"), ("recover", "二·注入恢复"),
                      ("occur", "三·自然发生"), ("guard", "四·守卫两序"),
                      ("oad698", "五·698 对账与容量"), ("powercut", "六·实际断电与上电复核")):
         rows = d.get(k) or []
         if not rows:
-            print("   [%s] 没做成: 本步一条数据都没采到" % title)
+            runlog.emit('text', "   [%s] 没做成: 本步一条数据都没采到" % title, channel='B')
             continue
         for i, it in enumerate(rows, 1):
             tag = "[%s]" % title if len(rows) == 1 else "[%s·%d]" % (title, i)
-            print("   %-18s %s" % (tag, it.get("what")))
+            runlog.emit('text', "   %-18s %s" % (tag, it.get("what")), channel='B')
             for key, val in it.items():
                 if key == "what":
                     continue
                 if isinstance(val, dict) and val:
-                    print("       %s: %s" % (key, _row_brief(val) if "seq" in val else val))
+                    runlog.emit('text', "       %s: %s" % (key, _row_brief(val) if "seq" in val else val), channel='B')
                 else:
-                    print("       %s: %s" % (key, val if val is not None else "(没采到)"))
+                    runlog.emit('text', "       %s: %s" % (key, val if val is not None else "(没采到)"), channel='B')
 
     bag = (runlog.store() or {}).get("bp") or []
-    print("   [参考] 断点/注入留痕 %d 条(只证「执行到了哪儿」, 不是结论):" % len(bag))
+    runlog.emit('text', "   [参考] 断点/注入留痕 %d 条(只证「执行到了哪儿」, 不是结论):" % len(bag), channel='B')
     for rec in bag:
-        print("      %s" % _rec_line(rec))
+        runlog.emit('text', "      %s" % _rec_line(rec), channel='B')
 
 
 def _banner():

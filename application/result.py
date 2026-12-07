@@ -3,10 +3,9 @@ import json
 from contextvars import ContextVar
 from decimal import Decimal
 from functools import wraps
-from pathlib import Path
 from typing import Any, Generic, TypeVar, TypedDict
 
-from common import events, loglabel
+from common import runlog
 
 
 T = TypeVar('T')
@@ -73,6 +72,8 @@ def _log_value(value):
     """业务日志记录值和事务引用；原帧由Session的收发事件保存。"""
     if isinstance(value, Exception):
         result = dict(error=type(value).__name__, message=str(value), dar=getattr(value, 'dar', None))
+        if hasattr(value, 'error'):
+            result['error_code'] = value.error
         trace = getattr(value, 'transaction', None)
         if trace:
             result['transaction_id'] = trace.get('transaction_id')
@@ -102,19 +103,19 @@ def recorded(call):
         try:
             result = call(*args, **kwargs)
         except Exception as exc:
-            if depth == 0 and events.enabled():
-                events.emit('application.error', name=name, error=_log_value(exc))
+            if depth == 0 and runlog.enabled():
+                runlog.emit('application.error', name=name, error=_log_value(exc), channel='A')
             raise
         else:
-            if depth == 0 and events.enabled():
-                events.emit('application.result', name=name, result=_log_value(result))
+            if depth == 0 and runlog.enabled():
+                runlog.emit('application.result', name=name, result=_log_value(result), channel='A')
                 if not kwargs.get('quiet', False):
                     if isinstance(result, dict) and 'response_choice' in result:
                         announce(dict(result, name=name))
                     else:
                         steps = result.get('steps', []) if isinstance(result, dict) else []
                         reason = result.get('reason') if isinstance(result, dict) else None
-                        print(f'业务结果 {name}：{len(steps)}次服务，' + (str(reason) if reason else '数据已记录'), flush=True)
+                        runlog.emit('text', message=f'业务结果 {name}：{len(steps)}次服务，' + (str(reason) if reason else '数据已记录'), channel='A')
             return result
         finally:
             _record_depth.reset(token)
@@ -125,7 +126,9 @@ def announce(row):
     """精简播报一条已保存的采集结果；敏感字段由调用方在输出前脱敏。"""
     choice = row.get('response_choice')
     error = row.get('error')
-    if choice == 'DAR':
+    if choice == 'ErrorResponse':
+        detail = f'ErrorResponse error={error["code"]}({error["message"]})'
+    elif choice == 'DAR':
         detail = f'DAR={row.get("dar")}'
         if error:
             detail += '；' + (error.get('message', str(error)) if isinstance(error, dict) else str(error))
@@ -138,34 +141,35 @@ def announce(row):
         detail = '未执行：' + str(row.get('reason'))
     else:
         detail = '操作已返回，采集数据已保存'
-    print(loglabel.observation_line(row.get('name', row.get('operation', '读取')),
-        channel=row.get('transport'), phase=row.get('phase'),
-        address=row.get('address', row.get('oad')), detail=detail, elapsed=row.get('elapsed')))
+    runlog.emit('application.observation', name=row.get('name', row.get('operation', '读取')),
+        transport=row.get('transport'), phase=row.get('phase'),
+        address=row.get('address', row.get('oad')), detail=detail, elapsed=row.get('elapsed'),
+        display={'kind': 'observation', 'name': row.get('name', row.get('operation', '读取')),
+        'channel': row.get('transport'), 'phase': row.get('phase'),
+        'address': row.get('address', row.get('oad')), 'detail': detail,
+        'elapsed': row.get('elapsed')}, channel='A')
 
 
 def capture(call):
     try:
         return {'ok': True, 'data': call()}
     except Exception as exc:
-        return dict(ok=False, error=type(exc).__name__, message=str(exc),
-                    dar=getattr(exc, 'dar', None), transaction=getattr(exc, 'transaction', None))
+        result = dict(ok=False, error=type(exc).__name__, message=str(exc),
+                      dar=getattr(exc, 'dar', None), transaction=getattr(exc, 'transaction', None))
+        if hasattr(exc, 'error'):
+            result['error_code'] = exc.error
+        return result
 
 
 def json_value(value):
     if isinstance(value, bytes):
         return {'hex': value.hex().upper()}
     if isinstance(value, Exception):
-        return dict(error=type(value).__name__, message=str(value), dar=getattr(value, 'dar', None),
-                    transaction=getattr(value, 'transaction', None))
+        result = dict(error=type(value).__name__, message=str(value), dar=getattr(value, 'dar', None),
+                      transaction=getattr(value, 'transaction', None))
+        if hasattr(value, 'error'):
+            result['error_code'] = value.error
+        return result
     if isinstance(value, Decimal):
         return str(value)
     raise TypeError(f'Unsupported evidence type: {type(value).__name__}')
-
-
-def save(path, data):
-    """记录原值，临时文件替换，避免中途退出破坏已有证据。"""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + '.tmp')
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=json_value), encoding='utf-8')
-    temporary.replace(path)

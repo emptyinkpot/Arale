@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""meterlib/watch.py —— 串口白盒观察簇: AA80 直读管理芯 RAM
+"""application/services_debug/watch.py —— 串口白盒观察: AA80 直读管理芯 RAM
 
 **一条通道一个文件**: 本文件只放"把 IAR 手工人机交互里『可自动观察』那半搬上 485"的东西。
 CPU 全程不停(AA80 是固件自己留的读后门, 走 645 的 `C=0x11`), 与 SWD 直读、gdb 断点是**并列的
@@ -26,8 +26,9 @@ AA80 语义铁律
 
 依赖方向
 --------
-本文件只 import `common.*` 与 `meterlib.p645` —— **不 import `application.services_debug.commands`**(那是它的使用者,
-不是它的下层)。反向 import 会成环: commands 要用本簇, 本簇又要用 commands。
+本文件负责设备画像、固件符号定址、观察点和快照流程。
+AA80 组帧、地址转换和 645 应答解码由 `meterlib.p645` 提供；串口收发由 `meterlib.transport` 提供。
+固件符号解析复用 `swdbg.elf` 与 `swdbg.resolve`，调用方的语义动作保留在各业务模块。
 """
 from meterlib.transport import exchange_bytes
 import time
@@ -35,7 +36,7 @@ import time
 from common import profile
 from swdbg import elf as elfsym
 from swdbg import resolve as varresolve
-from common.loglabel import opout
+from common import runlog
 
 from meterlib.p645 import read_aa80_645, decode_645_reply, abs_to_aa80, AA80_MAX_LEN
 
@@ -52,17 +53,28 @@ def read_mem_aa80(ser, region, addr, length, wait=2.0):
     head = "直读 区%d 偏移0x%X 长%d" % (region, addr, length)
     frame = read_aa80_645(region, addr, length)
     # 协议那一格是 AA80 而不是 645, 但**这里一个字都不用写** —— `read_aa80_645` 组帧时已经钉上
-    # (`frame_645(..., proto=PROTO_AA80)`), 见 loglabel 模块头。
+    # (`frame_645(..., proto=PROTO_AA80)`), 见 runlog 模块头。
     rx = exchange_bytes(ser, frame, wait=wait, tag='aa80_r%d' % region, peer='管理芯', what=head)
     cmd, seg, _ = decode_645_reply(rx)
     if cmd == 0x91:
         body = seg[4:] if len(seg) >= 4 else seg          # 应答=4B地址回显+数据
-        opout(head, frame, "数据 %s" % body.hex(" ").upper())
+        runlog.emit('operation',
+            name=head,
+            frame=frame,
+            detail='数据 %s' % body.hex(' ').upper(), channel='A')
         return "PASS", body.hex(" ").upper()
     if cmd == 0xD4:
-        opout(head, frame, "AA80 被拒 D4 (可能越界/未开编程)", ok=False)
+        runlog.emit('operation',
+            name=head,
+            frame=frame,
+            detail='AA80 被拒 D4 (可能越界/未开编程)',
+            ok=False, channel='A')
         return "FAIL", "AA80 被拒 D4 (可能越界/未开编程)"
-    opout(head, frame, "AA80 无 0x91 应答", ok=False)
+    runlog.emit('operation',
+        name=head,
+        frame=frame,
+        detail='AA80 无 0x91 应答',
+        ok=False, channel='A')
     return "FAIL", "AA80 无 0x91 应答"
 
 
@@ -70,20 +82,20 @@ def aa80_ram_snapshots(ser, blocks, tag="snap", wait=2.0):
     """读一组 RAM 绝对地址块(block=(name, 绝对0x2000xxxx, 长)) → {name: bytes|None}; 打印每块读回摘要.
     AA80 负载偏移在库内折算(RAM_BASE). 冻结写库台账(g_Frez*/s_stFrzStorageInfo)结算路径实测不动(经验总结 §15),
     故此类快照只作佐证不作检查. 判读是上层的事(diff / 字节人工核)."""
-    print("[AA80 快照 %s]" % tag)
+    runlog.emit("text", "[AA80 快照 %s]" % tag, channel='A')
     out = {}
     for name, absaddr, ln in blocks:
         off = absaddr - RAM_BASE
         # `what` 里带 `tag`(调用方给的这一段快照的名字, 如 "基线"/"预置后") —— 一块 RAM 读一行,
         #   没有它就分不出这一行属于哪一次快照; 而 `[AA80 快照 …]` 那个块头**不带时间戳以外的位置**
         #   信息, 只说明"从这儿开始是一组".
-        #   帧长那一格由 `loglabel` 按**实际发出去多少字节**填, 所以 `what` 里**不再写 ln** ——
+        #   帧长那一格由 `runlog` 按**实际发出去多少字节**填, 所以 `what` 里**不再写 ln** ——
         #   写了会看着像"8B … 19B"两个长度打架(ln 是要读多少, 19B 是整帧含帧头帧尾多少)。
         rx = exchange_bytes(ser, read_aa80_645(1, off, ln), wait=wait, tag='aa80_%s_%s' % (tag, name), peer='管理芯', what='直读 RAM %s(=0x%08X-基址)  [%s]' % (name, absaddr, tag))
         cmd, seg, _ = decode_645_reply(rx)
         body = seg[4:] if (cmd == 0x91 and len(seg) >= 4) else None
         out[name] = body
-        print("   %-22s %s" % (name, body.hex(" ").upper() if body else "(无应答)"))
+        runlog.emit("text", "   %-22s %s" % (name, body.hex(" ").upper() if body else "(无应答)"), channel='A')
     return out
 
 
@@ -103,12 +115,12 @@ def watch_vars(ser, names, tag="vars", wait=2.0):
     AA80 区1(RAM)逐变量直读 → {name: bytes|None}; 打印  name @绝对地址 [长B] = hex.
     ⚠ 只读管理芯本区变量(AA80 读不到计量芯); 画像/符号都无 → 跳过并打印原因.
     白盒判读在上层(看某变量前后是否变/值与记录对齐), 本函数只取变量值."""
-    print("[AA80 Watch %s]" % tag)
+    runlog.emit("text", "[AA80 Watch %s]" % tag, channel='A')
     out = {}
     for name in names:
         addr_size = _pvar_addr(name)
         if not addr_size:                                 # 画像未登记 且 非 .out RAM 对象
-            print("   %-16s @(画像无此变量, 跳过)" % name)
+            runlog.emit("text", "   %-16s @(画像无此变量, 跳过)" % name, channel='A')
             out[name] = None
             continue
         absaddr, size = addr_size

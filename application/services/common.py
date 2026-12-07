@@ -1,4 +1,5 @@
 """复合业务服务使用的时间与结果辅助函数。"""
+from common import runlog
 from datetime import datetime
 
 
@@ -8,5 +9,5 @@ def _date(value):
 
 def observe(result):
     """脚本投影前记录完整结果。"""
-    print('服务证据：', result, flush=True)
+    runlog.emit("text", '服务证据：', result, flush=True, channel='A')
     return result

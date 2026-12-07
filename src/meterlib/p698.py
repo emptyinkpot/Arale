@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """DL/T 698.45通用链路、AXDR、APDU及安全适配；业务对象目录位于application。"""
+from meterlib import frame as frame_types
 from datetime import datetime
 from decimal import Decimal, localcontext
 import struct
@@ -11,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from common import profile, loglabel
+from common import profile, runlog
 
 # 通用组帧接受任意合法OAD/OMD；业务符号和对象倍率规则在application.objects。
 
@@ -48,12 +49,9 @@ LENGTH_RESERVED = 0x8000
 LENGTH_KILOBYTES = 0x4000
 LENGTH_MASK = 0x3FFF
 ADDRESS_SIZE_MASK = 0x0F
-# DLT698Link.h/c中的名称。ADR_ERR和DIV_Singel为固件内部状态，不能编码为地址/分帧类型。
-ADR_ABS, ADR_xAA, ADR_GRP, ADR_BRD, ADR_ERR = range(5)  # 绝对、通配、组、广播、错误地址类型
+ADR_ABS, ADR_xAA, ADR_GRP, ADR_BRD = range(4)  # 绝对、通配、组、广播地址类型
 CLT_Terminal, CLT_Master = range(2)  # 终端客户、主站客户；CA仍是独立的地址字节
-DIV_First, DIV_Final, DIV_Confirm, DIV_Middle, DIV_Singel = range(5)  # 首、末、确认、中间、单帧
-LEN_ApduFrame = 2048  # 固件APDU缓冲区上限，仅供查询；实际分帧由session协商
-LEN_ApduAdd = 200  # 固件附加帧缓冲区容量
+DIV_First, DIV_Final, DIV_Confirm, DIV_Middle = range(4)  # 首、末、确认、中间帧
 SEGMENT_NUMBER_MASK = 0x0FFF  # 分帧序号低12位
 SEGMENT_RESERVED = 0x3000  # 分帧控制字保留位掩码
 SCRAMBLE_OFFSET = 0x33  # 链路扰码偏移量
@@ -111,7 +109,7 @@ C_SecurityResponseClear = 0x00  # 明文安全响应
 C_SecurityResponseCipher = 0x01  # 密文安全响应
 C_SecurityResponseAbnormal = 0x02  # 安全异常响应
 
-# AXDR类型；内部存储标识在INTERNAL_STORAGE_TYPES中单列，来源Application/DLT698App.c:38-241。
+# AXDR类型，来源Application/DLT698App.c:38-241。
 D_NULL = 0x00  # 空数据
 D_Array = 0x01  # 数组
 D_Struct = 0x02  # 结构
@@ -135,9 +133,6 @@ D_DateTime = 0x19  # 完整日期时间
 D_Date = 0x1A  # 日期
 D_Time = 0x1B  # 时间
 D_DateTimeS = 0x1C  # 7字节日期时间
-D_DoubleLong24 = 0x25  # 固件内部3字节有符号整数标识
-D_DoubleLongUn24 = 0x26  # 固件内部3字节无符号整数标识
-D_DateTime5 = 0x27  # 固件内部5字节时间标识
 D_OI = 0x50  # 对象标识
 D_OAD = 0x51  # 属性标识
 D_ROAD = 0x52  # 记录属性标识
@@ -155,7 +150,6 @@ D_SID = 0x5D  # 安全标识
 D_SID_MAC = 0x5E  # 带MAC的安全标识
 D_COMDCB = 0x5F  # 通信参数
 D_RCSD = 0x60  # 记录选择列描述
-D_OAMD = 0xC8  # 固件内部OAD/OMD联合标识
 
 # COMDCB的线上枚举；与UART驱动内部的波特率索引无关。
 COMDCB_BAUD_300 = 0  # 300bps
@@ -274,125 +268,55 @@ SERVICE_NAMES = {
     C_CompactGetResponse: 'CompactGetResponse', C_CompactSetResponse: 'CompactSetResponse',
     C_CompactProxyResponse: 'CompactProxyResponse', C_ErrorResponse: 'ErrorResponse',
 }
-INTERNAL_STORAGE_TYPES = {
-    D_DoubleLong24: {'wire_tags': (D_DoubleLong,), 'storage_bytes': 3, 'source': 'Spread_Long24Data'},
-    D_DoubleLongUn24: {'wire_tags': (D_DoubleLongUn,), 'storage_bytes': 3, 'source': 'Spread_Long24Data'},
-    D_DateTime5: {'wire_tags': (D_DateTimeS,), 'storage_bytes': 5, 'source': 'Spread_DateTime'},
-    D_OAMD: {'wire_tags': (D_OAD, D_OMD), 'storage_bytes': 4, 'source': 'Spread_NormalData'},
-}
-DATA_TYPES = {
-    'D_NULL': D_NULL,
-    'D_Array': D_Array,
-    'D_Struct': D_Struct,
-    'D_Bool': D_Bool,
-    'D_BitString': D_BitString,
-    'D_DoubleLong': D_DoubleLong,
-    'D_DoubleLongUn': D_DoubleLongUn,
-    'D_OctetString': D_OctetString,
-    'D_VisibleString': D_VisibleString,
-    'D_UTF8_string': D_UTF8_string,
-    'D_Integer': D_Integer,
-    'D_Long': D_Long,
-    'D_Unsigned': D_Unsigned,
-    'D_LongUnsigned': D_LongUnsigned,
-    'D_Long64': D_Long64,
-    'D_Long64Un': D_Long64Un,
-    'D_Enum': D_Enum,
-    'D_Float32': D_Float32,
-    'D_Float64': D_Float64,
-    'D_DateTime': D_DateTime,
-    'D_Date': D_Date,
-    'D_Time': D_Time,
-    'D_DateTimeS': D_DateTimeS,
-    'D_OI': D_OI,
-    'D_OAD': D_OAD,
-    'D_ROAD': D_ROAD,
-    'D_OMD': D_OMD,
-    'D_TI': D_TI,
-    'D_TSA': D_TSA,
-    'D_MAC': D_MAC,
-    'D_RN': D_RN,
-    'D_Region': D_Region,
-    'D_Scaler_Unit': D_Scaler_Unit,
-    'D_RSD': D_RSD,
-    'D_CSD': D_CSD,
-    'D_MS': D_MS,
-    'D_SID': D_SID,
-    'D_SID_MAC': D_SID_MAC,
-    'D_COMDCB': D_COMDCB,
-    'D_RCSD': D_RCSD,
-    'D_CompactArray': D_CompactArray,
-}
-UNITS = {
-    U_a: 'a',
-    U_mo: 'mo',
-    U_wk: 'wk',
-    U_d: 'd',
-    U_h: 'h',
-    U_min: 'min',
-    U_s: 's',
-    U_degA: 'degA',
-    U_degC: 'degC',
-    U_Yuan: 'Yuan',
-    U_meter: 'meter',
-    U_meterPs: 'meterPs',
-    U_m3: 'm3',
-    U_m3_T: 'm3_T',
-    U_m3Ph: 'm3Ph',
-    U_m3Ph_T: 'm3Ph_T',
-    U_m3Pd: 'm3Pd',
-    U_m3Pd_T: 'm3Pd_T',
-    U_L: 'L',
-    U_kg: 'kg',
-    U_N: 'N',
-    U_Nm: 'Nm',
-    U_P: 'P',
-    U_bar: 'bar',
-    U_J: 'J',
-    U_JPh: 'JPh',
-    U_W: 'W',
-    U_kW: 'kW',
-    U_VA: 'VA',
-    U_kVA: 'kVA',
-    U_var: 'var',
-    U_kvar: 'kvar',
-    U_kWh: 'kWh',
-    U_kVAh: 'kVAh',
-    U_kvarh: 'kvarh',
-    U_A: 'A',
-    U_C: 'C',
-    U_V: 'V',
-    U_VPm: 'VPm',
-    U_F: 'F',
-    U_ohm: 'ohm',
-    U_ohmPm: 'ohmPm',
-    U_Wb: 'Wb',
-    U_T: 'T',
-    U_APm: 'APm',
-    U_H: 'H',
-    U_Hz: 'Hz',
-    U_1PWh: '1PWh',
-    U_1Pvarh: '1Pvarh',
-    U_1PVAh: '1PVAh',
-    U_Percent: 'Percent',
-    U_Byte: 'Byte',
-    U_dBm: 'dBm',
-    U_Price: 'Price',
-    U_Ah: 'Ah',
-    U_ms: 'ms',
-    U_dBuV: 'dBuV',
-    U_Other: 'Other',
-    U_None: 'None',
+
+# 参考《面向对象数据交换协议（非定稿）》7.3.22、表25：DAR为0～36及255。
+DAR = {
+      0: '成功',
+      1: '硬件失效',
+      2: '暂时失效',
+      3: '拒绝读写',
+      4: '对象未定义',
+      5: '对象接口类不符合',
+      6: '对象不存在',
+      7: '类型不匹配',
+      8: '越界',
+      9: '数据块不可用',
+     10: '分帧传输已取消',
+     11: '不处于分帧传输状态',
+     12: '块写取消',
+     13: '不存在块写状态',
+     14: '数据块序号无效',
+     15: '密码错或未授权',
+     16: '通信速率不能更改',
+     17: '年时区数超',
+     18: '日时段数超',
+     19: '费率数超',
+     20: '安全认证不匹配',
+     21: '重复充值',
+     22: 'ESAM验证失败',
+     23: '安全认证失败',
+     24: '客户编号不匹配',
+     25: '充值次数错误',
+     26: '购电超囤积',
+     27: '地址异常',
+     28: '对称解密错误',
+     29: '非对称解密错误',
+     30: '签名错误',
+     31: '电能表挂起',
+     32: '时间标签无效',
+     33: '请求超时',
+     34: 'ESAM的P1P2不正确',
+     35: 'ESAM的LC错误',
+     36: '比对失败',
+    255: '其它错误',
 }
 
-DAR = dict(enumerate(('成功', '硬件失效', '暂时失效', '拒绝读写', '对象未定义', '对象接口类不符合',
-       '对象不存在', '类型不匹配', '越界', '数据块不可用', '分帧传输已取消', '不处于分帧传输状态',
-       '块写取消', '不存在块写状态', '数据块序号无效', '密码错或未授权', '通信速率不能更改',
-       '年时区数超', '日时段数超', '费率数超', '安全认证不匹配', '重复充值', 'ESAM验证失败',
-       '安全认证失败', '客户编号不匹配', '充值次数错误', '购电超囤积', '地址异常', '对称解密错误',
-       '非对称解密错误', '签名错误', '电能表挂起', '时间标签无效', '请求超时', 'ESAM的P1P2不正确',
-       'ESAM的LC错误', '比对失败')))
-DAR.update({252:'不应答', 253:'错误APDU', 254:'服务不支持', 255:'其它错误'})
+# 同文档7.4.16、表134：ERROR-Response异常类型独立编码，不映射为DAR。
+ERROR_RESPONSE_ERRORS = {
+      1: 'APDU无法解析',
+      2: '服务不支持',
+    255: '其他',
+}
 
 _INTS = {
     D_DoubleLong: (4, True), D_DoubleLongUn: (4, False),
@@ -408,6 +332,15 @@ _PROXY_OPERATIONS = ('proxy_read', 'proxy_record', 'proxy_write', 'proxy_write_t
 # 4. 异常与定义查询。
 class ProtocolError(ValueError):
     """已收字节的帧、APDU 或数据元素不符合协议。"""
+
+class ResponseError(ProtocolError):
+    """设备返回ERROR-Response；保留原始异常码、应答和事务，不生成DAR。"""
+    def __init__(self, response):
+        self.error = response['error']
+        self.response = response
+        self.transaction = response.get('transaction')
+        super().__init__(f'ErrorResponse error={self.error}({error_response_reason(self.error)})')
+
 
 class ReadError(ValueError):
     """设备明确拒读；dar 保留设备返回码。"""
@@ -538,7 +471,7 @@ def encode_frame(apdu, address=None, ctrl=CTRL_REQUEST, length_unit=None):
     word = length // unit | (LENGTH_KILOBYTES if unit == 1000 else 0)
     header = word.to_bytes(2, 'little') + bytes([ctrl]) + address
     body = header + crc_x25(header).to_bytes(2, 'little') + bytes(apdu)
-    return loglabel.Frame(bytes([FRAME_START]) + body + crc_x25(body).to_bytes(2, 'little') + bytes([FRAME_END]), loglabel.PROTO_698)
+    return frame_types.Frame(bytes([FRAME_START]) + body + crc_x25(body).to_bytes(2, 'little') + bytes([FRAME_END]), frame_types.PROTO_698)
 
 def decode_frame(frame):
     frame = bytes(frame)
@@ -1524,7 +1457,7 @@ def decode_response(apdu, *, columns=None):
         code = r.uint()
         if code not in (1, 2, 255):
             raise ProtocolError('ErrorResponse枚举无效')
-        result.update(error=code, dar={1:253, 2:254, 255:255}[code])
+        result['error'] = code
     elif service in (C_CompactGetResponse, C_CompactSetResponse, C_CompactProxyResponse):
         result.update(_compact_result_decode(r, service, kind, columns))
     elif service == C_GetResponse and kind in (C_GetResponseNormal, C_GetResponseNormalList):
@@ -1718,6 +1651,10 @@ def wire_value(value, type_tag, scale=None):
 
 def dar_reason(dar):
     return DAR.get(dar, f'未定义拒绝码{dar}')
+
+
+def error_response_reason(error):
+    return ERROR_RESPONSE_ERRORS.get(error, f'未定义异常类型{error}')
 
 # 下列为记录结果的字段投影，APDU 解码统一由 decode_response 完成。
 def record_head(ud):

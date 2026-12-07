@@ -1,3 +1,5 @@
+from common import runlog
+
 from common.gdbvalue import gdb_bytes
 from common.gdbvalue import gdb_ints
 from meterlib.p698 import FREEZE_SUBCLASS_DAY
@@ -23,7 +25,7 @@ import datetime
 import time
 from common import judge
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -170,7 +172,7 @@ def _aa80_alive(ser):
     `g_HisTime` 不在画像里/解析不到 ⇒ 认 False(探不出来 = 当"没应答", 由超时那一支记未证)。"""
     blk = watch.named_blocks("g_HisTime")
     if not blk:
-        print("   [白盒] 画像里没有 g_HisTime 的地址 ⇒ 表在不在探不出来")
+        runlog.emit('text', "   [白盒] 画像里没有 g_HisTime 的地址 ⇒ 表在不在探不出来", channel='B')
         return False
     _name, addr, _size = blk[0]
     verdict, _hexs = watch.read_mem_aa80(ser, 1, addr - watch.RAM_BASE, 4, wait=1.5)
@@ -184,25 +186,25 @@ def _wait_power_cycle(ser):
     表是停的), 再一次读成(表回来了)。超时返回 False ⇒ ⑬ 记未证(不冒充"重启过")。
     ⚠ 只断表的电, USB 桥别拔 —— 桥掉了串口句柄就废了, 这会一直读到失败, 只能记未证收场。
     """
-    print("\n   【请操作员动手】把电表的电断掉, 停 ≥5 秒再上电(只断表的电, 别拔 USB 线)。")
-    print("   ⚠ 要在拨钟后的**这一分钟内**断电: 拖过一个整分, 校时那一路会先把那 %d 条补掉," % ADD)
-    print("     那时上电就无账可补, 这一段只能记未证(分不开那几条是谁写的)。")
-    print("   脚本在这里等 —— 必须先看到表连续 3 次不应答(证明真断了, 不是表还活着), 再看它应答回来。")
+    runlog.emit('text', "\n   【请操作员动手】把电表的电断掉, 停 ≥5 秒再上电(只断表的电, 别拔 USB 线)。", channel='B')
+    runlog.emit('text', "   ⚠ 要在拨钟后的**这一分钟内**断电: 拖过一个整分, 校时那一路会先把那 %d 条补掉," % ADD, channel='B')
+    runlog.emit('text', "     那时上电就无账可补, 这一段只能记未证(分不开那几条是谁写的)。", channel='B')
+    runlog.emit('text', "   脚本在这里等 —— 必须先看到表连续 3 次不应答(证明真断了, 不是表还活着), 再看它应答回来。", channel='B')
     t0 = time.time()
     miss, gone = 0, False
     while time.time() - t0 < POWER_WAIT:
         if _aa80_alive(ser):
             if gone:
-                print("   [上电] 表回来了(第 %.1fs 处重新应答) —— 上电这一步看到了" % (time.time() - t0))
+                runlog.emit('text', "   [上电] 表回来了(第 %.1fs 处重新应答) —— 上电这一步看到了" % (time.time() - t0), channel='B')
                 return True
             miss = 0
         else:
             miss += 1
             if miss == 3 and not gone:
                 gone = True
-                print("   [断电] 表连续 3 次不应答(第 %.1fs 处) —— 断电这一步看到了" % (time.time() - t0))
+                runlog.emit('text', "   [断电] 表连续 3 次不应答(第 %.1fs 处) —— 断电这一步看到了" % (time.time() - t0), channel='B')
         time.sleep(POLL)
-    print("   [未证] %.0f 秒内没等到「表消失又回来」 —— ⑬ 记未证" % POWER_WAIT)
+    runlog.emit('text', "   [未证] %.0f 秒内没等到「表消失又回来」 —— ⑬ 记未证" % POWER_WAIT, channel='B')
     return False
 
 
@@ -213,7 +215,7 @@ def part_day_frez(ctx):
     ⚠ 观测一律 attach(**禁用 launch**: launch 会复位表、RAM 态清零); 见 CLAUDE.md 调试链纪律 1。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n===== 4-4 日冻结: 拨到日界前等自然跨日 → 断点看写库 → 698 读回 =====")
+    runlog.emit('text', "\n===== 4-4 日冻结: 拨到日界前等自然跨日 → 断点看写库 → 698 读回 =====", channel='B')
 
     # ---- ⑪ 冻结对象表第 3 行(FLASH 常量表, 探针按符号地址读; 不停核) ----
     # ⚠ 探针那一次读排在开会话**之前** —— 探针与 gdb 会话抢同一支 J-Link, 用完即关(`with Probe()`)。
@@ -224,7 +226,7 @@ def part_day_frez(ctx):
                 fb = pb.read_symbol('TAB_FrezObj', CURRENT.OUT_PATH)
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
-            print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
+            runlog.emit('text', "   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc, channel='B')
     rows_ob = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
     ok_ob, why_ob = application.services_debug.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag="4-4 日冻结行")
     J.add("⑪ TAB_FrezObj 第 3 行翻出的 OAD == 出厂表登记的那 12 项",
@@ -232,7 +234,7 @@ def part_day_frez(ctx):
           crit="⑪", falsify=application.services_debug.frez_day.DAYFREZ_FALSIFY["⑪"], obs=judge.DEBUG)
 
     # ---- 前置 · AA80 读日冻结的存储信息(排边界日要用 prd; 拿不到就排不出, 别拿 1 硬猜) ----
-    print("\n[前置] AA80 读日冻结的存储信息(%s[%d]) ..." % (_defs_frez_common.FREZ_STORE_BLOCK, IDX))
+    runlog.emit('text', "\n[前置] AA80 读日冻结的存储信息(%s[%d]) ..." % (_defs_frez_common.FREZ_STORE_BLOCK, IDX), channel='B')
     store = application.services_debug.frez_common.frez_store_read(ser, _defs_frez_common.FREZ_STORE_BLOCK, [IDX],
                                      clamp=_defs_frez_common.FREZ_STORE_CLAMP, tag="日存储信息")
     info = (store or {}).get(IDX) or {}
@@ -250,12 +252,12 @@ def part_day_frez(ctx):
     if not prd or prd == 0xFFFF:
         _stop_unproven(ctx, "日通道(表项 %d)的周期读不到或不可用(prd=%s) ⇒ 排不出边界日"
                             % (IDX, prd))
-    print("   表项 %d: prd=%d 天 depth=%s size=%s" % (IDX, prd, info.get("depth"), info.get("size")))
+    runlog.emit('text', "   表项 %d: prd=%d 天 depth=%s size=%s" % (IDX, prd, info.get("depth"), info.get("size")), channel='B')
 
     # ---- 前置 · 进厂内(记录读回受安全判定管; 且厂内态不更新冻结时刻, 补冻才做得出来)+ 现最新一条 ----
     ctx.enter_factory()
     pre = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    print("   基线: 日冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.services_debug.frez_year.rec_row_txt(pre)))
+    runlog.emit('text', "   基线: 日冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.services_debug.frez_year.rec_row_txt(pre)), channel='B')
 
     # ---- 开调试会话(断点观测)。台面没接 J-Link ⇒ None, 白盒那几条如实记"没做成" ----
     ctx.session()
@@ -265,8 +267,8 @@ def part_day_frez(ctx):
     g = ctx.g
     have_wb = g is not None
     if not have_wb:
-        print("\n   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(黑盒只能答『记录有没有推进、时标对不对』, 答不了『写点判的是不是 0 点』)")
+        runlog.emit('text', "\n   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(黑盒只能答『记录有没有推进、时标对不对』, 答不了『写点判的是不是 0 点』)", channel='B')
 
     # ---- 拨钟到第一个日界的前一日 23:59:05 ----
     now_dt, now = _clock(ctx)
@@ -274,7 +276,7 @@ def part_day_frez(ctx):
         _stop_unproven(ctx, "表钟读不出来(%r) ⇒ 排不出边界日" % now)
     b1 = application.services_debug.frez_day.frez_day_boundary(now_dt, prd)
     tgt = application.services_debug.frez_day.frez_day_target(now_dt, b1)
-    print("\n[拨钟] 表钟=%s → 目标=%s(日界 = 绝对天数 %d, 整除 prd %d 天)" % (now, tgt, b1, prd))
+    runlog.emit('text', "\n[拨钟] 表钟=%s → 目标=%s(日界 = 绝对天数 %d, 整除 prd %d 天)" % (now, tgt, b1, prd), channel='B')
     app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt, chip='计量芯', timeout=WAIT))
 
     # ---- ①②③ 等自然跨日停在写库点; 同一趟在 断[A] 那一刻把正/反向有功最大需量注成非零(⑩ 的触发) ----
@@ -284,8 +286,8 @@ def part_day_frez(ctx):
     vw = {}          # 断[B] 那一停读到的一组量(没有会话时保持空 dict, ⑩ 要它)
     inj = None       # 第一次注入的返回(⑩ 凭 `injected` 认"字真写进去了")
     if have_wb:
-        print("\n[等] 自然分钟步进走到日界写库 + 注非零需量(断[A] %s → 注 %s → 断[B] %s, 至多 %.0fs) ..."
-              % (breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1)), "/".join(DMD_NAMES), breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1)), HIT_TIMEOUT))
+        runlog.emit('text', "\n[等] 自然分钟步进走到日界写库 + 注非零需量(断[A] %s → 注 %s → 断[B] %s, 至多 %.0fs) ..."
+              % (breakpoint.text(("prev", "Check_DayFrez", "Prep_ObjData", 1)), "/".join(DMD_NAMES), breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1)), HIT_TIMEOUT), channel='B')
         # ⚠ 这里用 `with_inject` 而不是 `_arm`+`_wait`: 注入只在**停住态**成立, 而 `wait_hit` 读完就
         #   放行 —— "停 断[A] → 写 需量 → 放行 → 停 断[B]" 这四步的时序只能由同一个原语管。
         #   注入点在 断[A] `:493`(`Prep_ObjData` 之前), 所以整趟写库都在它**之后**, 跨日那趟动的
@@ -301,7 +303,7 @@ def part_day_frez(ctx):
                "detail": "断[B] 命中 %s" % w_hit.where() if w_hit is not None
                          else "断[B] 没停到"}
         if inj.get("note"):
-            print("   注入: %s" % inj["note"])
+            runlog.emit('text', "   注入: %s" % inj["note"], channel='B')
         vg = (r_g or {}).get("vars") or {}
         vw = (r_w or {}).get("vars") or {}
         normal = application.services_debug.frez_common.st_int(vg.get("normal"))
@@ -309,13 +311,13 @@ def part_day_frez(ctx):
         frez_num = application.services_debug.frez_common.st_int(vw.get("frezNum"))
         prd_bp = application.services_debug.frez_common.st_field(vw.get("stInfo"), "u16Period")
         buff = gdb_bytes(vw.get("buff"))
-        print("   现场: %s / %s | normal=%s frezNum=%s over=%s days=%s stInfo.u16Period=%s buff=%s"
+        runlog.emit('text', "   现场: %s / %s | normal=%s frezNum=%s over=%s days=%s stInfo.u16Period=%s buff=%s"
               % ((r_g or {}).get("detail") or "断[A] 没停到",
                  (r_w or {}).get("detail") or "断[B] 没停到", normal, frez_num,
                  application.services_debug.frez_common.st_int(vg.get("over")), gdb_ints(vg.get("days")), prd_bp,
-                 " ".join("%02X" % x for x in buff[:6]) if buff else "读不到"))
+                 " ".join("%02X" % x for x in buff[:6]) if buff else "读不到"), channel='B')
     else:
-        print("\n[等] 无调试会话 ⇒ 写库点这一半不做(不假装等过)")
+        runlog.emit('text', "\n[等] 无调试会话 ⇒ 写库点这一半不做(不假装等过)", channel='B')
 
     # ---- ① 驱动源: 自然分钟步进 ⇒ normal == TRUE(0xAA = 170) ----
     # ⚠ `int` 不是 `bool`: 0 也是"读到了值", 拿 `if normal:` 判会把"读到 0"当成"没读到"。
@@ -367,9 +369,9 @@ def part_day_frez(ctx):
     # ⚠ 放行必须在 698/AA80 之前(`with_inject` 命中后自动放行, 上面那 SETTLE 已覆盖放行窗口)。
     dmd_stop = (vw or {}).get("g_MaxDemand")
     dmd_after = watch.watch_vars(ser, ["g_MaxDemand"], tag="4-4 需量").get("g_MaxDemand")
-    print("   [需量] g_MaxDemand 写库那一刻=%s 放行后=%s"
+    runlog.emit('text', "   [需量] g_MaxDemand 写库那一刻=%s 放行后=%s"
           % (" ".join("%02X" % x for x in dmd_stop) if dmd_stop else "读不到",
-             " ".join("%02X" % x for x in dmd_after) if dmd_after else "读不到"))
+             " ".join("%02X" % x for x in dmd_after) if dmd_after else "读不到"), channel='B')
     post = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
     want_ts = application.freezes.frez_expect_ts(buff)
     got_ts = (post or {}).get("ts")
@@ -384,8 +386,8 @@ def part_day_frez(ctx):
     # ---- ⑤ 非边界日的那些分钟里不落库(否定期望) ----
     if have_wb:
         c0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯', timeout=WAIT, quiet=True))
-        print("\n[等] 否定期望: %.0fs 窗口里 %s 不该命中(窗口比一个整分间隔长) ..."
-              % (NEG_WIN, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))))
+        runlog.emit('text', "\n[等] 否定期望: %.0fs 窗口里 %s 不该命中(窗口比一个整分间隔长) ..."
+              % (NEG_WIN, breakpoint.text(("prev", "Check_DayFrez", "Write_FrezData", 1))), channel='B')
         r5 = breakpoint.expect_no_hit(g, ("prev", "Check_DayFrez", "Write_FrezData", 1), NEG_WIN, vars=("frezNum", "i", "stInfo", "buff", "g_MaxDemand"),
                               label="4-4 非日界不落库(否定期望)",
                               falsify=application.services_debug.frez_day.DAYFREZ_FALSIFY["⑤"])
@@ -415,8 +417,8 @@ def part_day_frez(ctx):
         else:
             b2 = b1 + prd
             tgt2 = application.services_debug.frez_day.frez_day_target(d2, b2)
-            print("\n[拨钟] 第二个日界: 表钟=%s → 目标=%s(日界 绝对天数 %d = 上一个 + prd 天)"
-                  % (now2, tgt2, b2))
+            runlog.emit('text', "\n[拨钟] 第二个日界: 表钟=%s → 目标=%s(日界 绝对天数 %d = 上一个 + prd 天)"
+                  % (now2, tgt2, b2), channel='B')
             app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt2, chip='计量芯', timeout=WAIT))
             bp_g2, bp_w2 = _arm(ctx)
             r_g2, r_w2 = _wait(ctx, bp_g2, bp_w2, "4-4 第二个日界")
@@ -448,8 +450,8 @@ def part_day_frez(ctx):
         d_mid, now_mid = _clock(ctx)
         mid = None if d_mid is None else application.services_debug.frez_day.frez_midday_target(d_mid)
         if mid is not None:
-            print("\n[拨钟] 钉住 g_HisTime: 表钟=%s → 目标=%s(同一天内, 这一趟 day1 == day2 ⇒ 不写库)"
-                  % (now_mid, mid))
+            runlog.emit('text', "\n[拨钟] 钉住 g_HisTime: 表钟=%s → 目标=%s(同一天内, 这一趟 day1 == day2 ⇒ 不写库)"
+                  % (now_mid, mid), channel='B')
             app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), mid, chip='计量芯', timeout=WAIT))
         if SETTLE:
             time.sleep(SETTLE)
@@ -461,9 +463,9 @@ def part_day_frez(ctx):
             J.add(lbl_month, None, "同上 ⇒ 自然跨月那条造不出来",
                   crit="⑧", falsify=application.services_debug.frez_day.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
         else:
-            print("   g_HisTime 钉在 %s; 月末计划: 目标=%s 边界日=%d 补冻那天=%d 该补 %d 条(上限 %d, over=%s)"
+            runlog.emit('text', "   g_HisTime 钉在 %s; 月末计划: 目标=%s 边界日=%d 补冻那天=%d 该补 %d 条(上限 %d, over=%s)"
                   % (now3, plan["tgt"], plan["d1"], plan["trip_day"], plan["count"],
-                     ADD, plan["want_over"]))
+                     ADD, plan["want_over"]), channel='B')
             # ⚠ **先挂断点再拨钟** —— 那一趟是"拨完钟、下一个分钟步进就写"; 拨完再挂就漏掉了它,
             #   而漏掉的表现是"没命中"(与断点没挂上长得一样)。
             # 断电段要用"最新一条日冻结"当天做基准, 所以这 7 条落库前的条数先记一份基线
@@ -509,8 +511,8 @@ def part_day_frez(ctx):
                 J.add(lbl_month, None, "表钟读不出来或 24 个月内找不到下一个合适的月末 ⇒ 这一步没做成",
                       crit="⑧", falsify=application.services_debug.frez_day.DAYFREZ_FALSIFY["⑧"], obs=judge.DEBUG)
             else:
-                print("\n[拨钟] 下一个跨月窗口: 表钟=%s 目标=%s(55s 后自然跨到 %s)"
-                      % (now4, plan8["tgt"], application.services_debug.frez_day.frez_day_date(plan8["trip_day"])))
+                runlog.emit('text', "\n[拨钟] 下一个跨月窗口: 表钟=%s 目标=%s(55s 后自然跨到 %s)"
+                      % (now4, plan8["tgt"], application.services_debug.frez_day.frez_day_date(plan8["trip_day"])), channel='B')
                 # ⚠ 这一趟**只挂写点**(`with_gate=False`)—— 断[A] 那边挂了也没用(那趟早过了 :493)。
                 bp_g8, bp_w8 = _arm(ctx, with_gate=False)
                 app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), plan8['tgt'], chip='计量芯', timeout=WAIT))
@@ -586,7 +588,7 @@ def part_power_catchup(ctx):
     """
     J, ser = ctx.J, ctx.ser
     lbl = "⑬ 断电跨 %d 天再上电, 上电那一路补出来的条数一样是 %d" % (GAP_DAYS, ADD)
-    print("\n===== 4-4 断电补冻: 拨到「最新一条 + %d 天」→ 人工断电 ≥5s → 上电补冻 =====" % GAP_DAYS)
+    runlog.emit('text', "\n===== 4-4 断电补冻: 拨到「最新一条 + %d 天」→ 人工断电 ≥5s → 上电补冻 =====" % GAP_DAYS, channel='B')
     ctx.enter_factory()
     top = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
     try:
@@ -599,8 +601,8 @@ def part_power_catchup(ctx):
     n0 = commands.frez_area_count(ser, SUB)
     tgt = (top_dt + datetime.timedelta(days=GAP_DAYS)).strftime("%Y-%m-%d ") \
         + _defs_frez_day.DAYFREZ_MIDDAY_TOD
-    print("\n[拨钟] 最新一条 = %s; 目标 = %s(比它晚 %d 天) —— 拨完**立刻**按提示断电"
-          % (top_dt, tgt, GAP_DAYS))
+    runlog.emit('text', "\n[拨钟] 最新一条 = %s; 目标 = %s(比它晚 %d 天) —— 拨完**立刻**按提示断电"
+          % (top_dt, tgt, GAP_DAYS), channel='B')
     app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), tgt, chip='计量芯', timeout=WAIT))
     if not _wait_power_cycle(ser):
         J.add(lbl, None, "%.0f 秒内没等到「表消失又回来」⇒ 这一次没做成(不冒充重启过)" % POWER_WAIT,

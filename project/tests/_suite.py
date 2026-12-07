@@ -49,7 +49,7 @@ import subprocess
 import sys
 from common import runlog
 from common.cli import guard_argv
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 
 # ---- 仓根(向上找含 src/ 的那一级), **只用来定位文件** ----
 _p = os.path.dirname(os.path.abspath(__file__))
@@ -574,17 +574,17 @@ def report(compare=True):
         ok, bad = check_registry()
         if not ok:
             diff = len(bad)
-            print("!! 册子自检不过 —— 报表先照本文件那份打, 但**这些差异是真的**:")
+            runlog.emit('text', "!! 册子自检不过 —— 报表先照本文件那份打, 但**这些差异是真的**:", channel='B')
             for b in bad:
-                print("   · " + b)
-            print("   (`run` 也照旧拒跑 —— 它本来就拒)")
-            print()
+                runlog.emit('text', "   · " + b, channel='B')
+            runlog.emit('text', "   (`run` 也照旧拒跑 —— 它本来就拒)", channel='B')
+            runlog.emit('text', channel='B')
     rows = registry_rows()
-    print("== 册子报表: 在册 %d 项 | 日志夹 %s ==" % (len(rows), LOGDIR))
-    print()
-    print("  " + _w("编号", 6) + _w("子项", 34) + _w("脚本", 30) + _w("最新日志", 22)
-          + _w("判据", 18) + _w("真跑", 8) + "可跑性")
-    print("  " + "-" * 120)
+    runlog.emit('text', "== 册子报表: 在册 %d 项 | 日志夹 %s ==" % (len(rows), LOGDIR), channel='B')
+    runlog.emit('text', channel='B')
+    runlog.emit('text', "  " + _w("编号", 6) + _w("子项", 34) + _w("脚本", 30) + _w("最新日志", 22)
+          + _w("判据", 18) + _w("真跑", 8) + "可跑性", channel='B')
+    runlog.emit('text', "  " + "-" * 120, channel='B')
     for r in rows:
         f = r["fact"] or {}
         logname = os.path.basename(r["log"]) if r["log"] else "—(还没跑过)"
@@ -592,20 +592,20 @@ def report(compare=True):
         if f and "_error" not in f:
             n_sat, n_fail, n_un = (f["counts"]["满足"], f["counts"]["失败"], f["counts"]["未证"])
             crit = "满足 %d / 失败 %d / 未证 %d" % (n_sat, n_fail, n_un)
-        print("  " + _w(r["no"], 6) + _w(r["sub"], 34)
+        runlog.emit('text', "  " + _w(r["no"], 6) + _w(r["sub"], 34)
               + _w(r["script"] or "—", 30) + _w(logname, 22) + _w(crit, 18)
-              + _w(_real_cell(r["fact"]), 8) + r["kind"])
-    print()
+              + _w(_real_cell(r["fact"]), 8) + r["kind"], channel='B')
+    runlog.emit('text', channel='B')
     # 汇总: 按可跑性分组点名 —— 这几行才是"册子今天能替我干多少"的答案。
     from collections import Counter
     c = Counter(r["kind"] for r in rows)
-    print("  合计: " + "  ".join("%s %d" % (k, c[k]) for k in (AUTO, BENCH, DESTRUCT, TODO, NEVER)))
-    print("  「真跑」那列: 真跑=日志里有凭据说这一轮真开了硬件; 替身=自报不是实测;"
-          " 无凭据=读不到凭据(**判不出来, 不等于干跑**)")
+    runlog.emit('text', "  合计: " + "  ".join("%s %d" % (k, c[k]) for k in (AUTO, BENCH, DESTRUCT, TODO, NEVER)), channel='B')
+    runlog.emit('text', "  「真跑」那列: 真跑=日志里有凭据说这一轮真开了硬件; 替身=自报不是实测;"
+          " 无凭据=读不到凭据(**判不出来, 不等于干跑**)", channel='B')
     if OFF_REGISTRY:
-        print("  不在册(有意列出, 免得与'忘了它'分不开):")
+        runlog.emit('text', "  不在册(有意列出, 免得与'忘了它'分不开):", channel='B')
         for nm, why in OFF_REGISTRY:
-            print("     %-28s %s" % (nm, why))
+            runlog.emit('text', "     %-28s %s" % (nm, why), channel='B')
     return 1 if diff else 0
 
 
@@ -613,9 +613,9 @@ def show_list():
     """只列注册表(不读日志)。"""
     rows = registry_rows()
     for r in rows:
-        print("%-6s %-9s %-30s %s%s"
+        runlog.emit('text', "%-6s %-9s %-30s %s%s"
               % (r["no"], r["kind"], r["script"] or "—", r["sub"],
-                 ("   [" + r["note"] + "]") if r["note"] and r["kind"] != AUTO else ""))
+                 ("   [" + r["note"] + "]") if r["note"] and r["kind"] != AUTO else ""), channel='B')
     return 0
 
 
@@ -633,9 +633,9 @@ def _run_script(script):
 
 def _reset_bench(why):
     """让 `scripts/_restore_all.py` 收拾台面。**它自己会连 J-Link 与串口**, 故只在需要时调。"""
-    print("   ── 收拾台面(%s): python scripts/_restore_all.py" % why)
+    runlog.emit('text', "   ── 收拾台面(%s): python scripts/_restore_all.py" % why, channel='B')
     rc = subprocess.call([sys.executable, RESET_ALL], cwd=ROOT)
-    print("   ── 收拾台面的退出码: %d" % rc)
+    runlog.emit('text', "   ── 收拾台面的退出码: %d" % rc, channel='B')
     return rc
 
 
@@ -651,7 +651,7 @@ def run(ids, use_all=False, bench=False, lo=None, hi=None, explicit=()):
     picked = []
     for no in ids:
         if no not in reg:
-            print("!! 注册表里没有编号 %r" % no)
+            runlog.emit('text', "!! 注册表里没有编号 %r" % no, channel='B')
             return 2
         picked.append(no)
     if use_all:
@@ -664,21 +664,21 @@ def run(ids, use_all=False, bench=False, lo=None, hi=None, explicit=()):
     if lo or hi:
         picked = [no for no in picked if (not lo or no >= lo) and (not hi or no <= hi)]
     if not picked:
-        print("!! 一项都没选上。`run` 要点名编号, 或者给 --all(可再加 --bench)。")
+        runlog.emit('text', "!! 一项都没选上。`run` 要点名编号, 或者给 --all(可再加 --bench)。", channel='B')
         return 2
 
     # **跑之前先自检** —— 不过就一项都不跑。理由见 check_registry 的 docstring:
     # 在自检不过的清单上跑真表, 是"照着一份过期的清单动实表", 而这事不会有任何东西报错。
     ok, bad = check_registry()
     if not ok:
-        print("!! 册子自检不过 —— **一项都不跑**:")
+        runlog.emit('text', "!! 册子自检不过 —— **一项都不跑**:", channel='B')
         for b in bad:
-            print("   · " + b)
+            runlog.emit('text', "   · " + b, channel='B')
         return 2
 
     # 排好序、去重, 并逐项说清"这一项为什么被轮上/为什么被跳过"。
     picked = sorted(set(picked), key=lambda n: [int(x) for x in n.split("-")] if "-" in n else [int(n)])
-    print("== 册子轮询: %d 项 ==" % len(picked))
+    runlog.emit('text', "== 册子轮询: %d 项 ==" % len(picked), channel='B')
     to_run, skipped = [], []
     for no in picked:
         script = reg[no]["script"]
@@ -690,9 +690,9 @@ def run(ids, use_all=False, bench=False, lo=None, hi=None, explicit=()):
             continue
         to_run.append(no)
     for no, why in skipped:
-        print("   [跳过] %-6s %s" % (no, why))
+        runlog.emit('text', "   [跳过] %-6s %s" % (no, why), channel='B')
     if not to_run:
-        print("!! 选上的项一个都不能跑。")
+        runlog.emit('text', "!! 选上的项一个都不能跑。", channel='B')
         return 2
 
     results = []
@@ -701,18 +701,18 @@ def run(ids, use_all=False, bench=False, lo=None, hi=None, explicit=()):
             script, kind, sub = reg[no]["script"], reg[no]["kind"], reg[no]["sub"]
             if kind == DESTRUCT:
                 # 走到这里说明它是**点名**上来的(③ 保证 --all 不会把它带进来) —— 但话要说在跑之前。
-                print("\n" + "!" * 78)
-                print("!! %s 是**不可逆清零**(%s)。这条命令点了它的名 ⇒ 现在就跑它。" % (no, sub))
-                print("!! 跑完**清掉的东西回不来** —— 确认这是你要的。")
-                print("!" * 78)
-            print("\n" + "=" * 78)
-            print("== [%d/%d] %s %s | %s | %s"
-                  % (i, len(to_run), no, sub, kind, script))
-            print("=" * 78)
+                runlog.emit('text', "\n" + "!" * 78, channel='B')
+                runlog.emit('text', "!! %s 是**不可逆清零**(%s)。这条命令点了它的名 ⇒ 现在就跑它。" % (no, sub), channel='B')
+                runlog.emit('text', "!! 跑完**清掉的东西回不来** —— 确认这是你要的。", channel='B')
+                runlog.emit('text', "!" * 78, channel='B')
+            runlog.emit('text', "\n" + "=" * 78, channel='B')
+            runlog.emit('text', "== [%d/%d] %s %s | %s | %s"
+                  % (i, len(to_run), no, sub, kind, script), channel='B')
+            runlog.emit('text', "=" * 78, channel='B')
             rc = _run_script(script)
-            print("== [%d/%d] %s 退出码: %d ==" % (i, len(to_run), no, rc))
+            runlog.emit('text', "== [%d/%d] %s 退出码: %d ==" % (i, len(to_run), no, rc), channel='B')
             lg = latest_log(script)
-            print("== 这一项最新的日志: %s" % (os.path.basename(lg) if lg else "(没找到)"))
+            runlog.emit('text', "== 这一项最新的日志: %s" % (os.path.basename(lg) if lg else "(没找到)"), channel='B')
             results.append((no, rc))
             if no in LEAVES_BENCH:
                 _reset_bench("%s 跑完把台面留在厂内态" % no)
@@ -721,19 +721,19 @@ def run(ids, use_all=False, bench=False, lo=None, hi=None, explicit=()):
         # 理由见 `_restore_all.py` 的 6 步: 不收拾的话, 表钟停在改动过的时间、
         # 台面留在厂内态, 而**下一个跑的人看不出为什么**。
         if results:
-            print()
+            runlog.emit('text', channel='B')
             _reset_bench("本轮跑过 %d 项, 收尾" % len(results))
 
-    print("\n== 册子轮询结果 ==")
+    runlog.emit('text', "\n== 册子轮询结果 ==", channel='B')
     n_bad = 0
     for no, rc in results:
         # 退出码的说法与 `common.judge` 的契约一致(通过0/失败1/未定论2); 别的码是脚本自己炸了。
         word = {0: "通过", 1: "失败", 2: "未定论"}.get(rc, "异常退出(%d)" % rc)
         if rc != 0:
             n_bad += 1
-        print("   %-6s 退出码 %d  %s" % (no, rc, word))
-    print("   共 %d 项, 非 0 的 %d 项" % (len(results), n_bad))
-    print("   逐项的判据与证据在各自那份日志里(本册子不代写)。")
+        runlog.emit('text', "   %-6s 退出码 %d  %s" % (no, rc, word), channel='B')
+    runlog.emit('text', "   共 %d 项, 非 0 的 %d 项" % (len(results), n_bad), channel='B')
+    runlog.emit('text', "   逐项的判据与证据在各自那份日志里(本册子不代写)。", channel='B')
     return 1 if n_bad else 0
 
 
@@ -753,7 +753,7 @@ def main(argv=None):
         a = rest[i]
         if a in ("--from", "--to"):
             if i + 1 >= len(rest):
-                print("!! %s 后面要跟一个编号" % a)
+                runlog.emit('text', "!! %s 后面要跟一个编号" % a, channel='B')
                 return 2
             opts[a.lstrip("-")] = rest[i + 1]
             i += 2
@@ -772,7 +772,7 @@ def main(argv=None):
     if cmd == "run":
         return run(ids, use_all=bool(opts.get("all")), bench=bool(opts.get("bench")),
                    lo=opts.get("from"), hi=opts.get("to"), explicit=tuple(ids))
-    print("!! 认不得的命令 %r —— 只有 report / list / run" % cmd)
+    runlog.emit('text', "!! 认不得的命令 %r —— 只有 report / list / run" % cmd, channel='B')
     return 2
 
 
@@ -781,10 +781,10 @@ if __name__ == "__main__":
     # 各自的退出码、什么时候跑的"在 `log/` 里查得到, 而不是只在屏幕上滚过去。
     # ⚠ 落 `log/工具/` —— `log/` 根下那个名字空间只装**表应答过的子项跑次**(见 `log/README.md`
     #   与 `meterlib.transport.live_proof`), 册子这份是工具自己的输出, 不住那儿。
-    with runlog.run("suite", logdir=os.path.join(runlog.default_logdir(), "工具")) as _logpath:
+    with runlog.execute("suite", logdir=os.path.join(runlog.default_logdir(), "工具")) as _logpath:
         try:
             _rc = main()
         except SystemExit as e:                     # guard_argv 拦下来时走这条
             _rc = e.code if isinstance(e.code, int) else 2
-        print("== 册子的运行日志: %s" % _logpath)
+        runlog.emit('text', "== 册子的运行日志: %s" % _logpath, channel='B')
     raise SystemExit(_rc)

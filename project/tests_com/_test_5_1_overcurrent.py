@@ -7,23 +7,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
-from common.console import ensure_utf8_stdout
 from application import events, objects, operations
 from application.services import observe
 from application.meter import Meter
+from common import runlog
 
 
 def main():
-    ensure_utf8_stdout()
     with Meter() as meter:
         try:
             operations.require(observe(meter.enter_factory()))
-            print('过流配置：', observe(events.read_event_config(
-                meter, objects.EVENT_CODE_OVER_CURRENT, ('current_lower', 'delay'))), flush=True)
-            print('当前电流：', observe(operations.read_values(
-                meter, (objects.OAD_CURRENT,))), flush=True)
-            print('过流次数：', observe(events.read_event_count(
-                meter, objects.EVENT_CODE_OVER_CURRENT)), flush=True)
+            runlog.emit("text", '过流配置：', observe(events.read_event_config(
+                meter, objects.EVENT_CODE_OVER_CURRENT, ('current_lower', 'delay'))), flush=True, channel='B')
+            runlog.emit("text", '当前电流：', observe(operations.read_values(
+                meter, (objects.OAD_CURRENT,))), flush=True, channel='B')
+            runlog.emit("text", '过流次数：', observe(events.read_event_count(
+                meter, objects.EVENT_CODE_OVER_CURRENT)), flush=True, channel='B')
             # 与原5-1保持相同列选：序号、发生/结束时刻和对应电量。
             columns = ('20220200', '201E0200', '20200200',
                        '00102201', '00202201', '00302201', '00402201',
@@ -31,10 +30,17 @@ def main():
             result = observe(events.read_event_records(
                 meter, objects.EVENT_CODE_OVER_CURRENT, positions=10, columns=columns))
             for row in result['data']:
-                print('过流记录：', row, flush=True)
+                runlog.emit("text", '过流记录：', row, flush=True, channel='B')
         finally:
-            print('退出厂内：', observe(meter.exit_factory()), flush=True)
+            runlog.emit("text", '退出厂内：', observe(meter.exit_factory()), flush=True, channel='B')
+
+
+def _run(log):
+    runlog.emit("text", '详细日志：', log, flush=True, channel='B')
+    return main()
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(runlog.execute(
+        '5_1_overcurrent', _run,
+        logdir=str(Path(__file__).resolve().parent / 'log')) or 0)

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from application import operations
 from application.meter import Meter
-from application.result import announce, capture, save
+from application.result import announce, capture
 from common import runlog
 from application import services as flows
 
@@ -38,10 +38,11 @@ def main(argv=None):
     def step(name, value):
         row = dict(time=datetime.now().isoformat(), name=name, value=value)
         report['operations'].append(row)
-        save(output, report)
+        runlog.emit('result', data=report, channel='B')
         announce(row)
 
-    with runlog.run('5_16_neutral_current', logdir=str(output.parent)) as logpath:
+    with runlog.execute('5_16_neutral_current', logdir=str(output.parent),
+                    result_json=True, result_path=output) as logpath:
         report['log'] = logpath
         try:
             meter.open()
@@ -60,8 +61,8 @@ def main(argv=None):
                 step('退出厂内模式', capture(lambda: meter.exit_factory(timeout=args.timeout)))
             report['close'] = capture(meter.close)
             report['finished'] = datetime.now().isoformat()
-            save(output, report)
-            print(f'采集文件：{output}')
+            runlog.emit('result', data=report, channel='B')
+            runlog.emit("text", f'采集文件：{output}', channel='B')
     return 130 if error and error['type'] == 'KeyboardInterrupt' else (1 if error else 0)
 
 

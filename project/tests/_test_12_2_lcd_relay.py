@@ -53,7 +53,7 @@ import time
 from functools import partial
 from common import judge
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint

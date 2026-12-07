@@ -2,7 +2,7 @@
 """cli.py —— 顶层脚本的命令行入口守卫(纯 argv 处理, 与协议/画像/硬件全无关)
 
 为什么住在 common/ 而不是 meterlib:
-    它是**机制**(怎么判断参数认不认得), 毫无 645/698/AA80/画像成分 —— 与 console.py 同一性质。
+    它处理命令行参数，不依赖协议、表画像或硬件。
     原先长在 `application/services_debug/commands.py` 里, 后果是"不认表"的入口脚本想用这道判定, 就得 import commands,
     而 commands 顶部有 `from project import CURRENT as P` —— 为 20 行参数守卫把当前表的画像
     拖进一个**本该能指任何一块表**的探测脚本, 不值当(2026-09-10 实测: scripts/_init_meter.py 正是此例)。
@@ -27,6 +27,8 @@
 凡用 `_has(flag)` / 手写取参的脚本, 拼错一个字母就等于静默换行为。
 """
 
+
+from common import runlog
 
 def guard_argv(argv, allow=(), known=(), positional=False):
     """脚本入口守卫: 出现未识别参数 → 打印解释并 SystemExit(2)。
@@ -72,8 +74,8 @@ def guard_argv(argv, allow=(), known=(), positional=False):
         i += 1
     if not bad:
         return
-    print("!! 未识别参数: %s" % " ".join(bad))
-    print("   本脚本未实现这些开关 —— 它们会被 Python 静默忽略, 脚本【照常连真表发帧】!")
-    print("   确实要用 → 把开关补进本脚本入口的 guard_argv(allow=/known=); 要离线预演请用库的 dry:")
-    print("     python -m application.services_debug.catalog dry <帧id> / runcase <用例id> --dry")
+    runlog.emit('text', "!! 未识别参数: %s" % " ".join(bad), channel='A')
+    runlog.emit('text', "   本脚本未实现这些开关 —— 它们会被 Python 静默忽略, 脚本【照常连真表发帧】!", channel='A')
+    runlog.emit('text', "   确实要用 → 把开关补进本脚本入口的 guard_argv(allow=/known=); 要离线预演请用库的 dry:", channel='A')
+    runlog.emit('text', "     python -m application.services_debug.catalog dry <帧id> / runcase <用例id> --dry", channel='A')
     raise SystemExit(2)

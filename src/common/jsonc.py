@@ -24,6 +24,8 @@ import os
 __all__ = ["strip_comments", "loads", "load", "canon"]
 
 
+from common import runlog
+
 def canon(v):
     """字段值归一: **大小写 / 斜杠方向 / 尾分隔符都不算差异**, 供"声明的值 == JSONC 里的值"比较。
 
@@ -100,5 +102,5 @@ if __name__ == "__main__":
                  canon("E:/a/b") == canon("E:/a/b/")))
     _bad.append(("canon: 真的不同还是不同", canon("E:/a/b") != canon("E:/a/c")))
     for _lbl, _ok in _bad:
-        print("%-40s %s" % (_lbl, "OK" if _ok else "FAIL"))
+        runlog.emit('text', "%-40s %s" % (_lbl, "OK" if _ok else "FAIL"), channel='A')
     sys.exit(0 if all(o for _, o in _bad) else 1)

@@ -51,6 +51,8 @@ import os
 import re
 import sys
 
+from common import runlog
+
 from common import ctext
 
 
@@ -245,9 +247,9 @@ def summary(res):
 
 
 # ============================ 独立 CLI ============================
-# 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 迁自 meterlib)。
+# 控制台 UTF-8 编码统一由 common/runlog.py 提供。
 # 本包只依赖 common(不是 meterlib), 故可直接引 —— 原先各内联一份的理由(它住在协议层)已消失。
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 
 
 def main(argv=None):
@@ -267,29 +269,29 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     if not args.out:
-        print("!! 需要 --out —— 不给就不知道要索引哪些符号, 会把全工程标识符都收进来。"
-              "先 `python -m discover.elf <某表.out>` 看有哪些符号")
+        runlog.emit('text', "!! 需要 --out —— 不给就不知道要索引哪些符号, 会把全工程标识符都收进来。"
+              "先 `python -m discover.elf <某表.out>` 看有哪些符号", channel='B')
         return 2
     from discover import elf
     names = [b.name for b in elf.symbols(out=args.out, pattern=args.pattern or None)]
     if not names:
-        print("!! 那张 .out 里没有匹配的符号(检查 --out / 正则)")
+        runlog.emit('text', "!! 那张 .out 里没有匹配的符号(检查 --out / 正则)", channel='B')
         return 2
 
     r = index(args.src, names=names, ewp=args.ewp or None,
-              progress=lambda i, n, ap_: print("   [%d/%d] %s" % (i, n, os.path.basename(ap_))))
+              progress=lambda i, n, ap_: runlog.emit('text', "   [%d/%d] %s" % (i, n, os.path.basename(ap_)), channel='B'))
     if args.json:
         import json
-        print(json.dumps(r, ensure_ascii=False, indent=2))
+        runlog.emit('text', json.dumps(r, ensure_ascii=False, indent=2), channel='B')
         return 0
     tally, lines = summary(r)
-    print("== 源码足迹: %s ==" % r["root"])
-    print("   扫了 %d 个文件%s" % (len(r["files"]), "(.ewp 清单)" if r["ewp"] else "(扫目录)"))
+    runlog.emit('text', "== 源码足迹: %s ==" % r["root"], channel='B')
+    runlog.emit('text', "   扫了 %d 个文件%s" % (len(r["files"]), "(.ewp 清单)" if r["ewp"] else "(扫目录)"), channel='B')
     for ln in lines:
-        print(ln)
-    print("   -- %s --" % "  ".join("%s=%d" % (k, v) for k, v in sorted(tally.items())))
+        runlog.emit('text', ln, channel='B')
+    runlog.emit('text', "   -- %s --" % "  ".join("%s=%d" % (k, v) for k, v in sorted(tally.items())), channel='B')
     for c in r["caveats"]:
-        print("   ⚠ %s" % c)
+        runlog.emit('text', "   ⚠ %s" % c, channel='B')
     return 0
 
 

@@ -1,4 +1,5 @@
 """调试触发和观测结果整理。"""
+from common import runlog
 from swdbg import breakpoint
 
 def direct_trigger(bpno, fn, *a, **kw):
@@ -15,14 +16,14 @@ def report_trigger(tag, r, hit_expected=True):
     """输出一次断点观测，返回命中信息和变量值。"""
     hit, vals = r.get("hit"), r.get("vars") or {}
     if r.get("error") is not None:
-        print("   == 断点取证 %s: FAIL(触发动作自己报错: %s)" % (tag, r["error"]))
+        runlog.emit("text", "   == 断点取证 %s: FAIL(触发动作自己报错: %s)" % (tag, r["error"]), channel='A')
         return None, vals
     if hit is None:
-        print("   == 断点取证 %s: %s%s" % (tag, "TBD(没命中)" if hit_expected else "未命中(期望如此)",
-                                       "(触发线程仍在跑)" if r.get("trigger_alive") else ""))
+        runlog.emit("text", "   == 断点取证 %s: %s%s" % (tag, "TBD(没命中)" if hit_expected else "未命中(期望如此)",
+                                       "(触发线程仍在跑)" if r.get("trigger_alive") else ""), channel='A')
         return None, vals
     body = "  ".join("%s=%s" % (k, v if v is not None else "(该行读不到)") for k, v in vals.items())
-    print("   == 断点取证 %s: 命中 %s bkpt=%s  |  %s" % (tag, hit.where(), hit.bkptno, body))
+    runlog.emit("text", "   == 断点取证 %s: 命中 %s bkpt=%s  |  %s" % (tag, hit.where(), hit.bkptno, body), channel='A')
     return hit, vals
 
 def is_breakpoint(spec):

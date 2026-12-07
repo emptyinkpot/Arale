@@ -40,8 +40,8 @@ from common import cardslot
 # —— 于是 swdbg 静态上不依赖 machine(它只知道 common.machspec), 换机器只改这一处或调
 # set_default_source()/configure()。想彻底不带卡带跑(比如纯离线解析 .out), 调
 # set_default_source(None) 即可, 届时 require() 会给出清楚的报错。
-_SLOT = cardslot.Slot(("machine", "CURRENT"), label="装机卡带",
-                       howto="组合根要先调 `common.machspec.configure(machine.CURRENT)`")
+_SLOT = cardslot.Slot(("application.debug.config", "CONFIG"), label="白盒调试配置",
+                       howto="使用 `application.debug.config` 中的白盒调试配置")
 
 __all__ = ["configure", "current", "get", "need", "require", "ready", "has", "clear",
            "bootstrap", "set_default_source", "Proxy"]

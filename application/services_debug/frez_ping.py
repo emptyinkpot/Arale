@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_ping —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.snapdiff import snap_diff
 from meterlib.p698 import FREEZE_SUBCLASS_IMMEDIATE
 from application import objects as _objects698
@@ -17,7 +18,7 @@ PING_SETTLE = 4.0
 
 import time
 
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug.commands import read_freeze_row, send
 from application.services_debug.energy import _rec_bag, _rec_close
 from application.services_debug.frez_year import rec_advanced, rec_row_txt
@@ -75,7 +76,7 @@ def aa80_freeze_ping_criteria():
 
 def aa80_freeze_ping_intro():
     """第一步 · 开场: 本段在证什么 / 中间那一次是什么动作 —— 只打印, 不判。"""
-    print("\n===== AA80 冻结打点(4-1 佐证): 前快照 → 广播瞬时冻结 → 后快照 + 698 读回 =====")
+    runlog.emit("text", "\n===== AA80 冻结打点(4-1 佐证): 前快照 → 广播瞬时冻结 → 后快照 + 698 读回 =====", channel='A')
 
 
 
@@ -90,7 +91,7 @@ def _ping_blocks(blocks=None):
 def aa80_freeze_ping_pre(ser, blocks=None, *, subclass=FREEZE_SUBCLASS_IMMEDIATE, wait=4.0):
     """第二步 · 前快照 + 读回: AA80 直读冻结存储信息区, 再 698 读回最新一条。返回 `(pre, r_pre)`。"""
     blocks = _ping_blocks(blocks)
-    print("\n[1] 前快照 + 读回 ...")
+    runlog.emit("text", "\n[1] 前快照 + 读回 ...", channel='A')
     pre = watch.aa80_ram_snapshots(ser, blocks, tag="pre")
     r_pre = read_freeze_row(ser, subclass, 1, wait=wait)
     return pre, r_pre
@@ -100,9 +101,9 @@ def aa80_freeze_ping_pre(ser, blocks=None, *, subclass=FREEZE_SUBCLASS_IMMEDIATE
 
 def aa80_freeze_ping_broadcast(ser, *, frame=PING_FRAME, wait=4.0, settle=PING_SETTLE):
     """第三步 · 触发(**写动作**): 698 广播瞬时冻结 ⇒ 表里新增 1 条记录。"""
-    print("\n[2] 698 广播瞬时冻结(%s, **写动作**: 新增 1 条)" % frame)
+    runlog.emit("text", "\n[2] 698 广播瞬时冻结(%s, **写动作**: 新增 1 条)" % frame, channel='A')
     res = send(frame, ser_shared=ser, wait=wait)
-    print("   verdict=%s reason=%s" % (res.get("verdict"), res.get("reason", "")))
+    runlog.emit("text", "   verdict=%s reason=%s" % (res.get("verdict"), res.get("reason", "")), channel='A')
     if settle:
         time.sleep(settle)
     return res
@@ -112,7 +113,7 @@ def aa80_freeze_ping_broadcast(ser, *, frame=PING_FRAME, wait=4.0, settle=PING_S
 
 def aa80_freeze_ping_post(ser, blocks=None):
     """第四步 · 后快照: AA80 直读同一批块(与第二步那份逐块比)。"""
-    print("\n[3] 后快照 + diff ...")
+    runlog.emit("text", "\n[3] 后快照 + diff ...", channel='A')
     return watch.aa80_ram_snapshots(ser, _ping_blocks(blocks), tag="post")
 
 
@@ -120,7 +121,7 @@ def aa80_freeze_ping_post(ser, blocks=None):
 
 def aa80_freeze_ping_readback(ser, *, subclass=FREEZE_SUBCLASS_IMMEDIATE, wait=4.0):
     """第五步 · 再读回: 698 GetRequestRecord 读最新一条(与触发前那条对拍)。"""
-    print("\n[4] GetRequestRecord 子类 0x%02X 读回 ..." % subclass)
+    runlog.emit("text", "\n[4] GetRequestRecord 子类 0x%02X 读回 ..." % subclass, channel='A')
     return read_freeze_row(ser, subclass, 1, wait=wait)
 
 
@@ -140,7 +141,7 @@ def aa80_freeze_ping_diff(pre, post, blocks=None):
     chg = (True if changed else False) if both_read else None
     detail = ("有变化" if changed else "无变化(前后逐块比过)") if both_read \
         else "前后快照有块读不到(无应答) ⇒ 这一次没读到, 不是『没变化』"
-    print("   AA80 前后逐块比: %s" % detail)
+    runlog.emit("text", "   AA80 前后逐块比: %s" % detail, channel='A')
     add("① AA80 冻结存储信息区前后有字节变化", chg, detail,
         crit="①", falsify=_PING_FALSIFY["①"])
     return _rec_close(recs, why), chg
@@ -156,9 +157,9 @@ def aa80_freeze_ping_advanced(r_pre, r_post, chg=None):
     """
     recs, why, add = _rec_bag()
     adv = rec_advanced(r_pre, r_post)
-    print("      AA80 diff=%s; 协议 seq 前=%s 后=%s"
+    runlog.emit("text", "      AA80 diff=%s; 协议 seq 前=%s 后=%s"
           % (chg if chg is not None else "读不到",
-             (r_pre or {}).get("seq"), (r_post or {}).get("seq")))
+             (r_pre or {}).get("seq"), (r_post or {}).get("seq")), channel='A')
     add("② 698 瞬时冻结读回最新一条推进", adv,
         "前 %s → 后 %s" % (rec_row_txt(r_pre), rec_row_txt(r_post)),
         crit="②", falsify=_PING_FALSIFY["②"])

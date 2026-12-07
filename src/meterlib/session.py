@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """698事务：收发、请求应答匹配、分帧、分页和安全会话。"""
+from meterlib import frame as frame_types
 import threading
 import time
 import uuid
 from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime
-from common import profile, loglabel, events
+from common import profile, runlog
 from meterlib import transport, p698
 
 
@@ -167,12 +168,12 @@ class Session:
             if deadline is not None and time.monotonic() + gap >= deadline:
                 raise TimeoutError('等待帧间隔时事务预算耗尽')
             time.sleep(gap)
-        wire = loglabel.Frame(b'\xFE' * 4 + bytes(frame), loglabel.PROTO_698)
+        wire = frame_types.Frame(b'\xFE' * 4 + bytes(frame), frame_types.PROTO_698)
         context = self._log_context(chip)
         if context['transaction_id'] is None:
             context['transaction_id'] = uuid.uuid4().hex
         fields = dict(n=len(wire), hex=wire.hex(' ').upper())
-        events.emit('serial.tx.attempt', **context, **fields)
+        runlog.emit('serial.tx.attempt', **context, **fields, channel='A')
         trace = self._transaction_trace
         attempt = dict(wire=bytes(wire), completed=False)
         if trace is not None:
@@ -184,8 +185,8 @@ class Session:
         except Exception as exc:
             attempt.update(error=dict(type=type(exc).__name__, message=str(exc)),
                            written=getattr(exc, 'bytes_written', None))
-            events.emit('serial.tx.error', **context, **fields, error=attempt['error'],
-                        written=attempt['written'])
+            runlog.emit('serial.tx.error', **context, **fields, error=attempt['error'],
+                        written=attempt['written'], channel='A')
             raise
         written_at = time.monotonic()
         self._last_wire_end = written_at
@@ -197,9 +198,10 @@ class Session:
             self._last_wire_end = max(written_at, sent_at + len(wire) * bits / baud)
         attempt['completed'] = True
         attempt['written'] = len(wire)
-        events.emit('serial.tx', **context, **fields, state='written')
-        if not quiet:
-            print(loglabel.frame_line('发', wire, proto=loglabel.PROTO_698, peer=chip, what='事务收发'))
+        runlog.emit('serial.tx', **context, **fields, state='written',
+                    display=None if quiet else {'kind': 'frame', 'direction': '发',
+                    'frame': wire, 'protocol': frame_types.PROTO_698,
+                    'peer': chip, 'what': '事务收发'}, channel='A')
         if trace is not None:
             trace['tx_frames'].append(bytes(wire))
             trace['stage'] = 'receive' 
@@ -214,30 +216,32 @@ class Session:
                 try:
                     chunk = transport.read_bytes(self.require_open())
                 except Exception as exc:
-                    events.emit('serial.rx.error', **self._log_context(chip),
+                    runlog.emit('serial.rx.error', **self._log_context(chip),
                         partial_hex=bytes(self.buffer).hex().upper(),
-                        error=dict(type=type(exc).__name__, message=str(exc)))
+                        error=dict(type=type(exc).__name__, message=str(exc)), channel='A')
                     raise
                 self.buffer.extend(chunk)
                 if chunk and self._transaction_trace is not None:
                     self._transaction_trace['rx_chunks'].append(dict(data=bytes(chunk), monotonic=time.monotonic()))
                 if chunk:
                     self._last_wire_end = time.monotonic()
-                if chunk and events.enabled():
-                    events.emit('serial.rx', **self._log_context(chip), unit='chunk',
-                                n=len(chunk), hex=chunk.hex(' ').upper())
+                if chunk and runlog.enabled():
+                    runlog.emit('serial.rx', **self._log_context(chip), unit='chunk',
+                                n=len(chunk), hex=chunk.hex(' ').upper(), channel='A')
                 continue
-            if not quiet:
-                print(loglabel.frame_line('收', raw, proto=loglabel.PROTO_698, peer=chip, what='事务收发'))
+            runlog.emit('serial.rx.frame', **self._log_context(chip), n=len(raw),
+                        hex=raw.hex(' ').upper(), display=None if quiet else {
+                        'kind': 'frame', 'direction': '收', 'frame': raw,
+                        'protocol': frame_types.PROTO_698, 'peer': chip,
+                        'what': '事务收发'}, channel='A')
             if self._transaction_trace is not None:
                 self._transaction_trace['rx_frames'].append(bytes(raw))
-            events.emit('serial.rx.frame', **self._log_context(chip), n=len(raw), hex=raw.hex(' ').upper())
             decoded = self._accept_frame(raw, chip, quiet)
             if decoded is not None:
                 return decoded
-        events.emit('serial.rx.timeout', **self._log_context(chip),
+        runlog.emit('serial.rx.timeout', **self._log_context(chip),
                     partial_hex=bytes(self.buffer).hex().upper(),
-                    validation_errors=[dict(type=type(error).__name__, message=str(error)) for error in errors])
+                    validation_errors=[dict(type=type(error).__name__, message=str(error)) for error in errors], channel='A')
         if errors:
             raise p698.ProtocolError(f'收到损坏帧，未取得匹配应答: {errors[-1]}')
         raise p698.CommunicationError(f'{chip}超时，未收到匹配应答')
@@ -493,8 +497,8 @@ class Session:
                 started=time.monotonic(), timeout=timeout,
                 initial_buffer=bytes(self.buffer))
             self._transaction_trace = trace
-            events.emit('transaction.begin', **self._log_context(chip), timeout=timeout,
-                        request_hex=bytes(request).hex().upper())
+            runlog.emit('transaction.begin', **self._log_context(chip), timeout=timeout,
+                        request_hex=bytes(request).hex().upper(), channel='A')
             try:
                 response = self._exchange_transaction(request,chip,timeout,quiet)
                 trace['stage'] = 'response'
@@ -511,10 +515,10 @@ class Session:
             finally:
                 trace['partial_buffer'] = bytes(self.buffer)
                 trace['elapsed'] = time.monotonic()-trace['started']
-                events.emit('transaction.error' if 'error' in trace else 'transaction.complete',
+                runlog.emit('transaction.error' if 'error' in trace else 'transaction.complete',
                     **self._log_context(chip), elapsed=trace['elapsed'], stage=trace['stage'],
                     error=trace.get('error'), partial_hex=trace['partial_buffer'].hex().upper(),
-                    received_bytes=sum(len(chunk['data']) for chunk in trace['rx_chunks']))
+                    received_bytes=sum(len(chunk['data']) for chunk in trace['rx_chunks']), channel='A')
                 self._transaction_trace = None
 
     def _exchange_transaction(self, request, chip='管理芯', timeout=3.0, quiet=False):
@@ -533,8 +537,8 @@ class Session:
                 self._transaction_trace['request_context'] = dict(
                     service=description['service_code'], service_kind=description['kind'],
                     objects=objects, address=address.hex().upper(), piid=self._piid)
-                events.emit('transaction.request', **self._log_context(chip),
-                            request_hex=bytes(request).hex().upper())
+                runlog.emit('transaction.request', **self._log_context(chip),
+                            request_hex=bytes(request).hex().upper(), channel='A')
             piid = self._piid
             if p698.decode_address(address)['address_type'] in (2, 3):
                 raise p698.ProtocolError('组播、广播无需应答，使用send发送')
@@ -585,13 +589,17 @@ class Session:
                     block += 1
                     response = self._response(address, service, 5, piid, deadline, chip, quiet, errors, description, security)
                     if response['service_code'] == 0xEE:
-                        raise p698.ReadError(p698.dar_reason(response['dar']), response['dar'])
-                merged['time_tag'] = response['time_tag']
-                if kind == 3:
-                    if len(merged['records']) != 1:
-                        raise p698.ProtocolError('单项记录请求返回多个记录对象')
-                    merged.update(merged['records'][0])
-                response = dict(p698.decode_response(p698.encode_response(merged)), frame=response['frame'], pages=pages)
+                        pages.append(dict(response))
+                        break
+                if response['service_code'] == 0xEE:
+                    response['pages'] = pages[:]
+                else:
+                    merged['time_tag'] = response['time_tag']
+                    if kind == 3:
+                        if len(merged['records']) != 1:
+                            raise p698.ProtocolError('单项记录请求返回多个记录对象')
+                        merged.update(merged['records'][0])
+                    response = dict(p698.decode_response(p698.encode_response(merged)), frame=response['frame'], pages=pages)
             self._validate_result(description, response)
             if pages and security is not None:
                 response['security_pages'] = [page['security'] for page in pages]
@@ -671,8 +679,8 @@ class Session:
         if self.security is not None and self.security.provider is not None:
             connection = self.security.connect_request(connection)
             authentication = connection.get('authentication', (0, None))[0]
-        response = self.exchange(p698.encode_request('connect', 0, connection=connection), chip, timeout, quiet)
-        if response['service_code'] == 0xEE or response['result']:
+        response = self._service_result(p698.encode_request('connect', 0, connection=connection), chip, timeout, quiet)
+        if response['result']:
             raise p698.SecurityError(f'应用连接被拒绝: {response.get("error", response.get("result"))}')
         if authentication in (2, 3):
             if self.security is None:
@@ -685,7 +693,7 @@ class Session:
 
 
     def release(self, chip='管理芯', timeout=3.0, quiet=False):
-        response = self.exchange(p698.encode_request('release', 0), chip, timeout, quiet)
+        response = self._service_result(p698.encode_request('release', 0), chip, timeout, quiet)
         if response.get('result') != 0:
             raise p698.ProtocolError('应用连接释放失败')
         if self.security is not None:
@@ -739,8 +747,15 @@ class Session:
             return response
 
 
+    def _service_result(self, request, chip, timeout, quiet):
+        response = self.exchange(request, chip, timeout, quiet)
+        if response['service_code'] == p698.C_ErrorResponse:
+            raise p698.ResponseError(response)
+        return response
+
+
     def read_md5(self, oad, chip='管理芯', timeout=3.0, quiet=False):
-        result = self.exchange(p698.encode_request('read_md5', 0, oad), chip, timeout, quiet)
+        result = self._service_result(p698.encode_request('read_md5', 0, oad), chip, timeout, quiet)
         if 'dar' in result:
             raise p698.ReadError(p698.dar_reason(result['dar']), result['dar'])
         return result['md5']
@@ -756,17 +771,13 @@ class Session:
         operation = 'proxy_' + operation
         if compact:
             operation = 'compact_' + operation
-        result = self.exchange(p698.encode_request(operation, 0, proxy=parameters), chip, timeout, quiet)
-        if result['service_code'] == 0xEE:
-            raise p698.ReadError(p698.dar_reason(result['dar']), result['dar'])
+        result = self._service_result(p698.encode_request(operation, 0, proxy=parameters), chip, timeout, quiet)
         return result if compact else result['proxy']
 
 
     def read(self, oad, chip='管理芯', timeout=3.0, quiet=False, *, compact=False):
         key = p698.oad_bytes(oad).hex().upper()
-        response = self.exchange(p698.encode_request('compact_read' if compact else 'read',0,key),chip,timeout,quiet)
-        if response['service'] == 'ErrorResponse':
-            raise p698.ReadError(p698.dar_reason(response['dar']),response['dar'])
+        response = self._service_result(p698.encode_request('compact_read' if compact else 'read',0,key),chip,timeout,quiet)
         value = response['values'][key]
         if isinstance(value,p698.ReadError):
             raise value
@@ -777,21 +788,19 @@ class Session:
         keys = list(dict.fromkeys(p698.oad_bytes(oad).hex().upper() for oad in oads))
         values = {}
         for start in range(0,len(keys),16):
-            response = self.exchange(p698.encode_request('compact_read_batch' if compact else 'read_batch',0,oads=keys[start:start+16]),chip,timeout,quiet)
-            if response['service'] == 'ErrorResponse':
-                raise p698.ReadError(p698.dar_reason(response['dar']),response['dar'])
+            response = self._service_result(p698.encode_request('compact_read_batch' if compact else 'read_batch',0,oads=keys[start:start+16]),chip,timeout,quiet)
             values.update(response['values'])
         return values
 
 
     def write(self, oad, value, type_tag=None, chip='管理芯', timeout=3.0, quiet=False, *, compact=False):
         item = (type_tag,value) if type_tag is not None else value
-        return self.exchange(p698.encode_request('compact_write' if compact else 'write',0,oad,value=item),chip,timeout,quiet)['dar']
+        return self._service_result(p698.encode_request('compact_write' if compact else 'write',0,oad,value=item),chip,timeout,quiet)['dar']
 
 
     def action(self, omd, params=None, type_tag=None, chip='管理芯', timeout=3.0, quiet=False, timetag=None):
         item = (type_tag,params) if type_tag is not None else params
-        return self.exchange(p698.encode_request('action',0,omd,value=item,timetag=timetag),chip,timeout,quiet)['dar']
+        return self._service_result(p698.encode_request('action',0,omd,value=item,timetag=timetag),chip,timeout,quiet)['dar']
 
 
     def write_batch(self, items, chip='管理芯', timeout=3.0, quiet=False, *, compact=False):
@@ -813,14 +822,14 @@ class Session:
     def read_records(self, oad, rsd=(0,None), rcsd=(), chip='管理芯', timeout=3.0, quiet=False, *, compact=False):
         if compact and not rcsd:
             rcsd = self.read_records(oad, rsd, (), chip, timeout, quiet)['csds']
-        result = self.exchange(p698.encode_request('compact_read_record' if compact else 'read_record',0,oad,rsd=rsd,rcsd=rcsd),chip,timeout,quiet)
+        result = self._service_result(p698.encode_request('compact_read_record' if compact else 'read_record',0,oad,rsd=rsd,rcsd=rcsd),chip,timeout,quiet)
         if 'dar' in result:
             raise p698.ReadError(p698.dar_reason(result['dar']),result['dar'])
         return result
 
 
     def read_record_batch(self, items, chip='管理芯', timeout=3.0, quiet=False):
-        result = self.exchange(p698.encode_request('read_record_batch',0,items=items),chip,timeout,quiet)
+        result = self._service_result(p698.encode_request('read_record_batch',0,items=items),chip,timeout,quiet)
         if 'dar' in result:
             raise p698.ReadError(p698.dar_reason(result['dar']),result['dar'])
         return result['records']
@@ -830,7 +839,7 @@ class Session:
 def _probe_clock(ser):
     """选口时用协议读钟确认目标，保存同一接收缓冲。"""
     try:
-        tag, stamp = Session.attach(ser).read('40000200', chip='管理芯', timeout=transport._HANDSHAKE_TIMEOUT)
+        tag, stamp = Session.attach(ser).read('40000200', chip='管理芯', timeout=transport._HANDSHAKE_TIMEOUT, quiet=True)
         if tag != 0x1C or not isinstance(stamp, str):
             raise p698.ProtocolError('管理芯时钟数据类型错误')
         return True, f'应答表钟={stamp}'

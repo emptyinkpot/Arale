@@ -10,6 +10,9 @@ from .rates import snapshot_rate_config, activate_day_tables, activate_zone_tabl
 from .clearing import collect_clear_evidence
 from .events import read_neutral_current_evidence
 from .parameters import read_di, write_di, read_settlement_day, write_settlement_day
+from .bluetooth import (read_bluetooth_state, configure_bluetooth,
+                        collect_bluetooth_communication, collect_bluetooth_switch,
+                        collect_bluetooth_pulse, restore_bluetooth_config)
 
 __all__ = [
     'observe', 'read_timetag', 'snapshot_state', 'save_state', 'load_state', 'parameter', 'restore_state',
@@ -19,4 +22,6 @@ __all__ = [
     'snapshot_rate_config', 'activate_day_tables', 'activate_zone_table', 'restore_rate_config',
     'collect_clear_evidence', 'read_neutral_current_evidence',
     'read_di', 'write_di', 'read_settlement_day', 'write_settlement_day',
+    'read_bluetooth_state', 'configure_bluetooth', 'collect_bluetooth_communication',
+    'collect_bluetooth_switch', 'collect_bluetooth_pulse', 'restore_bluetooth_config',
 ]

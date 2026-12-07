@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_immed —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from meterlib.p698 import encode_request
 
 from application.meter import Meter
@@ -76,28 +77,28 @@ def immed_frez_snapshot(ser, tag="", oads=IMMED_FREZ_ENE_OADS, pos=1, chip=None,
     ⚠ 本台 0 负载: 两侧多半都是 0 ⇒ 这一条分开的是「写进去了」与「写进去的不是当前读数」,
       分不开「0 是真的」与「空快照恰好也是 0」(同 4-4⑨ 那条的台面限制, 证据里照实写)。
     """
-    print("\n   数值判据(瞬时冻结 pos%d 记录电量整列 == 当前电能量对象) [%s] ..."
-          % (pos, tag or "untagged"))
+    runlog.emit("text", "\n   数值判据(瞬时冻结 pos%d 记录电量整列 == 当前电能量对象) [%s] ..."
+          % (pos, tag or "untagged"), channel='A')
     rec = Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{IMMED_FREZ_SUB:02X}0200', pos=pos, rcsd=rcsd(*oads)), chip=chip, timeout=wait)['apdu']
     if not rec:
-        print("   !! 记录第 %d 条一个字都没回来 ⇒ 对拍做不成" % pos)
+        runlog.emit("text", "   !! 记录第 %d 条一个字都没回来 ⇒ 对拍做不成" % pos, channel='A')
         return None, "记录第 %d 条一个字都没回来 ⇒ 这一次没做成" % pos
     if rec[:2] != b"\x85\x03":
-        print("   !! 记录第 %d 条的应答是 %s, 不是 85 03(记录应答) ⇒ 这一次没读成记录行"
-              % (pos, rec[:2].hex(" ").upper()))
+        runlog.emit("text", "   !! 记录第 %d 条的应答是 %s, 不是 85 03(记录应答) ⇒ 这一次没读成记录行"
+              % (pos, rec[:2].hex(" ").upper()), channel='A')
         return False, "记录第 %d 条的应答是 %s, 不是 85 03" % (pos, rec[:2].hex(" ").upper())
     cols = record_energy_cols(rec, len(oads))
     if not cols:
-        print("   !! 记录第 %d 条读回无行(ud 空 / 无 1C / 列界的 01 05 不够 %d 个) ⇒ 对拍做不成"
-              % (pos, len(oads)))
+        runlog.emit("text", "   !! 记录第 %d 条读回无行(ud 空 / 无 1C / 列界的 01 05 不够 %d 个) ⇒ 对拍做不成"
+              % (pos, len(oads)), channel='A')
         return None, "记录第 %d 条读回无行 ⇒ 这一次没做成" % pos
     bad = []
     for oad, got in zip(oads, cols):
         cur = energy_ele_of(Meter.attach(ser).exchange(encode_request('read', 0, oad), chip=chip, timeout=wait)['apdu'])
         if cur is None:
-            print("   !! OAD %s 的当前读数读不出元素 ⇒ 对拍做不成" % oad)
+            runlog.emit("text", "   !! OAD %s 的当前读数读不出元素 ⇒ 对拍做不成" % oad, channel='A')
             return None, "OAD %s 的当前读数读不出元素 ⇒ 这一次没做成" % oad
-        print("   %s %s" % (oad, got.hex(" ").upper()))
+        runlog.emit("text", "   %s %s" % (oad, got.hex(" ").upper()), channel='A')
         if cur != got:
             bad.append(oad)
     if bad:

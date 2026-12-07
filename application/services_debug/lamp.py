@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """lamp —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from swdbg import breakpoint
 from meterlib.p698 import encode_frame, encode_request
 
@@ -66,7 +67,7 @@ def lamp_wake_criteria():
 def _send_clock_698_lamp(ser, frame, oad, wait=2.0):
     """8-7 的触发动作: 把这帧发出去并收应答(由 `with_trigger` 放在**后台线程**里跑)。
 
-    ⚠ 功能名里**不写协议词** —— "[698]" 那一格是帧自己的属性(`loglabel.Frame`), 再写一遍
+    ⚠ 功能名里**不写协议词** —— "[698]" 那一格是帧自己的属性(`frame_types.Frame`), 再写一遍
       就是两条通道说同一件事(`_check_loghead` 判据③)。
     """
     return exchange_bytes(ser, frame, wait=wait, tag='lamp_698', what='读表钟 OAD %s(8-7 通信唤醒触发帧)' % oad)
@@ -115,11 +116,11 @@ JOIN_EXTRA = 8.0        # 触发那个后台线程的收尾余量(秒)
 def lamp_intro(have_sess):
     """第一步 · 开场: 发哪条口、触发帧长什么样、本次有没有断点会话 —— 只打印, 不判。"""
     frame = encode_frame(encode_request('read', 3, DISP_OAD))
-    print("\n== 8-7 通信唤醒点亮背光 (蓝牙口发 698 读表钟 / 停 DLT698Link.c:324 / 回读 u32LampTicker) ==")
-    print("   发帧走 %s 口, 触发帧 %d 字节: %s"
-          % (_disp_port_name(DISP_PORT_BLE), len(frame), bytes(frame).hex(" ").upper()))
+    runlog.emit("text", "\n== 8-7 通信唤醒点亮背光 (蓝牙口发 698 读表钟 / 停 DLT698Link.c:324 / 回读 u32LampTicker) ==", channel='A')
+    runlog.emit("text", "   发帧走 %s 口, 触发帧 %d 字节: %s"
+          % (_disp_port_name(DISP_PORT_BLE), len(frame), bytes(frame).hex(" ").upper()), channel='A')
     if not have_sess:
-        print("   !! 本次没有断点会话(没接 J-Link) ⇒ 判①②③④⑤ 没做成; 本次范围 = 无白盒通路")
+        runlog.emit("text", "   !! 本次没有断点会话(没接 J-Link) ⇒ 判①②③④⑤ 没做成; 本次范围 = 无白盒通路", channel='A')
 
 
 
@@ -132,11 +133,11 @@ def lamp_read_base(sess):
     """
     base = _lamp_stop_read(sess, LAMP_BASE_KEYS)
     if base is None:
-        print("   [白盒] 基线那一次回读没做成(叫停/读那一步抛了)")
+        runlog.emit("text", "   [白盒] 基线那一次回读没做成(叫停/读那一步抛了)", channel='A')
         return None
-    print("   [白盒] 基线: %s=%s | %s=%s | %s=%s"
+    runlog.emit("text", "   [白盒] 基线: %s=%s | %s=%s | %s=%s"
           % (LAMP_TICK, base.get(LAMP_TICK), DISP_STAT, base.get(DISP_STAT),
-             DISP_SLCT, base.get(DISP_SLCT)))
+             DISP_SLCT, base.get(DISP_SLCT)), channel='A')
     return {"tick": kwh_num(base.get(LAMP_TICK)),
             "stat": (base.get(DISP_STAT) or "").strip() or None,
             "slct": kwh_num(base.get(DISP_SLCT))}
@@ -156,7 +157,7 @@ def lamp_trigger_post(sess, link, bp_post, *, oad=DISP_OAD, port=DISP_PORT_BLE,
                            _join=join, _vars=("port",),
                            _pair_name="8-7 通信唤醒触发帧 698 读表钟")
     if r1.get("error") is not None:
-        print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r1.get("error"))
+        runlog.emit("text", "   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r1.get("error"), channel='A')
     return r1
 
 
@@ -169,7 +170,7 @@ def lamp_judge_post(r1, bp_post, port=DISP_PORT_BLE, timeout=HIT_WAIT):
     _f1 = ("蓝牙帧没走到 698 分析口 ⇒ 断点不命中; 端口索引串了 ⇒ port 不是 %d" % port)
     if got_port is None:
         return None, "停住了但入参 port 没读到 ⇒ 本次没做成"
-    print("   [白盒] 断[A] 停在 %s | port=%s" % (h1.where(), v1.get("port")))
+    runlog.emit("text", "   [白盒] 断[A] 停在 %s | port=%s" % (h1.where(), v1.get("port")), channel='A')
     return got_port == port, \
         "%s 在 %.1fs 内命中(停在 %s); 停住时 port=%d(发帧走的填的是 %s) ⇒ %s" % (
             breakpoint.text(bp_post), timeout, h1.where(), got_port, _disp_port_name(port),
@@ -187,10 +188,10 @@ def lamp_read_after_wake(sess):
     time.sleep(LIGHT_WAIT)
     mid = _lamp_stop_read(sess, (LAMP_TICK, DISP_STAT))
     if mid is None:
-        print("   [白盒] 放行后 %.1f s 那一次回读没做成" % LIGHT_WAIT)
+        runlog.emit("text", "   [白盒] 放行后 %.1f s 那一次回读没做成" % LIGHT_WAIT, channel='A')
         return None
-    print("   [白盒] 放行后 %.1f s: %s=%s | %s=%s"
-          % (LIGHT_WAIT, LAMP_TICK, mid.get(LAMP_TICK), DISP_STAT, mid.get(DISP_STAT)))
+    runlog.emit("text", "   [白盒] 放行后 %.1f s: %s=%s | %s=%s"
+          % (LIGHT_WAIT, LAMP_TICK, mid.get(LAMP_TICK), DISP_STAT, mid.get(DISP_STAT)), channel='A')
     return {"tick": kwh_num(mid.get(LAMP_TICK)),
             "stat": ((mid.get(DISP_STAT) or "").strip() or None)}
 
@@ -251,9 +252,9 @@ def lamp_read_tick(sess):
     """第五步 · 等到时候叫停回读一次 `u32LampTicker` → int 或 None(那一次读没做成)。"""
     end = _lamp_stop_read(sess, (LAMP_TICK,))
     if end is None:
-        print("   [白盒] 到时那一次回读没做成")
+        runlog.emit("text", "   [白盒] 到时那一次回读没做成", channel='A')
         return None
-    print("   [白盒] 到时回读: %s=%s" % (LAMP_TICK, end.get(LAMP_TICK)))
+    runlog.emit("text", "   [白盒] 到时回读: %s=%s" % (LAMP_TICK, end.get(LAMP_TICK)), channel='A')
     return kwh_num(end.get(LAMP_TICK))
 
 

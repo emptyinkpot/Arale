@@ -20,6 +20,8 @@
  同一停点脚本**已经在读它**(第 122 行读到 `buff[0..5]` 的时标) —— 同一 PC 上同一 location,
  不是空洞区间。画像登记的那些是**当前**值, 不是写库那一刻的值, 替不了这一份。
 """
+from common import runlog
+
 from common.gdbvalue import gdb_bytes
 from meterlib.p698 import encode_request
 
@@ -108,12 +110,12 @@ def _body_match(ser, body, pos=1, oads=None, wait=WAIT):
       分不开「0 真的」与「空快照恰好也是 0」(同 4-1 ② 那条台面限制)。
     """
     oads = oads or application.services_debug.frez_immed.IMMED_FREZ_ENE_OADS
-    print("\n   数值判据(瞬时冻结 pos%d 记录里那几列 == 写库那一刻 buff[6:]) [4-1] ..." % pos)
+    runlog.emit('text', "\n   数值判据(瞬时冻结 pos%d 记录里那几列 == 写库那一刻 buff[6:]) [4-1] ..." % pos, channel='B')
     off, step = application.services_debug.frez_common.FREZ_BODY_OBJ_OFF, FREZ_BODY_ENE_STEP
     last = off + step * (len(oads) - 1)
     if not body or len(body) <= last:
-        print("   !! 写库那一刻的 buff 只读回 %d 字节, 连第 %d 个电能量对象的起点(第 %d 字节)都不到 ⇒ 这一半没做成"
-              % (len(body or b""), len(oads), last))
+        runlog.emit('text', "   !! 写库那一刻的 buff 只读回 %d 字节, 连第 %d 个电能量对象的起点(第 %d 字节)都不到 ⇒ 这一半没做成"
+              % (len(body or b""), len(oads), last), channel='B')
         return None, ("写库那一刻的 buff 只读回 %d 字节 ≤ 第 %d 字节(最后一个电能量对象的起点) ⇒ 这一半没做成"
                       % (len(body or b""), last))
     rec = Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{SUB:02X}0200', pos=pos, rcsd=commands.rcsd(commands.FREEZE_RECORD_SEQ_OAD, commands.FREEZE_RECORD_TIME_OAD, *oads)), chip='管理芯', timeout=wait)['apdu']
@@ -135,7 +137,7 @@ def _body_match(ser, body, pos=1, oads=None, wait=WAIT):
                               "little") for j in range(n)]
         exp = [application.services_debug.energy.kwh_to_698val(x, oad) for x in raw]
         got = [v for _lead, v in par["slots"]]
-        print("   %s 那一刻 buff[%d:] 的 %d 项原始计数 %s → 应 %s | 记录 %s" % (oad, base, n, raw, exp, got))
+        runlog.emit('text', "   %s 那一刻 buff[%d:] 的 %d 项原始计数 %s → 应 %s | 记录 %s" % (oad, base, n, raw, exp, got), channel='B')
         if any(e is None for e in exp):
             skipped.append(oad)              # 该 OAD 没登记去路换算 ⇒ 拒算(不是"通过")
         elif exp != got:
@@ -155,7 +157,7 @@ def part_immed_frez(ctx):
     ⚠ 探针那一次读排在开会话**之前** —— 探针与 gdb 会话抢同一支 J-Link, 用完即关(`with Probe()`)。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n===== 4-1 瞬时冻结: 探针读对象表 → 4 次触发(每次停写库点)→ 698 读回 =====")
+    runlog.emit('text', "\n===== 4-1 瞬时冻结: 探针读对象表 → 4 次触发(每次停写库点)→ 698 读回 =====", channel='B')
 
     # ---- ② 冻结对象表第 0 行(FLASH 常量表, 探针按符号地址读; 不停核) ----
     fb = so = None
@@ -165,7 +167,7 @@ def part_immed_frez(ctx):
                 fb = pb.read_symbol('TAB_FrezObj', CURRENT.OUT_PATH)
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
-            print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
+            runlog.emit('text', "   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc, channel='B')
     rows0 = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
     ok2, why2 = application.services_debug.frez_obj.freobj_check(rows0, OBJ_ROW, tag="4-1 瞬时冻结行")
     J.add("② TAB_FrezObj 第 0 行翻出的 OAD == 规范要的 8 个电能量 + 有功/无功功率(共 10 项)",
@@ -176,7 +178,7 @@ def part_immed_frez(ctx):
     # ---- 前置 · 进厂内(记录读回受安全判定管)+ 现最新一条(基线) ----
     ctx.enter_factory()
     pre = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
-    print("   基线: 瞬时冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.services_debug.frez_year.rec_row_txt(pre)))
+    runlog.emit('text', "   基线: 瞬时冻结(子类 0x%02X) 最新一条 = %s" % (SUB, application.services_debug.frez_year.rec_row_txt(pre)), channel='B')
     if pre.get("answered") is False:
         _stop_unproven(ctx, "读记录一个字都没回来(串口/Link 断了) ⇒ 后面三次触发也无从核对")
 
@@ -187,8 +189,8 @@ def part_immed_frez(ctx):
     g = ctx.g
     have_wb = g is not None
     if not have_wb:
-        print("\n   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(黑盒只能答『记录有没有推进、时标对不对』, 答不了『停的是写库点、写的是瞬时冻结』)")
+        runlog.emit('text', "\n   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(黑盒只能答『记录有没有推进、时标对不对』, 答不了『停的是写库点、写的是瞬时冻结』)", channel='B')
 
     # ---- 四次触发: 每次都由断点取证, 每次之后读回 pos1 ----
     stamp = None            # 第 1 次停在写库点时 `buff[0..5]`(那一条落库的时标)
@@ -196,29 +198,29 @@ def part_immed_frez(ctx):
     rows = []               # 每次触发之后 pos1 的读数(序号/时标)
     body = None             # 第 1 次停在写库点时**整条** `buff`(电量字节自 buff[6] 起; ③c 的对照物)
     for i in range(1, N_SEND + 1):
-        print("\n[触发 %d/%d] 698 请求动作瞬时冻结(OMD 50 00 03 00, 广播) ..." % (i, N_SEND))
+        runlog.emit('text', "\n[触发 %d/%d] 698 请求动作瞬时冻结(OMD 50 00 03 00, 广播) ..." % (i, N_SEND), channel='B')
         if have_wb:
             r = g.with_trigger(("prev", "Save_FrezData", "Write_FrezData", 1), commands.send, "698.action.freeze.immed",
                                ser_shared=ser, wait=WAIT, timeout=HIT_TIMEOUT,
                                _vars=("idFrez", "buff"), _pair_name="4-1 第%d次瞬时冻结" % i)
             v = (r or {}).get("vars") or {}
             hit = (r or {}).get("hit")
-            print("   停写库点: %s" % ("命中 @%s" % hit.addr if hit is not None else "没停到"))
+            runlog.emit('text', "   停写库点: %s" % ("命中 @%s" % hit.addr if hit is not None else "没停到"), channel='B')
             if i == 1:
                 id_txt = v.get("idFrez")
                 body = gdb_bytes(v.get("buff"))     # 整条 buff(读回多少字节要看日志——③c 的门槛)
                 stamp = body[:6] if body else None           # 前 6B 是时标(① 的对照物)
-                print("   现场: idFrez=%s buff[:6]=%s 电量起于 buff[%d] 读回 %d 字节"
+                runlog.emit('text', "   现场: idFrez=%s buff[:6]=%s 电量起于 buff[%d] 读回 %d 字节"
                       % (id_txt or "读不到",
                          " ".join("%02X" % x for x in stamp) if stamp else "读不到",
-                         application.services_debug.frez_common.FREZ_BODY_OBJ_OFF, len(body or b"")))
+                         application.services_debug.frez_common.FREZ_BODY_OBJ_OFF, len(body or b"")), channel='B')
         else:
             commands.send("698.action.freeze.immed", ser_shared=ser, wait=WAIT)
         if SETTLE:
             time.sleep(SETTLE)              # 停的是写库**调用之前**那一条 ⇒ 等它落完再读回
         row = commands.read_freeze_row(ser, SUB, 1, wait=WAIT, empty_ok=True)
         rows.append(row)
-        print("   触发 %d 之后 pos1: %s" % (i, application.services_debug.frez_year.rec_row_txt(row)))
+        runlog.emit('text', "   触发 %d 之后 pos1: %s" % (i, application.services_debug.frez_year.rec_row_txt(row)), channel='B')
 
     # ---- ① 落库时标 == 触发那一刻的表钟 ----
     immed = _idfrez_is_immed(id_txt)

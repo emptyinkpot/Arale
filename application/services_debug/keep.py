@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """keep —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.gdbvalue import gdb_ints
 
 import meterlib.p645 as _defs_p645
@@ -271,12 +272,12 @@ def kp_step_decode(code, res, sta_before, sta_after, ctrl, hit):
 
 def keep_intro(have_wb, wb_waived=False):
     """第一步 · 开场: 本段在造什么、走哪条入口 —— 只打印, 不判。"""
-    print("\n===== 10-1 费控·远程: 645 0x1C 保电 → 保电态下拉闸(应被拦) → 解除 → 拉闸(应放行) =====")
+    runlog.emit("text", "\n===== 10-1 费控·远程: 645 0x1C 保电 → 保电态下拉闸(应被拦) → 解除 → 拉闸(应放行) =====", channel='A')
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(对外行为可判, 『裁决算出来的新态是什么』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(对外行为可判, 『裁决算出来的新态是什么』未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
 
 
@@ -291,7 +292,7 @@ def keep_goto_factory(ser):
 def keep_read_sta3(ser, tag, *, wait=3.0):
     """(保电态 / 解除后)各读一次运行状态字3(645 DI 04000503) → 值字节或 None。"""
     v = _kp_sta3(ser, wait=wait)
-    print("   %s: 运行状态字3=%s" % (tag, "读不到" if not v else v.hex(" ").upper()))
+    runlog.emit("text", "   %s: 运行状态字3=%s" % (tag, "读不到" if not v else v.hex(" ").upper()), channel='A')
     return v
 
 
@@ -396,12 +397,12 @@ def keep_judge_sta3(a_keep, a_free):
 def keep_end_notes(have_wb, wb_waived=False):
     """收尾把本次够不到的那两块讲明白 —— 只打印, 不记条目(它们不是判据, 是本次范围)。"""
     if not have_wb:
-        print("   · 未做: 断点观测(白盒) —— %s; 要证『裁决算出来的 newSta 就是 TAB_RelaySta 那一格、"
+        runlog.emit("text", "   · 未做: 断点观测(白盒) —— %s; 要证『裁决算出来的 newSta 就是 TAB_RelaySta 那一格、"
               "操作字解到的行号也对』需接 J-Link 重跑(断点 = TaskRelay.c:851, 见脚本 BP_STA)"
-              % ("用户本次指定只做黑盒" if wb_waived else "本次无调试会话"))
-    print("   · 未证: 698 那条入口(断[A] 的 698 半支, DLT698App.c:11652 → :11798) —— 本库没有 698 Action "
+              % ("用户本次指定只做黑盒" if wb_waived else "本次无调试会话"), channel='A')
+    runlog.emit("text", "   · 未证: 698 那条入口(断[A] 的 698 半支, DLT698App.c:11652 → :11798) —— 本库没有 698 Action "
           "组帧, 本次只走 645 0x1C。两条入口汇合点到同一个 Set_RelayCmdR(:3504 / :11798), 故裁决本身的"
-          "结论对两条都适用; 『698 那个入口也真能到得了』这一句没证。")
+          "结论对两条都适用; 『698 那个入口也真能到得了』这一句没证。", channel='A')
 
 
 

@@ -7,8 +7,10 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=11; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
 import time
+from common import runlog
+
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from application.objects import ENERGY_COMBINED_4DIGIT_OAD
 from project import CURRENT
@@ -48,7 +50,7 @@ def _read_curkwh(ser):
     """
     plan = application.services_debug.energy.kwh_store_plan()
     if not plan:
-        print("   [白盒] 画像里没有 g_CurkWh 的地址 ⇒ 这一块读不成")
+        runlog.emit('text', "   [白盒] 画像里没有 g_CurkWh 的地址 ⇒ 这一块读不成", channel='B')
         return None
     addr, size, chunk = plan
     buf = bytearray()
@@ -78,23 +80,23 @@ def _wait_power_cycle(ser):
     超时返回 False ⇒ B 半那两条记未证(不冒充"重启过")。
     ⚠ 只断表的电, USB 桥别拔 —— 桥掉了串口句柄就废了, 这会一直读到失败, 只能记未证收场。
     """
-    print("\n   【请操作员动手】把电表的电断掉, 停 ≥5 秒再上电(只断表的电, 别拔 USB 线)。")
-    print("   脚本在这里等 —— 必须先看到表连续 3 次不应答(证明真断了, 不是表还活着), 再看它应答回来。")
+    runlog.emit('text', "\n   【请操作员动手】把电表的电断掉, 停 ≥5 秒再上电(只断表的电, 别拔 USB 线)。", channel='B')
+    runlog.emit('text', "   脚本在这里等 —— 必须先看到表连续 3 次不应答(证明真断了, 不是表还活着), 再看它应答回来。", channel='B')
     t0 = time.time()
     miss, gone = 0, False
     while time.time() - t0 < POWER_WAIT:
         if _aa80_alive(ser):
             if gone:
-                print("   [上电] 表回来了(第 %.1fs 处重新应答) —— 上电这一步看到了" % (time.time() - t0))
+                runlog.emit('text', "   [上电] 表回来了(第 %.1fs 处重新应答) —— 上电这一步看到了" % (time.time() - t0), channel='B')
                 return True
             miss = 0
         else:
             miss += 1
             if miss == 3 and not gone:
                 gone = True
-                print("   [断电] 表连续 3 次不应答(第 %.1fs 处) —— 断电这一步看到了" % (time.time() - t0))
+                runlog.emit('text', "   [断电] 表连续 3 次不应答(第 %.1fs 处) —— 断电这一步看到了" % (time.time() - t0), channel='B')
         time.sleep(POLL)
-    print("   [未证] %.0f 秒内没等到「表消失又回来」 —— B 半那两条记未证" % POWER_WAIT)
+    runlog.emit('text', "   [未证] %.0f 秒内没等到「表消失又回来」 —— B 半那两条记未证" % POWER_WAIT, channel='B')
     return False
 
 

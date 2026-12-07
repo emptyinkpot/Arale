@@ -45,6 +45,8 @@ _SPEC = re.compile(r"%(\([^)]*\))?([-+ #0]*)(\*|\d+)?(\.(\*|\d+))?([hlL])?(.)", 
 _SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
 
 
+from common import runlog
+
 def bad_conversions(s):
     """返回 [(位置, 整个转换说明, 那个转换符)] —— 只挑转换符不合法的。"""
     out = []
@@ -91,7 +93,7 @@ def selftest():
     ok = True
 
     def chk(label, cond, extra=""):
-        print("%-46s %s%s" % (label, "OK" if cond else "FAIL", ("  " + extra) if extra else ""))
+        runlog.emit('text', "%-46s %s%s" % (label, "OK" if cond else "FAIL", ("  " + extra) if extra else ""), channel='B')
         return bool(cond)
 
     hits = check_source("<sample>", _SAMPLE)
@@ -111,7 +113,7 @@ def selftest():
         g = check_source("<s>", 'x = "a%sb" %% (1,)\n' % spec)
         ok &= chk("合法 %s 不报" % spec, not g, "%s" % (g,))
 
-    print("SELFTEST _check_fmt:", "ALL PASS" if ok else "HAS FAILURE")
+    runlog.emit('text', "SELFTEST _check_fmt:", "ALL PASS" if ok else "HAS FAILURE", channel='B')
     return ok
 
 
@@ -132,15 +134,15 @@ def main(argv):
             try:
                 hits = check_source(p, text)
             except SyntaxError as e:
-                print("!! 读不动(语法错) %s: %s" % (p, e))
+                runlog.emit('text', "!! 读不动(语法错) %s: %s" % (p, e), channel='B')
                 nh += 1
                 continue
             for lineno, spec, c in hits:
                 nh += 1
-                print("%s:%d  %%-转换符 %r 不合法  <-  %r"
-                      % (os.path.relpath(p, root), lineno, c, spec))
-    print("FORMAT CHECK: %s (%d 个 .py, %d 处)"
-          % ("OK" if nh == 0 else "FAIL", nf, nh))
+                runlog.emit('text', "%s:%d  %%-转换符 %r 不合法  <-  %r"
+                      % (os.path.relpath(p, root), lineno, c, spec), channel='B')
+    runlog.emit('text', "FORMAT CHECK: %s (%d 个 .py, %d 处)"
+          % ("OK" if nh == 0 else "FAIL", nf, nh), channel='B')
     return 1 if nh else 0
 
 

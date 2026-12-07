@@ -1,4 +1,5 @@
 """5-11：在反馈采样入口注入单次输入，保留固件的历史累积和事件检测。"""
+from common import runlog
 import time
 
 from swdbg import breakpoint
@@ -44,7 +45,7 @@ def sample_feedback(session, phases):
                            after=after, injections=injections,
                            host_elapsed=time.monotonic() - started)
                 rows.append(row)
-                print('反馈采样：%r' % row)
+                runlog.emit("text", '反馈采样：%r' % row, channel='A')
                 session.resume(settle=False)
     finally:
         session.ensure_stopped()

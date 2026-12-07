@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_obj —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from meterlib.p698 import FREEZE_SUBCLASS_MINUTE
 from application import objects as _objects698
 
@@ -18,7 +19,7 @@ from application.services_debug.frez_common import FREZ_BODY_OBJ_OFF, MINFREZ_EN
 
 
 
-def minfrez_energy_match(ser, body, pos=1, oads=None, chip=None, wait=3.0, tag="", terminal=None):
+def minfrez_energy_match(ser, body, pos=1, oads=None, chip=None, wait=3.0, tag=""):
     """判据⑪: 分冻结记录第 `pos` 条的单项电量列 == 写库那一刻 `buff[6..]` 的同序槽 → `(ok, 说明)`。
 
     两侧各是什么、为什么要折算:
@@ -40,21 +41,21 @@ def minfrez_energy_match(ser, body, pos=1, oads=None, chip=None, wait=3.0, tag="
     记录没读回或应答不是 `85 03` / 有列解不出元素或没登记折算。
     """
     oads = tuple(oads or MINFREZ_ENE_OADS)
-    print("\n   数值判据(%s 记录第%d条的 %d 个单项电量列 == 写库那一刻 buff[6..]) [%s] ..."
-          % (tag or "4-2", pos, len(oads), tag or "untagged"))
+    runlog.emit("text", "\n   数值判据(%s 记录第%d条的 %d 个单项电量列 == 写库那一刻 buff[6..]) [%s] ..."
+          % (tag or "4-2", pos, len(oads), tag or "untagged"), channel='A')
     need = FREZ_BODY_OBJ_OFF + KWH_WIRE_BYTES * len(oads)
     b = bytes(body or b"")
     if len(b) < need:
-        print("   !! 写库那一刻的 buff 只有 %d 字节, 短于 %d ⇒ 没有对照物" % (len(b), need))
+        runlog.emit("text", "   !! 写库那一刻的 buff 只有 %d 字节, 短于 %d ⇒ 没有对照物" % (len(b), need), channel='A')
         return None, "写库那一刻 buff 只有 %d 字节(要 %d 才够 %d 项) ⇒ 没有对照物, 这一条没做成" \
                      % (len(b), need, len(oads))
     ud = Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{FREEZE_SUBCLASS_MINUTE:02X}0200', pos=pos, rcsd=rcsd(FREEZE_RECORD_SEQ_OAD, FREEZE_RECORD_TIME_OAD, *oads)), chip=chip, timeout=wait)['apdu']
     if not ud or ud[:2] != b"\x85\x03":
-        print("   !! 记录读回无行(ud 空 / 应答不是 85 03) ⇒ 没有对照物")
+        runlog.emit("text", "   !! 记录读回无行(ud 空 / 应答不是 85 03) ⇒ 没有对照物", channel='A')
         return None, "记录读回无行(ud 空或应答不是 85 03) ⇒ 没有对照物, 这一条没做成"
     cols = record_cols_chained(ud, len(oads))
     if not cols:
-        print("   !! 读回的数据段不是「序号列+时间列+每列 9B」的形态(%d 列要不到) ⇒ 形态不认识" % len(oads))
+        runlog.emit("text", "   !! 读回的数据段不是「序号列+时间列+每列 9B」的形态(%d 列要不到) ⇒ 形态不认识" % len(oads), channel='A')
         return None, "读回的数据段不是「序号列+时间列+每列 9B」的形态 ⇒ 这一条没做成(不猜形态)"
     bad, skipped, objsig, lines = [], [], [], []
     for k, oad in enumerate(oads):
@@ -75,10 +76,7 @@ def minfrez_energy_match(ser, body, pos=1, oads=None, chip=None, wait=3.0, tag="
             objsig.append(oad)
         elif exp != got:
             bad.append(oad)
-    print("   " + " | ".join(lines))
-    if terminal is not None:
-        for line in lines:
-            print(line, file=terminal, flush=True)
+    runlog.emit("text", "   " + " | ".join(lines), channel='A')
     if skipped:
         return None, ("比到的 %d/%d 列全一致; 但 %s 那几列没比成(没登记去路折算 / 列解不出单个元素)"
                       " ⇒ 这一条没做成" % (len(oads) - len(skipped) - len(bad) - len(objsig),
@@ -235,7 +233,7 @@ def freobj_check(rows, row, tag=""):
     返回 `(ok, detail)`; `ok=None` = 表没读到(这次没做成, 不是"配置不符")。
     """
     want = FREZOBJ_SPEC.get(row)
-    print("\n   对象表第 %d 行(%s): %s" % (row, tag or "对规范", freobj_txt(rows) or "**读不到**"))
+    runlog.emit("text", "\n   对象表第 %d 行(%s): %s" % (row, tag or "对规范", freobj_txt(rows) or "**读不到**"), channel='A')
     if not rows or want is None:
         return None, "冻结对象表读不到(探针没读成/符号查不到) ⇒ 这一次没做成"
     got = tuple((o, oad) for o, _t, oad, _l in rows)
@@ -243,7 +241,7 @@ def freobj_check(rows, row, tag=""):
     if len(got) != len(want):
         return False, ("第 %d 行 %d 项, 规范 %d 项; 差异项 %s"
                        % (row, len(got), len(want), bad or "长度就不对"))
-    print("   规范: %s" % " ".join("%d→%s" % w for w in want))
+    runlog.emit("text", "   规范: %s" % " ".join("%d→%s" % w for w in want), channel='A')
     return (not bad), ("逐项一致(%d 项)" % len(want) if not bad
                        else "第 %s 项不符: 实物 %s / 规范 %s"
                             % ([i + 1 for i in bad], [got[i] for i in bad], [want[i] for i in bad]))
@@ -318,7 +316,7 @@ def set_minfrez_obj(ser, oad, prd, dep, mod=0, chip=None, wait=3.0, tag=""):
     item,_ = decode_data(b'\x01\x01' + frezobj_add_elem(oad,prd,dep,mod))
     dar = Meter.attach(ser).write(FREZOBJ_SET_OAD,item,chip=chip,timeout=wait)
     note = f'SetResponse DAR={dar}({DAR.get(dar,"?")})'
-    print(f'设置分钟冻结 通道{mod} OAD={oad} 间隔={prd} 深度={dep} {tag}: {note}')
+    runlog.emit("text", f'设置分钟冻结 通道{mod} OAD={oad} 间隔={prd} 深度={dep} {tag}: {note}', channel='A')
     return ('PASS' if dar == 0 else 'FAIL'),note,dar
 
 
@@ -342,7 +340,7 @@ def frezobj_del_one(ser, oad, mod=0, chip=None, wait=3.0, tag=""):
     oad_wire = int.from_bytes(frezobj_oad_wire(oad,mod),'big')
     dar = Meter.attach(ser).action(FREZOBJ_ACT_DEL,oad_wire,0x51,chip=chip,timeout=wait)
     note = f'ActionResponse DAR={dar}({DAR.get(dar,"?")})'
-    print(f'删除分钟冻结 通道{mod} OAD={oad} {tag}: {note}')
+    runlog.emit("text", f'删除分钟冻结 通道{mod} OAD={oad} {tag}: {note}', channel='A')
     return ('PASS' if dar == 0 else 'FAIL'),note,dar
 
 
@@ -360,7 +358,7 @@ def frezobj_add_one(ser, oad, prd, dep, mod=0, chip=None, wait=3.0, tag=""):
     item,_ = decode_data(frezobj_add_elem(oad,prd,dep,mod))
     dar = Meter.attach(ser).action(FREZOBJ_ACT_ADD,item,chip=chip,timeout=wait)
     note = f'ActionResponse DAR={dar}({DAR.get(dar,"?")})'
-    print(f'添加分钟冻结 通道{mod} OAD={oad} 间隔={prd} 深度={dep} {tag}: {note}')
+    runlog.emit("text", f'添加分钟冻结 通道{mod} OAD={oad} 间隔={prd} 深度={dep} {tag}: {note}', channel='A')
     return ('PASS' if dar == 0 else 'FAIL'),note,dar
 
 
@@ -399,8 +397,8 @@ def minfrez_clear_channel(ser, oads, mod=0, chip=None, wait=3.0, tag="", public_
         actual = tuple(item[1] for item in current
                        if ((int(item[1][4:6], 16) >> 5) == int(mod)) )
         oads = tuple(dict.fromkeys(actual + oads))
-    print("\n   删空 %d 号分钟通道的关联对象(至多 %d 个, 见间隔归零即收工) [%s] ..."
-          % (mod, len(oads), tag or "untagged"))
+    runlog.emit("text", "\n   删空 %d 号分钟通道的关联对象(至多 %d 个, 见间隔归零即收工) [%s] ..."
+          % (mod, len(oads), tag or "untagged"), channel='A')
     for i, oad in enumerate(oads):
         v, n, dar = frezobj_del_one(ser, oad, mod=mod, chip=chip, wait=wait, tag=tag)
         if v == "PASS":

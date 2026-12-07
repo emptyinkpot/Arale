@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 from functools import partial
+from common import runlog
+
 from common import judge
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -72,14 +74,14 @@ def _byte0(body):
 def _read_state(ser, tag):
     """AA80 直读 `g_RelayCmd[0]` → 0..255 或 None(读不到)。"""
     v = _byte0(watch.watch_vars(ser, ["g_RelayCmd"], tag=tag, wait=WAIT).get("g_RelayCmd"))
-    print("   %s: g_RelayCmd[0]=%s" % (tag, application.services_debug.keep.kp_state_txt(v)))
+    runlog.emit('text', "   %s: g_RelayCmd[0]=%s" % (tag, application.services_debug.keep.kp_state_txt(v)), channel='B')
     return v
 
 
 def _read_ctrlstat(ser, tag):
     """AA80 直读 `g_CtrlStat` → `[1]` 那个字(2 字节小端) 或 None(读不到)。"""
     v = application.services_debug.keep.kp_ctrlstat_word(watch.watch_vars(ser, ["g_CtrlStat"], tag=tag, wait=WAIT).get("g_CtrlStat"))
-    print("   %s: g_CtrlStat[1]=%s" % (tag, "读不到" if v is None else "0x%04X" % v))
+    runlog.emit('text', "   %s: g_CtrlStat[1]=%s" % (tag, "读不到" if v is None else "0x%04X" % v), channel='B')
     return v
 
 
@@ -103,11 +105,11 @@ def _cmd_step(ser, fire, code, op_txt, label):
     sta_after = _read_state(ser, "%s · 后" % op_txt)
     ctrl = _read_ctrlstat(ser, "%s · 后" % op_txt)
     step = application.services_debug.keep.kp_step_decode(code, res, sta_before, sta_after, ctrl, hit)
-    print("   %s: %s | g_RelayCmd[0] %s→%s | g_CtrlStat[1]=%s | 断点 cmd=%s newSta=%s"
+    runlog.emit('text', "   %s: %s | g_RelayCmd[0] %s→%s | g_CtrlStat[1]=%s | 断点 cmd=%s newSta=%s"
           % (op_txt, step["kind"] or "无应答", step["sta_before_txt"], step["sta_after_txt"],
              "读不到" if ctrl is None else "0x%04X" % ctrl,
              "读不到" if step["cmd_got"] is None else step["cmd_got"],
-             application.services_debug.keep.kp_state_txt(step["new_sta"])))
+             application.services_debug.keep.kp_state_txt(step["new_sta"])), channel='B')
     return ([hit] if hit is not None else []), step
 
 

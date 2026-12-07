@@ -18,9 +18,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
 from application import energy, meter as rates, objects, operations as op, services
 from application.meter import Meter
-from application.result import save
+
 from common import runlog
-from common.console import ensure_utf8_stdout
 from meterlib import p698 as p
 
 RATE_COUNT = 12  # 本轮采集T1～T12，槽位1另为总电量
@@ -46,8 +45,8 @@ def table_raw(entries):
 
 
 class Collector:
-    def __init__(self, meter, evidence_path, writer, csv_file, *, measure_seconds=60, timeout=3):
-        self.meter, self.path, self.writer, self.csv_file = meter, evidence_path, writer, csv_file
+    def __init__(self, meter, writer, csv_file, *, measure_seconds=60, timeout=3):
+        self.meter, self.writer, self.csv_file = meter, writer, csv_file
         self.measure_seconds, self.timeout = measure_seconds, timeout
         self.evidence = dict(started_at=datetime.now().isoformat(), operations=[], measurements=[], snapshot=None,
                              plan=dict(rate_count=RATE_COUNT, day_tables=DAY_TABLES, zones=ZONE_ENTRIES,
@@ -65,10 +64,10 @@ class Collector:
             row['error'] = dict(type=type(exc).__name__, message=str(exc), dar=getattr(exc, 'dar', None))
         row['answered_at'] = datetime.now().isoformat(timespec='milliseconds')
         self.evidence['operations'].append(row)
-        save(self.path, self.evidence)
+        runlog.emit('result', data=self.evidence, channel='B')
         result = row.get('result', {})
-        print(label, 'DAR=', result.get('dar'), 'error=', row.get('error') or result.get('error'),
-              '停止原因=', result.get('reason'), flush=True)
+        runlog.emit("text", label, 'DAR=', result.get('dar'), 'error=', row.get('error') or result.get('error'),
+              '停止原因=', result.get('reason'), flush=True, channel='B')
         return row
 
     def needed(self, label, func, *args, **kwargs):
@@ -108,7 +107,7 @@ class Collector:
         first = self.slots(label + '开始')
         started = time.monotonic()
         while (remaining := self.measure_seconds - (time.monotonic() - started)) > 0:
-            print(f'{label}：计量等待剩余{remaining:.0f}秒', flush=True)
+            runlog.emit("text", f'{label}：计量等待剩余{remaining:.0f}秒', flush=True, channel='B')
             time.sleep(min(10, remaining))
         waited = time.monotonic() - started
         last = self.slots(label + '结束')
@@ -146,7 +145,7 @@ class Collector:
                 self.writer.writerow(['null' if v is None else v for v in values])
         self.csv_file.flush()
         self.evidence['measurements'].append(row)
-        save(self.path, self.evidence)
+        runlog.emit('result', data=self.evidence, channel='B')
 
     def cross(self, label, boundary, *, before=10):
         return self.needed(label, services.cross_time, self.meter, boundary, before=before, after=5,
@@ -209,7 +208,7 @@ class Collector:
                 row['write'] = self.record(label + '写入不同内容', op.operation, self.meter, 'write', key,
                                            row['requested'], timeout=self.timeout)
                 row['after'] = self.read(label + '写后', key)
-            save(self.path, self.evidence)
+            runlog.emit('result', data=self.evidence, channel='B')
 
     def expect_config(self, label, key, raw):
         """后续场景依赖此配置；内容不符时保存实际值并中止编排，进入恢复。"""
@@ -297,7 +296,7 @@ class Collector:
                                full_slots=True, full_period_count=14, full_config=True, timeout=self.timeout)
         state = self.evidence['snapshot'] = snapshot['data']
         try:
-            save(self.path, self.evidence)
+            runlog.emit('result', data=self.evidence, channel='B')
             self.config('初始配置')
             for key in (objects.OAD_TIME_SWITCH_DATE, objects.OAD_ZONE_SWITCH_DATE):
                 self.write('暂缓原约定切换任务', key, PAUSED_SWITCH_DATE)
@@ -322,7 +321,7 @@ class Collector:
             self.collect_special_days(year)
         except Exception as exc:
             self.evidence['interruption'] = dict(type=type(exc).__name__, message=str(exc))
-            save(self.path, self.evidence)
+            runlog.emit('result', data=self.evidence, channel='B')
             raise
         finally:
             self.needed('恢复原费率配置和表钟', services.restore_rate_config,
@@ -330,7 +329,6 @@ class Collector:
 
 
 def main(argv=None):
-    ensure_utf8_stdout()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--measure-seconds', type=float, default=60, help='每个费率观测窗口实际等待秒数，默认60')
     parser.add_argument('--timeout', type=float, default=3, help='单次通信超时秒数')
@@ -340,16 +338,16 @@ def main(argv=None):
         parser.error('计量等待应为0～300秒（不含0），通信超时应为有限正数')
     logdir = Path(__file__).resolve().parent / 'log'
     logdir.mkdir(parents=True, exist_ok=True)
-    with runlog.run('3_2_rate_schedule_com', logdir=str(logdir)) as log:
+    with runlog.execute('3_2_rate_schedule_com', logdir=str(logdir), result_json=True) as log:
         evidence_path, csv_path = Path(log).with_suffix('.json'), Path(log).with_suffix('.csv')
-        print('日志：', log, '原始证据：', evidence_path, '电量表：', csv_path, flush=True)
-        print('将写费率配置并拨钟，结束时恢复；8张日时段表×14个交界、8个年时区和特殊日，共294个观测窗口。', flush=True)
-        print('每个窗口等待', args.measure_seconds, '秒；仅观测等待约', round(294 * args.measure_seconds / 3600, 2),
-              '小时，另需拨钟跨界及通信时间。零负载仍记录实际数据。', flush=True)
+        runlog.emit("text", '日志：', log, '原始证据：', evidence_path, '电量表：', csv_path, flush=True, channel='B')
+        runlog.emit("text", '将写费率配置并拨钟，结束时恢复；8张日时段表×14个交界、8个年时区和特殊日，共294个观测窗口。', flush=True, channel='B')
+        runlog.emit("text", '每个窗口等待', args.measure_seconds, '秒；仅观测等待约', round(294 * args.measure_seconds / 3600, 2),
+              '小时，另需拨钟跨界及通信时间。零负载仍记录实际数据。', flush=True, channel='B')
         with csv_path.open('w', encoding='utf-8-sig', newline='') as file, Meter() as meter:
             writer = csv.writer(file)
             writer.writerow(CSV_COLUMNS)
-            collector = Collector(meter, evidence_path, writer, file,
+            collector = Collector(meter, writer, file,
                                   measure_seconds=args.measure_seconds, timeout=args.timeout)
             try:
                 entered = collector.needed('进入厂内模式', meter.enter_factory, timeout=args.timeout)

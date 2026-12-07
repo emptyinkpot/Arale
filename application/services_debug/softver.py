@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """softver —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.gdbvalue import gdb_bytes
 from swdbg import breakpoint
 from application import operations as app_ops
@@ -242,7 +243,7 @@ def sv_expected_appsum(out_path=None):
     try:
         img, cov = elfsym.image(SV_APP_LO, SV_APP_HI, out=out_path)
     except Exception as exc:
-        print("   !! 离线重算应用区累加和没做成: %s" % exc)
+        runlog.emit("text", "   !! 离线重算应用区累加和没做成: %s" % exc, channel='A')
         return None
     return elfsym.wordsum(img), cov, SV_APP_HI - SV_APP_LO
 
@@ -254,9 +255,9 @@ def sv_read_698_ver(ser, wait=3.0):
     """帧: 698 读 `0xFF3005`(内部软件版本) → 正文 32 字符或 None。"""
     ud = Meter.attach(ser).exchange(encode_request('read', 0, SOFTWARE_VERSION_OAD), chip='管理芯', timeout=wait)['apdu']
     txt, form = sv_text(ud)
-    print("   [串口观测] 698 读 %s(内部软件版本): %s"
+    runlog.emit("text", "   [串口观测] 698 读 %s(内部软件版本): %s"
           % (SOFTWARE_VERSION_OAD, ("「%s」(封装=%s)" % (txt, form)) if txt is not None
-             else "没读回/形态对不上两种封装(数据域 %dB)" % len(oad_ud_data(ud))))
+             else "没读回/形态对不上两种封装(数据域 %dB)" % len(oad_ud_data(ud))), channel='A')
     return txt
 
 
@@ -267,9 +268,9 @@ def sv_read_698_ids(ser, oad, wait=3.0):
     nm = dict(SOFTWARE_VERSION_OADS).get(oad, oad)
     ud = Meter.attach(ser).exchange(encode_request('read', 0, oad), chip='管理芯', timeout=wait)['apdu']
     txt, form = sv_text(ud, SV_IDS)
-    print("   [串口观测] 698 读 %s(程序集成标识·%s): %s"
+    runlog.emit("text", "   [串口观测] 698 读 %s(程序集成标识·%s): %s"
           % (oad, nm, ("「%s」(封装=%s)" % (txt, form)) if txt is not None
-             else "没读回/形态对不上两种封装(数据域 %dB)" % len(oad_ud_data(ud))))
+             else "没读回/形态对不上两种封装(数据域 %dB)" % len(oad_ud_data(ud))), channel='A')
     return txt
 
 
@@ -279,11 +280,11 @@ def sv_read_645_ver(ser, wait=3.0):
     """帧: 645 读版本 DI `04CC0000`(顺序拷贝那一支) → 数据域; 前 32B 应是**正序**发布标识。"""
     val = read_param_di(ser, SV_DI_VER, wait=wait,
                         head="读版本 DI %s" % SV_DI_VER)
-    print("   [串口观测] 645 读 DI %s: %s"
+    runlog.emit("text", "   [串口观测] 645 读 DI %s: %s"
           % (SV_DI_VER, ("数据域 %dB, 前 %dB=「%s」"
                          % (len(val), SV_VER_BYTES,
                             bytes(val[:SV_VER_BYTES]).decode("ascii", "replace"))) if val
-             else "没读回"))
+             else "没读回"), channel='A')
     return val
 
 
@@ -293,10 +294,10 @@ def sv_read_645_fac(ser, wait=3.0):
     """帧: 645 厂内标定读版本 DI `E1000000`(拷贝后**反序**那一支) → 数据域; 应是反序发布标识。"""
     val = read_param_di(ser, SV_DI_FAC, wait=wait,
                         head="厂内标定读版本 DI %s" % SV_DI_FAC)
-    print("   [串口观测] 645 厂内标定读 DI %s: %s"
+    runlog.emit("text", "   [串口观测] 645 厂内标定读 DI %s: %s"
           % (SV_DI_FAC, ("数据域 %dB=「%s」"
                          % (len(val), bytes(val[:SV_VER_BYTES]).decode("ascii", "replace"))) if val
-             else "没读回"))
+             else "没读回"), channel='A')
     return val
 
 
@@ -398,9 +399,9 @@ def softver_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, out_path=None,
         """`fire_hit` 的记录 → `(命中没有, 停住时读到的量)`。记录为 None = 没会话/断点没下上。"""
         return (r or {}).get("ok") is True, dict((r or {}).get("vars") or {})
 
-    print("\n== 16-2 软件要求 · 软件比对 ==")
-    print("   本机发布标识(K_SoftVersion, %dB): %s" % (SV_VER_BYTES, SV_ID))
-    print("   期望形态: 正序「%s」/ 反序「%s」" % (SV_ID, SV_ID_REV.decode("ascii")))
+    runlog.emit("text", "\n== 16-2 软件要求 · 软件比对 ==", channel='A')
+    runlog.emit("text", "   本机发布标识(K_SoftVersion, %dB): %s" % (SV_VER_BYTES, SV_ID), channel='A')
+    runlog.emit("text", "   期望形态: 正序「%s」/ 反序「%s」" % (SV_ID, SV_ID_REV.decode("ascii")), channel='A')
 
     # ---- 进厂内: **读**这条路的前置(5-3 实踩过"读记录也受安全判定管"; 645 厂内标定那条更是明文) ----
     app_ops.decoded(Meter.attach(ser).enter_factory())
@@ -415,11 +416,11 @@ def softver_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, out_path=None,
     else:
         exp_val, cov, span = exp
         exp_digits = sv_digits(exp_val)
-        print("   [离线] 应用区 [%#x, %#x) 逐 32 位小端字相加 = %#010x → 固件口径应报「%s」"
+        runlog.emit("text", "   [离线] 应用区 [%#x, %#x) 逐 32 位小端字相加 = %#010x → 固件口径应报「%s」"
               " (覆盖 %d/%d 字节%s)"
               % (SV_APP_LO, SV_APP_HI, exp_val, exp_digits, cov, span,
                  ", 一个填充字节都用不到 ⇒ 与未编程区读回什么无关" if cov == span
-                 else " !! 没铺满 —— 填充假设会改这个值"))
+                 else " !! 没铺满 —— 填充假设会改这个值"), channel='A')
 
     # ================= ①a 698 读 0xFF3005(线上正序 / buff 反序那一支) =================
     txt = sv_read_698_ver(ser, wait=wait)

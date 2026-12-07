@@ -66,7 +66,7 @@ from discover import scan
 from discover import dossier
 from discover import elf
 
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 from common.cli import guard_argv
 from common import runlog
 
@@ -143,19 +143,19 @@ def _positionals():
 
 
 def _usage():
-    print(__doc__.strip().split("退出码:")[0].strip())
-    print("")
-    print("  开关:")
+    runlog.emit('text', __doc__.strip().split("退出码:")[0].strip(), channel='B')
+    runlog.emit('text', "", channel='B')
+    runlog.emit('text', "  开关:", channel='B')
     for name, has, help_ in FLAGS:
-        print("    %-14s %s" % (name + (" <值>" if has else ""), help_))
-    print("")
-    print("  例(在 帧收发基础/ 下):")
-    print("    python scripts/_probe_all.py --from-project --dry             # 读卡带声明(不用给目录)")
-    print("    python scripts/_probe_all.py --from-project                   # 真跑")
-    print("    python scripts/_probe_all.py \"E:\\My Work\\MengXi\" --dry      # 先看认出哪几块表")
-    print("    python scripts/_probe_all.py \"E:\\My Work\\MengXi\"           # 真跑(已存在的报告跳过)")
-    print("    python scripts/_probe_all.py \"E:\\My Work\\MengXi\" --only EZ315-8611 --force")
-    print("    python scripts/_probe_all.py <目录> --live-only EZ315-FM33A0610EV-APP --dry")
+        runlog.emit('text', "    %-14s %s" % (name + (" <值>" if has else ""), help_), channel='B')
+    runlog.emit('text', "", channel='B')
+    runlog.emit('text', "  例(在 帧收发基础/ 下):", channel='B')
+    runlog.emit('text', "    python scripts/_probe_all.py --from-project --dry             # 读卡带声明(不用给目录)", channel='B')
+    runlog.emit('text', "    python scripts/_probe_all.py --from-project                   # 真跑", channel='B')
+    runlog.emit('text', "    python scripts/_probe_all.py \"E:\\My Work\\MengXi\" --dry      # 先看认出哪几块表", channel='B')
+    runlog.emit('text', "    python scripts/_probe_all.py \"E:\\My Work\\MengXi\"           # 真跑(已存在的报告跳过)", channel='B')
+    runlog.emit('text', "    python scripts/_probe_all.py \"E:\\My Work\\MengXi\" --only EZ315-8611 --force", channel='B')
+    runlog.emit('text', "    python scripts/_probe_all.py <目录> --live-only EZ315-FM33A0610EV-APP --dry", channel='B')
     return 0
 
 
@@ -191,26 +191,26 @@ def _declared(doc, force, doc_default=True):
     from common import profile
     fw = firmware.inputs(profile.current())
     if not fw["out"] or "out" in fw["missing"]:
-        print("!! 卡带声明的 .out 不可用: %s"
-              % ("; ".join(fw["notes"]) or "画像未给 OUT_PATH"))
+        runlog.emit('text', "!! 卡带声明的 .out 不可用: %s"
+              % ("; ".join(fw["notes"]) or "画像未给 OUT_PATH"), channel='B')
         return [], [], 2
 
     # ---- 指纹判定: 把"探错固件"堵在入口 ----
     real = elf.sha256(fw["out"])
     if not fw["sha256"]:
-        print("!! 卡带未钉固件指纹(meta 的 firmware.out_sha256 为空) → 无法核对"
-              "'是不是声明的那份固件', 照跑。")
+        runlog.emit('text', "!! 卡带未钉固件指纹(meta 的 firmware.out_sha256 为空) → 无法核对"
+              "'是不是声明的那份固件', 照跑。", channel='B')
     elif real != fw["sha256"]:
         if not force:
-            print("!! 固件指纹不符 —— **拒绝探测**")
-            print(STEP + "声明(meta.firmware.out_sha256) %s" % fw["sha256"])
-            print(STEP + "实算(%s) %s" % (os.path.basename(fw["out"]), real))
-            print(STEP + "声明说的是**另一份固件**。要么把那份找回来, 要么把 out_sha256")
-            print(STEP + "更新成实算值 —— 换了固件重编**本来就该人去改声明**, 不该让工具默默将就。")
-            print(STEP + "确认就是要探盘上这一份 → 加 --force(结尾会再提醒你更新声明)。")
+            runlog.emit('text', "!! 固件指纹不符 —— **拒绝探测**", channel='B')
+            runlog.emit('text', STEP + "声明(meta.firmware.out_sha256) %s" % fw["sha256"], channel='B')
+            runlog.emit('text', STEP + "实算(%s) %s" % (os.path.basename(fw["out"]), real), channel='B')
+            runlog.emit('text', STEP + "声明说的是**另一份固件**。要么把那份找回来, 要么把 out_sha256", channel='B')
+            runlog.emit('text', STEP + "更新成实算值 —— 换了固件重编**本来就该人去改声明**, 不该让工具默默将就。", channel='B')
+            runlog.emit('text', STEP + "确认就是要探盘上这一份 → 加 --force(结尾会再提醒你更新声明)。", channel='B')
             return [], [], 2
-        print("!! 固件指纹不符, --force 放行: 探的是**盘上这一份**。报告 §0 记的是它的实算值,")
-        print(STEP + "而卡带声明的仍是另一份 —— **探完请把 out_sha256 更新掉**。")
+        runlog.emit('text', "!! 固件指纹不符, --force 放行: 探的是**盘上这一份**。报告 §0 记的是它的实算值,", channel='B')
+        runlog.emit('text', STEP + "而卡带声明的仍是另一份 —— **探完请把 out_sha256 更新掉**。", channel='B')
 
     # 名字取 `meter_name(.out)` 而**不是**声明里的 name: 报告文件名必须与扫盘那一路**逐字一致**,
     # 否则 `--from-project` 会另生一份报告、绕开"已存在就跳过"的断点续跑。声明的名字不丢,
@@ -234,18 +234,18 @@ def _declared(doc, force, doc_default=True):
     diffs, cfg = _crosscheck(t, fw)
     t.config = cfg
     if diffs:
-        print("!! 声明与推导**对不上**(仍以声明为准执行, 但有一方错了):")
+        runlog.emit('text', "!! 声明与推导**对不上**(仍以声明为准执行, 但有一方错了):", channel='B')
         for d in diffs:
-            print(STEP + d)
+            runlog.emit('text', STEP + d, channel='B')
     else:
-        print(STEP + "声明与推导一致(.out / 源码根 / 表名 三项)")
+        runlog.emit('text', STEP + "声明与推导一致(.out / 源码根 / 表名 三项)", channel='B')
     return [t], diffs, None
 
 
 def _run_one(t, live, rounds, gap, pattern, verbose, to_dir=None):
     """一个目标 → TargetResult。**失败隔离**: 任何异常都变成 FAIL 结果, 不往外抛。"""
     r = scan.TargetResult(t, "OK")
-    say = (lambda m: print(STEP + "… " + m)) if verbose else (lambda m: None)
+    say = (lambda m: runlog.emit('text', STEP + "… " + m, channel='B')) if verbose else (lambda m: None)
     try:
         rep = dossier.build(t.out, src=t.src_root, doc=t.doc, ewp=t.ewp,
                        live=live, rounds=rounds, gap=gap, pattern=pattern, progress=say)
@@ -277,7 +277,7 @@ def _run_one(t, live, rounds, gap, pattern, verbose, to_dir=None):
 
 
 def main():
-    # ⚠ UTF-8 必须在 runlog.run() **之前** —— _Tee 把当时的 sys.stdout 当 console,
+    # ⚠ UTF-8 必须在 runlog.execute() **之前** —— _Tee 把当时的 sys.stdout 当 console,
     #   顺序反了, tee 里那半边还是非 UTF-8 的旧流。
     ensure_utf8_stdout()
     guard_argv(sys.argv[1:], allow=ALLOW, known=KNOWN, positional=True)
@@ -287,17 +287,17 @@ def main():
     paths = _positionals()
     from_project = _has("--from-project")
     if not paths and not from_project:
-        print("!! 至少给一个目录(或 .ewp / .out); 或 --from-project 从卡带声明读")
-        print("   例: python scripts/_probe_all.py \"E:\\My Work\\MengXi\" --dry")
+        runlog.emit('text', "!! 至少给一个目录(或 .ewp / .out); 或 --from-project 从卡带声明读", channel='B')
+        runlog.emit('text', "   例: python scripts/_probe_all.py \"E:\\My Work\\MengXi\" --dry", channel='B')
         return 2
 
     doc = _val("--doc")
     if doc and not os.path.isfile(doc):
-        print("!! --doc 不存在: %s" % doc)
+        runlog.emit('text', "!! --doc 不存在: %s" % doc, channel='B')
         return 2
     src = _val("--src")
     if src and not os.path.isdir(src):
-        print("!! --src 不是目录: %s" % src)
+        runlog.emit('text', "!! --src 不是目录: %s" % src, channel='B')
         return 2
     depth = int(_val("--depth", str(scan.DEFAULT_DEPTH)) or scan.DEFAULT_DEPTH)
     rounds = int(_val("--rounds", "5") or 5)
@@ -319,7 +319,7 @@ def main():
     index_path = _val("--index") or os.path.join(to_dir, "索引.md")
 
     # 落 `log/工具/` —— `log/` 根下只装表应答过的子项跑次(见 `log/README.md`)。
-    with runlog.run("_probe_all", logdir=os.path.join(runlog.default_logdir(), "工具")) as log_path:
+    with runlog.execute("_probe_all", logdir=os.path.join(runlog.default_logdir(), "工具")) as log_path:
         rc = _main(paths, doc=doc, src=src, depth=depth, rounds=rounds, gap=gap,
                    pattern=pattern, only=only, live_only=live_only, live=live,
                    dry=dry, force=force, verbose=verbose, to_dir=to_dir,
@@ -330,16 +330,16 @@ def main():
 
 def _main(paths, doc, src, depth, rounds, gap, pattern, only, live_only, live,
           dry, force, verbose, to_dir, index_path, log_path, from_project=False):
-    print("== 批量探测 ==")
+    runlog.emit('text', "== 批量探测 ==", channel='B')
     for p in paths:
-        print(STEP + "扫描   %s" % p)
+        runlog.emit('text', STEP + "扫描   %s" % p, channel='B')
     if from_project:
-        print(STEP + "声明   --from-project: 从本仓卡带(project/)读固件声明")
-    print(STEP + "深度   %d 层" % depth)
-    print(STEP + "总纲   %s" % (doc or ("(显式关掉)" if _has("--no-doc") else "默认位置")))
-    print(STEP + "活体   %s" % ("--live-only %s" % live_only if live_only else
-                                ("--live" if live else "不采(离线)")))
-    print(STEP + "覆盖   已存在的报告默认跳过; --force 才盖写")
+        runlog.emit('text', STEP + "声明   --from-project: 从本仓卡带(project/)读固件声明", channel='B')
+    runlog.emit('text', STEP + "深度   %d 层" % depth, channel='B')
+    runlog.emit('text', STEP + "总纲   %s" % (doc or ("(显式关掉)" if _has("--no-doc") else "默认位置")), channel='B')
+    runlog.emit('text', STEP + "活体   %s" % ("--live-only %s" % live_only if live_only else
+                                ("--live" if live else "不采(离线)")), channel='B')
+    runlog.emit('text', STEP + "覆盖   已存在的报告默认跳过; --force 才盖写", channel='B')
 
     targets, cc = [], []
     if from_project:
@@ -350,14 +350,14 @@ def _main(paths, doc, src, depth, rounds, gap, pattern, only, live_only, live,
     if paths:
         found = scan.scan(paths, doc=(doc or None), doc_default=not _has("--no-doc"),
                             to_dir=to_dir, depth=depth,
-                            progress=(lambda m: print(STEP + "… " + m)) if verbose else None)
+                            progress=(lambda m: runlog.emit('text', STEP + "… " + m, channel='B')) if verbose else None)
         # 声明目标与扫出来的**同一份 .out** 不算两个目标(否则 check_plan 的"重名"会把
         # 本该成立的一次运行拦下)。声明那一路显式指名, 所以留下它、丢掉扫出来的那一份。
         _declared_outs = {os.path.realpath(t.out) for t in targets if t.out}
         dup = [t for t in found if t.out and os.path.realpath(t.out) in _declared_outs]
         if dup:
-            print(STEP + "扫出来的 %s 与声明目标是同一份 .out → 并入声明目标(不重复)"
-                  % " ".join(t.name for t in dup))
+            runlog.emit('text', STEP + "扫出来的 %s 与声明目标是同一份 .out → 并入声明目标(不重复)"
+                  % " ".join(t.name for t in dup), channel='B')
         targets += [t for t in found if t not in dup]
 
     if only:
@@ -365,56 +365,56 @@ def _main(paths, doc, src, depth, rounds, gap, pattern, only, live_only, live,
         targets = [t for t in targets if t.name in want]
         missed = sorted(want - {t.name for t in targets})
         if missed:
-            print("!! --only 没命中: %s" % " ".join(missed))
+            runlog.emit('text', "!! --only 没命中: %s" % " ".join(missed), channel='B')
             return 2
 
     probs = scan.check_plan(targets, live=live, live_only=live_only)
     if probs:
         for p in probs:
-            print("!! %s" % p)
+            runlog.emit('text', "!! %s" % p, channel='B')
         return 2
 
-    print("")
-    print("-- 认出 %d 个目标 --" % len(targets))
+    runlog.emit('text', "", channel='B')
+    runlog.emit('text', "-- 认出 %d 个目标 --" % len(targets), channel='B')
     for i, t in enumerate(targets, 1):
-        print("[%d/%d] %s" % (i, len(targets), scan.describe_target(t, verbose=verbose, to_dir=to_dir)
-                              .replace("[目标] ", "")))
+        runlog.emit('text', "[%d/%d] %s" % (i, len(targets), scan.describe_target(t, verbose=verbose, to_dir=to_dir)
+                              .replace("[目标] ", "")), channel='B')
     sk = scan.last_skipped()
     if sk:
-        print("")
-        print("-- 跳过 %d 项(不生成报告) --" % len(sk))
+        runlog.emit('text', "", channel='B')
+        runlog.emit('text', "-- 跳过 %d 项(不生成报告) --" % len(sk), channel='B')
         for p, why in sk:
-            print(STEP + "%s\n%s   → %s" % (p, STEP, why))
+            runlog.emit('text', STEP + "%s\n%s   → %s" % (p, STEP, why), channel='B')
 
     if dry:
-        print("")
-        print("-- --dry: 只解析目标, 不 build、不写盘 --")
-        print(STEP + "将生成 %d 份报告 + %d 份索引到 %s" % (len(targets), 1, to_dir))
-        print(STEP + "要真跑就去掉 --dry。")
+        runlog.emit('text', "", channel='B')
+        runlog.emit('text', "-- --dry: 只解析目标, 不 build、不写盘 --", channel='B')
+        runlog.emit('text', STEP + "将生成 %d 份报告 + %d 份索引到 %s" % (len(targets), 1, to_dir), channel='B')
+        runlog.emit('text', STEP + "要真跑就去掉 --dry。", channel='B')
         return 0
 
     results = []
     for i, t in enumerate(targets, 1):
         live_this = (live_only == t.name) if live_only else live
         rp = t.report_path(to_dir)
-        print("")
-        print("== [%d/%d] %s ==" % (i, len(targets), t.name))
+        runlog.emit('text', "", channel='B')
+        runlog.emit('text', "== [%d/%d] %s ==" % (i, len(targets), t.name), channel='B')
         if os.path.exists(rp) and not force:
             r = scan.TargetResult(t, "SKIP-EXISTS")
             r.report = rp
             results.append(r)
-            print(STEP + "跳过(已存在: %s; 要盖写加 --force)" % rp)
+            runlog.emit('text', STEP + "跳过(已存在: %s; 要盖写加 --force)" % rp, channel='B')
             continue
         r = _run_one(t, live_this, rounds, gap, pattern, verbose, to_dir=to_dir)
         results.append(r)
         if r.status == "FAIL":
-            print(STEP + "!! 失败: %s" % r.error)
+            runlog.emit('text', STEP + "!! 失败: %s" % r.error, channel='B')
             continue
-        print(STEP + "报告 %s" % r.report)
-        print(STEP + "符号 %d / 段 %d / 空闲洞 %d / 源码文件 %d / 耗时 %.1fs"
-              % (r.syms, r.sections, r.gaps, r.src_files, r.elapsed))
+        runlog.emit('text', STEP + "报告 %s" % r.report, channel='B')
+        runlog.emit('text', STEP + "符号 %d / 段 %d / 空闲洞 %d / 源码文件 %d / 耗时 %.1fs"
+              % (r.syms, r.sections, r.gaps, r.src_files, r.elapsed), channel='B')
         if r.live and r.live_ok is False:
-            print(STEP + "!! §4 没采到活体(见报告 caveats)")
+            runlog.emit('text', STEP + "!! §4 没采到活体(见报告 caveats)", channel='B')
 
     # ---- 索引 ----
     others = sorted(f for f in (os.listdir(to_dir) if os.path.isdir(to_dir) else [])
@@ -436,8 +436,8 @@ def _main(paths, doc, src, depth, rounds, gap, pattern, only, live_only, live,
     n_ok = sum(1 for r in results if r.status == "OK")
     n_skip = sum(1 for r in results if r.status.startswith("SKIP"))
     n_fail = sum(1 for r in results if r.status == "FAIL")
-    print("")
-    print("== 汇总 ==")
+    runlog.emit('text', "", channel='B')
+    runlog.emit('text', "== 汇总 ==", channel='B')
     for r in results:
         if r.status == "FAIL":
             note = r.error
@@ -445,15 +445,15 @@ def _main(paths, doc, src, depth, rounds, gap, pattern, only, live_only, live,
             note = "已存在(要盖写加 --force)"
         else:
             note = "符号 %d / 报告 %s" % (r.syms, os.path.basename(r.report or ""))
-        print("   %-32s %-14s %s" % (r.name, r.status, note))
-    print("   -- OK %d / 跳过 %d / 失败 %d / 共 %d --" % (n_ok, n_skip, n_fail, len(results)))
-    print("")
-    print("== 索引: %s ==" % index_path)
+        runlog.emit('text', "   %-32s %-14s %s" % (r.name, r.status, note), channel='B')
+    runlog.emit('text', "   -- OK %d / 跳过 %d / 失败 %d / 共 %d --" % (n_ok, n_skip, n_fail, len(results)), channel='B')
+    runlog.emit('text', "", channel='B')
+    runlog.emit('text', "== 索引: %s ==" % index_path, channel='B')
     if log_path:
-        print("== 日志: %s ==" % log_path)
-    print("")
-    print("   下一步: 打开 索引.md 看覆盖是否完整; 再读各份报告的 §7(开放问题) ——")
-    print("           那是建画像的任务清单。")
+        runlog.emit('text', "== 日志: %s ==" % log_path, channel='B')
+    runlog.emit('text', "", channel='B')
+    runlog.emit('text', "   下一步: 打开 索引.md 看覆盖是否完整; 再读各份报告的 §7(开放问题) ——", channel='B')
+    runlog.emit('text', "           那是建画像的任务清单。", channel='B')
     return 1 if n_fail else 0
 
 

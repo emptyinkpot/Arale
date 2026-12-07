@@ -13,7 +13,6 @@ from application.meter import Meter
 from application.freezes import trigger_instant
 from meterlib.p698 import FREEZE_SUBCLASS_IMMEDIATE
 from common import runlog
-from common.console import ensure_utf8_stdout
 
 TRIGGERS = 4  # 采集四次触发，观察最近三条的轮换
 TRIGGER_INTERVAL = 60.0  # 上次动作应答后至少等待60秒再触发
@@ -28,7 +27,7 @@ def capture(label, func, *args, **kwargs):
     except Exception as exc:
         result.update(exception=type(exc).__name__, detail=str(exc))
     result["answered_at"] = datetime.datetime.now().isoformat(timespec="milliseconds")
-    print(result, flush=True)
+    runlog.emit("text", result, flush=True, channel='B')
     return result
 
 
@@ -47,10 +46,10 @@ def print_slots(stage, result, *, records=False):
                          for index, actual in (enumerate(value, 1) if energy and isinstance(value, list)
                                                else [(int(oad[-2:], 16) if energy else None, value)])]
             for index, slot, actual in items:
-                print({"label": stage, "oad": oad, "slot": slot if energy else "测量量",
+                runlog.emit("text", {"label": stage, "oad": oad, "slot": slot if energy else "测量量",
                        "seq": group.get("seq"), "stamp": group.get("stamp"),
                        "requested_at": result["requested_at"], "answered_at": result["answered_at"],
-                       "value": actual}, flush=True)
+                       "value": actual}, flush=True, channel='B')
 
 
 def read_current(meter, columns, stage):
@@ -86,7 +85,7 @@ def collect(meter, columns):
         if next_trigger is not None:
             remaining = next_trigger - time.monotonic()
             if remaining > 0:
-                print({"label": "等待下次触发", "seconds": remaining}, flush=True)
+                runlog.emit("text", {"label": "等待下次触发", "seconds": remaining}, flush=True, channel='B')
                 while remaining > 0:
                     time.sleep(min(remaining, 1.0))
                     remaining = next_trigger - time.monotonic()
@@ -108,10 +107,9 @@ def collect(meter, columns):
 
 
 def main():
-    ensure_utf8_stdout()
-    with runlog.run("4_1_immediate_freeze_com", logdir=str(Path(__file__).resolve().parent / "log")) as log:
-        print("详细日志：", log, flush=True)
-        print("保留原瞬时冻结配置；自然等待，四次触发间隔至少60秒；不修改表钟。", flush=True)
+    with runlog.execute("4_1_immediate_freeze_com", logdir=str(Path(__file__).resolve().parent / "log")) as log:
+        runlog.emit("text", "详细日志：", log, flush=True, channel='B')
+        runlog.emit("text", "保留原瞬时冻结配置；自然等待，四次触发间隔至少60秒；不修改表钟。", flush=True, channel='B')
         with Meter() as meter:
             entered = False
             try:
@@ -123,9 +121,9 @@ def main():
                     return
                 columns = tuple(dict.fromkeys(oad for _, oad, _ in config["value"]))
                 if not columns:
-                    print("未读到关联对象配置，停止触发。", flush=True)
+                    runlog.emit("text", "未读到关联对象配置，停止触发。", flush=True, channel='B')
                     return
-                print({"label": "本轮采集对象OAD", "value": columns}, flush=True)
+                runlog.emit("text", {"label": "本轮采集对象OAD", "value": columns}, flush=True, channel='B')
                 collect(meter, columns)
             finally:
                 if entered:

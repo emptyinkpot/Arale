@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """clear_event —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.gdbvalue import gdb_ints
 
 import meterlib.p645 as _defs_p645
@@ -164,13 +165,13 @@ def clr_event_send(ser, wait=2.5, dis=None, quiet=False):
     """
     if dis is None:
         if not quiet:
-            print("\n== 5-5 发送 645 0x1B 事件清零 | 帧内标识 = 0x%08X(全清) ==" % CLR_EV_DIS_ALL)
+            runlog.emit("text", "\n== 5-5 发送 645 0x1B 事件清零 | 帧内标识 = 0x%08X(全清) ==" % CLR_EV_DIS_ALL, channel='A')
         res = send("645.clear.event", wait=wait, _json=True, ser_shared=ser)
         rx_hex, tx = res.get("rx") or "", res.get("tx") or ""
         rx = bytes.fromhex(rx_hex.replace(" ", ""))
     else:
         if not quiet:
-            print("\n== 5-5 发送 645 0x1B 事件清零 | 帧内标识 = 0x%08X(按标识部分清) ==" % int(dis))
+            runlog.emit("text", "\n== 5-5 发送 645 0x1B 事件清零 | 帧内标识 = 0x%08X(按标识部分清) ==" % int(dis), channel='A')
         data = bytearray(CLEAR_EVENT_DATA)
         data[8:12] = int(dis).to_bytes(4, "little")     # CLEAR_EVENT_DATA[8:12] = DAT4..DAT7
         frame = frame_645(0x1B, bytes(data), addr=_defs_p645.table_address())

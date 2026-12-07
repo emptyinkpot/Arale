@@ -11,9 +11,8 @@ from application import services as app_flows
 from application.meter import Meter
 from application.events import read_event_snapshots, clear_all_events, clear_event
 from application.events import event_difference
-from application.result import capture, save as save_result
+from application.result import capture
 from common import runlog
-from common.console import ensure_utf8_stdout
 
 
 def main(argv=None):
@@ -26,15 +25,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 0 <= args.event <= 255 or args.event in (0x13, 0x15):
         parser.error('--event应选择普通事件；保护对象由suite模式单独采集')
-    ensure_utf8_stdout()
     logdir = Path(__file__).parent / 'log'
     logdir.mkdir(exist_ok=True)
     path = logdir / ('6_2_clear_event_com_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.json')
     report = {'mode': args.mode, 'event': args.event, 'collection_only': True, 'stages': [], 'not_collected': [
         '厂外合法加密及MAC认证成功清零', '断电保存',
         '事件清零历史的断电保留']}
-    def save():
-        save_result(path, report)
     def controls(meter):
         from application.objects import BASIC_ENERGY_OADS, FREEZE_SUBCLASSES
         return {
@@ -53,7 +49,8 @@ def main(argv=None):
         return result
     latest = None
     latest_controls = None
-    with runlog.run('6_2_clear_event_com', logdir=str(logdir)):
+    with runlog.execute('6_2_clear_event_com', logdir=str(logdir),
+                    result_json=True, result_path=path):
         try:
             with Meter(port=args.port) as meter:
                 try:
@@ -62,25 +59,25 @@ def main(argv=None):
                     latest = report['baseline']
                     if args.mode != 'read':
                         latest_controls = controls(meter)
-                    save()
+                    runlog.emit('result', data=report, channel='B')
                     if args.mode == 'read':
-                        print('只读采集完成，未发送清零命令。', flush=True)
+                        runlog.emit("text", '只读采集完成，未发送清零命令。', flush=True, channel='B')
                         return 0
                     def stage(name, target, outside=False, tagged=True):
                         nonlocal latest, latest_controls
                         factory(meter)
                         item = {'name': name, 'before': latest, 'controls_before': latest_controls}
                         report['stages'].append(item)
-                        save()
+                        runlog.emit('result', data=report, channel='B')
                         item['target'] = target
                         item['factory_state'] = 'outside' if outside else 'inside'
                         timetag = None
                         if tagged:
                             item['time_source'] = app_flows.read_timetag(meter)
-                            save()
+                            runlog.emit('result', data=report, channel='B')
                             if item['time_source']['stopped']:
                                 item.update(executed=False, reason=item['time_source']['reason'])
-                                save()
+                                runlog.emit('result', data=report, channel='B')
                                 return item
                             timetag = item['time_source']['data']
                         item['timetag'] = timetag
@@ -90,13 +87,13 @@ def main(argv=None):
                                     app_ops.failed(item['exit_factory']['data']) or
                                     item['exit_factory']['data']['decoded'] is not True):
                                 item.update(executed=False, reason='退出厂内未确认，未发送厂外命令')
-                                save()
+                                runlog.emit('result', data=report, channel='B')
                                 return item
                         call = (lambda: clear_all_events(meter, execute=True, timetag=timetag)) if target is None else (
                             lambda: clear_event(meter, target, execute=True, timetag=timetag))
                         item['executed'] = True
                         item['operation'] = capture(call)
-                        save()
+                        runlog.emit('result', data=report, channel='B')
                         # 总清和编程事件分项清零可能退出厂内，读取前重新进入。
                         item['factory_after'] = factory(meter)
                         item['after'] = snapshot(meter)
@@ -106,8 +103,8 @@ def main(argv=None):
                         op = item['operation']
                         dar = op.get('data', {}).get('dar') if op['ok'] else None
                         item['difference'] = event_difference(item['before'], item['after'])
-                        print(name, 'DAR=', dar, flush=True)
-                        save()
+                        runlog.emit("text", name, 'DAR=', dar, flush=True, channel='B')
+                        runlog.emit('result', data=report, channel='B')
                         return item
                     if args.mode == 'suite':
                         for name, target, outside, tagged in (
@@ -124,8 +121,8 @@ def main(argv=None):
                 finally:
                     report['exit_factory'] = capture(meter.exit_factory)
         finally:
-            save()
-            print('完整原始数据：', path, flush=True)
+            runlog.emit('result', data=report, channel='B')
+            runlog.emit("text", '完整原始数据：', path, flush=True, channel='B')
     return 0
 
 

@@ -11,7 +11,7 @@ import datetime
 import time
 from common import runlog
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -103,7 +103,7 @@ def step_settlement_data(ctx):
                 fb = pb.read_symbol('TAB_FrezObj', CURRENT.OUT_PATH)
                 so = pb.read_symbol('TAB_SelObj', CURRENT.OUT_PATH)
         except Exception as exc:            # 探针开不起来 / 读不成 → 这一条记"没做成"
-            print("   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc)
+            runlog.emit('text', "   !! 探针不可用(%s) ⇒ 对象表这一次读不到" % exc, channel='B')
     rows_ob = application.services_debug.frez_obj.freobj_row(fb, so, OBJ_ROW)
     ok_ob, why_ob = application.services_debug.frez_obj.freobj_check(rows_ob, OBJ_ROW, tag=application.services_debug.frez_obj.FREZOBJ_ROW_TAG[OBJ_ROW])
     S["obj"] = (ok_ob, ("用户指定只做黑盒 ⇒ 这一条不做" if ctx.waived else why_ob))
@@ -194,7 +194,7 @@ def step_settlement_boundary(ctx):
     if rb6 and rb6[1] == d0:
         ctx.state["dirty"] = False
     else:
-        print("   !! 结算日收尾写回 d0=%d 未命中(实为 %s), 留给收尾段兜底" % (d0, rb6))
+        runlog.emit('text', "   !! 结算日收尾写回 d0=%d 未命中(实为 %s), 留给收尾段兜底" % (d0, rb6), channel='B')
 
     # ⚠ 基线必须**在这一刻**重取: 上面 1 号/28 号两次被收下的写已经各落了一条记录,
     #   沿用第一步的序号会让下面「每改一次恰 +1」当场假红。
@@ -242,7 +242,7 @@ def step_settlement_boundary(ctx):
     if rb and rb[1] == d0:
         ctx.state["dirty"] = False
     else:
-        print("   !! 结算日回读 != d0=%d (实为 %s), 留给收尾段兜底" % (d0, rb))
+        runlog.emit('text', "   !! 结算日回读 != d0=%d (实为 %s), 留给收尾段兜底" % (d0, rb), channel='B')
 
 
 # ============================================================================
@@ -302,8 +302,8 @@ def step_poweroff_catchup(ctx):
         _abort(C, None, "表钟读不出来(%r) ⇒ 拨钟目标算不出, 这一趟没做成" % ct7)
         return
 
-    print("\n[拨钟] 历史补全: 往前跨 %d 个月 —— 表钟=%s → 目标=%s(日取结算日 %d 号, 时刻 12:00:00)"
-          % (CATCHUP_MONTHS, ct7, tgt7, d0))
+    runlog.emit('text', "\n[拨钟] 历史补全: 往前跨 %d 个月 —— 表钟=%s → 目标=%s(日取结算日 %d 号, 时刻 12:00:00)"
+          % (CATCHUP_MONTHS, ct7, tgt7, d0), channel='B')
     hits = []
     if ctx.g is None:
         # 台面没接探针: 白盒那半不做, 但**这一帧照发** —— 黑盒那两条(条数/时标)全靠它
@@ -337,11 +337,11 @@ def step_poweroff_catchup(ctx):
     ix7 = [application.services_debug.frez_common.st_int(v.get("i")) for v in vs7]
     b7 = gdb_bytes(vs7[0].get("buff")) if vs7 else []
     ts7 = application.freezes.frez_expect_ts(b7) or "读不到"
-    print("   [观察] 补冻写点: 停 %d 次(要 %d 次); frezNum=%s(期望 %d); i=%s(期望 0..%d); "
+    runlog.emit('text', "   [观察] 补冻写点: 停 %d 次(要 %d 次); frezNum=%s(期望 %d); i=%s(期望 0..%d); "
           "第一次那刻 buff[:6]=%s(时标 %s)"
           % (len(hits), _defs_billfrez.BILLFREZ_ADD, fn7, _defs_billfrez.BILLFREZ_ADD, ix7,
              _defs_billfrez.BILLFREZ_ADD - 1,
-             " ".join("%02X" % x for x in b7[:6]) if b7 else "读不到", ts7))
+             " ".join("%02X" % x for x in b7[:6]) if b7 else "读不到", ts7), channel='B')
     C["hits"] = hits
 
     # 黑盒读回: 12 条 + 第 13 格
@@ -411,14 +411,14 @@ def step_poweroff_real(ctx):
     power_target = (base - datetime.timedelta(seconds=POWER_CROSS_LEAD)).strftime("%Y-%m-%d %H:%M:%S")
     P["power_target"] = power_target
 
-    print("\n" + "=" * 72)
-    print("真实停电补全测试")
-    print("  结算日       : 每月 %d 日" % d0)
-    print("  停电前目标钟 : %s" % power_target)
-    print("  停电前序号   : %s" % before_seq)
-    print("请执行: 1) 脚本即将把表钟拨到结算日前; 2) 立即切断被测表真实电源;")
-    print("        3) 保持断电, 跨过每月 %d 日 00:00; 4) 重新上电; 5) 回车继续。" % d0)
-    print("=" * 72)
+    runlog.emit('text', "\n" + "=" * 72, channel='B')
+    runlog.emit('text', "真实停电补全测试", channel='B')
+    runlog.emit('text', "  结算日       : 每月 %d 日" % d0, channel='B')
+    runlog.emit('text', "  停电前目标钟 : %s" % power_target, channel='B')
+    runlog.emit('text', "  停电前序号   : %s" % before_seq, channel='B')
+    runlog.emit('text', "请执行: 1) 脚本即将把表钟拨到结算日前; 2) 立即切断被测表真实电源;", channel='B')
+    runlog.emit('text', "        3) 保持断电, 跨过每月 %d 日 00:00; 4) 重新上电; 5) 回车继续。" % d0, channel='B')
+    runlog.emit('text', "=" * 72, channel='B')
 
     _dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), power_target, chip='计量芯', timeout=3.0))
     v, note = ('PASS' if _dar == 0 else 'FAIL'), f'DAR={_dar} ({dar_reason(_dar)})'
@@ -436,7 +436,7 @@ def step_poweroff_real(ctx):
     # ---- 必阻塞: 等**真实断电** ----
     # 不靠键盘 —— 靠"表还答不答"这个**可观测**的条件。它是必要阻塞: 没断电就一直等, 不放行;
     # 而且它顺带就是证据: 表从"应"变成"不应", 是断电真的发生过的直接观察。
-    print("\n>>> 现在切断被测表真实电源 <<<")
+    runlog.emit('text', "\n>>> 现在切断被测表真实电源 <<<", channel='B')
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
         if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is None:
@@ -447,14 +447,14 @@ def step_poweroff_real(ctx):
                % POWER_OFF_TIMEOUT)
         return
     P["off_confirmed"] = True
-    print("   [OK] 已确认断电(表不再应答)")
+    runlog.emit('text', "   [OK] 已确认断电(表不再应答)", channel='B')
 
     # ---- 强制保持断电时长, 不让"没跨过 0 点就上电"蒙混过去 ----
-    print("   保持断电 %d 秒(让表内 RTC 跨过每月 %d 日 00:00)..." % (POWER_MIN_OFF, d0))
+    runlog.emit('text', "   保持断电 %d 秒(让表内 RTC 跨过每月 %d 日 00:00)..." % (POWER_MIN_OFF, d0), channel='B')
     time.sleep(POWER_MIN_OFF)
 
     # ---- 必阻塞: 等**重新上电** ----
-    print(">>> 现在可以重新上电了 <<<")
+    runlog.emit('text', ">>> 现在可以重新上电了 <<<", channel='B')
     t_end = time.time() + POWER_OFF_TIMEOUT
     while time.time() < t_end:
         if app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', timeout=1.0, quiet=True)) is not None:
@@ -464,7 +464,7 @@ def step_poweroff_real(ctx):
         _abort(P, False, "%.0fs 内表一直不应答 ⇒ 没有上电 ⇒ 本步中止" % POWER_OFF_TIMEOUT)
         return
     P["on_confirmed"] = True
-    print("   [OK] 已确认上电(表恢复应答)")
+    runlog.emit('text', "   [OK] 已确认上电(表恢复应答)", channel='B')
     # ⚠ 上电后表已退出厂内模式(断电会丢) —— 读冻结记录前必须重新进厂内,
     #   否则每一笔读都回 DAR=20(安全认证不匹配), 看着像"读不到记录"。
     ctx.enter_factory()
@@ -477,8 +477,8 @@ def step_poweroff_real(ctx):
     #                                            补冻无从触发(不是固件不补, 是没东西可补)
     ct_after = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))      # 不 quiet: 这个值必须进日志
     P["clock_after"] = ct_after
-    print("   断电后表钟 = %s   (断电前 = %s; 断电 ≥ %d 秒, 只该更晚)"
-          % (ct_after, power_target, POWER_MIN_OFF))
+    runlog.emit('text', "   断电后表钟 = %s   (断电前 = %s; 断电 ≥ %d 秒, 只该更晚)"
+          % (ct_after, power_target, POWER_MIN_OFF), channel='B')
     _a, _b = commands.clock_dt(ct_after), commands.clock_dt(power_target)
     if _a is None or _b is None:
         _abort(P, None, "上电后表钟读不到/解析不了 ⇒ 断没断电期间走时定性不了, 停电补全判不了")
@@ -489,10 +489,10 @@ def step_poweroff_real(ctx):
                          "这不是固件没补, 是没东西可补"
                % (power_target, ct_after))
         return
-    print("   [结论] 钟保住了(断电期间继续走, %s → %s) ⇒ '错过结算时刻'成立, 继续看补冻"
-          % (power_target, ct_after))
+    runlog.emit('text', "   [结论] 钟保住了(断电期间继续走, %s → %s) ⇒ '错过结算时刻'成立, 继续看补冻"
+          % (power_target, ct_after), channel='B')
 
-    print("   上电后等待启动补冻 %d 秒..." % POWER_ON_WAIT)
+    runlog.emit('text', "   上电后等待启动补冻 %d 秒..." % POWER_ON_WAIT, channel='B')
     time.sleep(POWER_ON_WAIT)
 
     # ---- 轮询最新序号, 不靠固定 sleep 猜补冻做完没有 ----
@@ -537,20 +537,20 @@ def cleanup_billday(ctx):
     if d0 is None or not dirty:
         return
     try:
-        print("\n!! 结算日兜底被触发")
-        print("   原因：写回 d0 那次没确认成功")
-        print("   下面只负责恢复现场")
+        runlog.emit('text', "\n!! 结算日兜底被触发", channel='B')
+        runlog.emit('text', "   原因：写回 d0 那次没确认成功", channel='B')
+        runlog.emit('text', "   下面只负责恢复现场", channel='B')
         ctx.enter_factory()                    # 兜底自带前置, 不假设前面走到哪一步
         commands.write_billday(ser, d0)
         rbf = commands.read_billday(ser)
         if rbf and rbf[1] == d0:
-            print("   兜底结果：表已恢复每月%d号" % d0)
+            runlog.emit('text', "   兜底结果：表已恢复每月%d号" % d0, channel='B')
         else:
-            print("   !! 兜底回读未命中：%s" % (rbf,))     # rbf 是元组 ⇒ 必须包一层, 否则 % 把它当参数表
-            print("      表结算日可能仍非 %d 号, 请人工核" % d0)
+            runlog.emit('text', "   !! 兜底回读未命中：%s" % (rbf,), channel='B')     # rbf 是元组 ⇒ 必须包一层, 否则 % 把它当参数表
+            runlog.emit('text', "      表结算日可能仍非 %d 号, 请人工核" % d0, channel='B')
     except Exception as exc:
-        print("   !! 结算日兜底失败：%s" % exc)
-        print("      表结算日可能已非 %d 号, 请人工处理" % d0)
+        runlog.emit('text', "   !! 结算日兜底失败：%s" % exc, channel='B')
+        runlog.emit('text', "      表结算日可能已非 %d 号, 请人工处理" % d0, channel='B')
 
 
 def cleanup_clock(ctx):
@@ -565,7 +565,7 @@ def cleanup_clock(ctx):
     target = (datetime.datetime.now()
               + datetime.timedelta(seconds=CLOCK_SKEW)).strftime("%Y-%m-%d %H:%M:%S")
     try:
-        print("\n== 表钟兜底: 拨回真实时间 %s(本机墙钟 +%d 秒) ==" % (target, CLOCK_SKEW))
+        runlog.emit('text', "\n== 表钟兜底: 拨回真实时间 %s(本机墙钟 +%d 秒) ==" % (target, CLOCK_SKEW), channel='B')
         ctx.enter_factory()                        # 兜底自带前置(理由同 cleanup_billday)
         _dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), target, chip='计量芯', timeout=3.0))
         v, note = ('PASS' if _dar == 0 else 'FAIL'), f'DAR={_dar} ({dar_reason(_dar)})'
@@ -574,22 +574,22 @@ def cleanup_clock(ctx):
         got_n = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))     # 发送 → 管理芯: 跟随那颗回读
         hit = bool(got_m and got_m[:16] == target[:16] and got_n and got_n[:16] == target[:16])
         if v != "PASS" or not hit:
-            print("   !! 表钟兜底回读未命中：Set=%s(%s)" % (v, note))
-            print("      主钟=%s / 管理芯=%s, 目标 %s" % (got_m, got_n, target))
-            print("      表钟可能仍停在测试拨到的时刻, 请人工核")
+            runlog.emit('text', "   !! 表钟兜底回读未命中：Set=%s(%s)" % (v, note), channel='B')
+            runlog.emit('text', "      主钟=%s / 管理芯=%s, 目标 %s" % (got_m, got_n, target), channel='B')
+            runlog.emit('text', "      表钟可能仍停在测试拨到的时刻, 请人工核", channel='B')
         else:
-            print("   兜底结果：主钟=%s 管理芯=%s —— 都已拨回真实时间" % (got_m, got_n))
+            runlog.emit('text', "   兜底结果：主钟=%s 管理芯=%s —— 都已拨回真实时间" % (got_m, got_n), channel='B')
     except Exception as exc:
-        print("   !! 表钟兜底失败：%s" % exc)
-        print("      表钟可能仍停在测试拨到的时刻, 请人工核")
+        runlog.emit('text', "   !! 表钟兜底失败：%s" % exc, channel='B')
+        runlog.emit('text', "      表钟可能仍停在测试拨到的时刻, 请人工核", channel='B')
 
 
 def _dump_data(ctx):
     data = getattr(ctx, "data", None) or {}
 
-    print("\n== 4-6 实测数据汇总（本次现场实际采集结果） ==")
+    runlog.emit('text', "\n== 4-6 实测数据汇总（本次现场实际采集结果） ==", channel='B')
     if not data:                                               # 一步都没跑到 ⇒ 没有现场值可打
-        print("   !! 采集层一份数据都没存下(全部步骤都没跑到)")
+        runlog.emit('text', "   !! 采集层一份数据都没存下(全部步骤都没跑到)", channel='B')
 
     S = data.get("settlement") or {}
     B = data.get("boundary") or {}
@@ -597,59 +597,59 @@ def _dump_data(ctx):
     C = data.get("catchup") or {}
     P = data.get("poweroff") or {}
 
-    print("   [基础·结算日]     写前=%s; 范围段写回 d0 后回读=%s; 改日段写回后回读=%s"
-          % (S.get("billday_before"), B.get("writeback_d0", {}).get("read"), B.get("readback")))
-    print("   [基础·表钟]       第一步=%s → 目标 %s(跨点日 %s)"
-          % (S.get("clock_before"), S.get("clock_target"), S.get("cross_day")))
+    runlog.emit('text', "   [基础·结算日]     写前=%s; 范围段写回 d0 后回读=%s; 改日段写回后回读=%s"
+          % (S.get("billday_before"), B.get("writeback_d0", {}).get("read"), B.get("readback")), channel='B')
+    runlog.emit('text', "   [基础·表钟]       第一步=%s → 目标 %s(跨点日 %s)"
+          % (S.get("clock_before"), S.get("clock_target"), S.get("cross_day")), channel='B')
     for _t, _ev in (("存储深度", S.get("depth")), ("对象表第 %d 行" % OBJ_ROW, S.get("obj"))):
-        print("   [基础·%-10s] %s" % (_t, "没采到" if not _ev else _ev[1]))
+        runlog.emit('text', "   [基础·%-10s] %s" % (_t, "没采到" if not _ev else _ev[1]), channel='B')
 
-    print("   [一·跨结算点]     写前序号=%s; 跨点后=%s"
-          % (S.get("base_seq"), application.services_debug.frez_year.rec_row_txt(S.get("cross_rows"))))
-    print("                     实测明细=%s" % (S.get("cross_ev") or (None, "没采到"))[1])
-    print("                     快照整列=%s" % (S.get("snapshot_natural") or (None, "没采到"))[1])
+    runlog.emit('text', "   [一·跨结算点]     写前序号=%s; 跨点后=%s"
+          % (S.get("base_seq"), application.services_debug.frez_year.rec_row_txt(S.get("cross_rows"))), channel='B')
+    runlog.emit('text', "                     实测明细=%s" % (S.get("cross_ev") or (None, "没采到"))[1], channel='B')
+    runlog.emit('text', "                     快照整列=%s" % (S.get("snapshot_natural") or (None, "没采到"))[1], channel='B')
 
     for d in (B.get("days") or []):
-        print("   [二·写 %2d 号]     %s; 写前表上现值=%s; 序号 %s→%s"
-              % (d["day"], d["detail"], d["cur_before"], d["seq_before"], d["seq_after"]))
+        runlog.emit('text', "   [二·写 %2d 号]     %s; 写前表上现值=%s; 序号 %s→%s"
+              % (d["day"], d["detail"], d["cur_before"], d["seq_before"], d["seq_after"]), channel='B')
     for _k in ("alt_after", "back_after"):
         _a = B.get(_k) or {}
         if _a:
-            print("   [二·%s] %s; %s" % (_k, application.services_debug.frez_year.rec_row_txt(_a.get("row")),
-                                        (_a.get("ev") or (None, "没采到"))[1]))
+            runlog.emit('text', "   [二·%s] %s; %s" % (_k, application.services_debug.frez_year.rec_row_txt(_a.get("row")),
+                                        (_a.get("ev") or (None, "没采到"))[1]), channel='B')
 
-    print("   [三·需量]         现场无载体: %s" % (D.get("reason") or "本步没跑到"))
+    runlog.emit('text', "   [三·需量]         现场无载体: %s" % (D.get("reason") or "本步没跑到"), channel='B')
     for _l in (D.get("source_audit") or []):                   # 实现核查证据: 源码, 不是现场实测
-        print("                     实现核查: %s" % _l)
+        runlog.emit('text', "                     实现核查: %s" % _l, channel='B')
 
     if C.get("abort"):
-        print("   [四·历史补冻]     没做成: %s" % C["abort"][1])
+        runlog.emit('text', "   [四·历史补冻]     没做成: %s" % C["abort"][1], channel='B')
     else:
-        print("   [四·历史补冻]     表钟=%s → 目标 %s; 补冻写点停 %d 次"
-              % (C.get("clock_before"), C.get("clock_target"), len(C.get("hits") or [])))
+        runlog.emit('text', "   [四·历史补冻]     表钟=%s → 目标 %s; 补冻写点停 %d 次"
+              % (C.get("clock_before"), C.get("clock_target"), len(C.get("hits") or [])), channel='B')
         for _p, _r in enumerate(C.get("rows") or [], 1):
-            print("                     pos %2d  %s" % (_p, application.services_debug.frez_year.rec_row_txt(_r)))
-        print("                     pos %2d  %s  ← 超深度那一格, 按设计本就该是空的"
-              % (_defs_billfrez.BILLFREZ_ADD + 1, application.services_debug.frez_year.rec_row_txt(C.get("over_row"))))
+            runlog.emit('text', "                     pos %2d  %s" % (_p, application.services_debug.frez_year.rec_row_txt(_r)), channel='B')
+        runlog.emit('text', "                     pos %2d  %s  ← 超深度那一格, 按设计本就该是空的"
+              % (_defs_billfrez.BILLFREZ_ADD + 1, application.services_debug.frez_year.rec_row_txt(C.get("over_row"))), channel='B')
 
     if P.get("abort"):
-        print("   [四·真实停电]     没做成: %s" % P["abort"][1])
+        runlog.emit('text', "   [四·真实停电]     没做成: %s" % P["abort"][1], channel='B')
     else:
-        print("   [四·真实停电]     拨钟=%s; 断电前钟=%s 序号=%s; 上电后钟=%s 序号=%s"
+        runlog.emit('text', "   [四·真实停电]     拨钟=%s; 断电前钟=%s 序号=%s; 上电后钟=%s 序号=%s"
               % (P.get("set_result"), P.get("clock_check"), P.get("before_seq"),
-                 P.get("clock_after"), P.get("seq_after")))
+                 P.get("clock_after"), P.get("seq_after")), channel='B')
         for _r in (P.get("rows") or []):
-            print("                     %s" % application.services_debug.frez_year.rec_row_txt(_r))
+            runlog.emit('text', "                     %s" % application.services_debug.frez_year.rec_row_txt(_r), channel='B')
 
     # 读取 runlog 保存的断点留痕，只报命中与否。
     bp_bag = runlog.kept_breakpoints()
     for r in bp_bag:
         if not r:                            # 没会话 / 断点没下上 ⇒ 压根没有记录
-            print("   [参考]     %-6s %s" % ("没做成", "这一次没接 J-Link 或断点没下上"))
+            runlog.emit('text', "   [参考]     %-6s %s" % ("没做成", "这一次没接 J-Link 或断点没下上"), channel='B')
             continue
-        print("   [参考]     %-6s %s"
+        runlog.emit('text', "   [参考]     %-6s %s"
               % ("命中" if r.get("ok") is True else
-                 ("没命中" if r.get("ok") is None else "触发出错"), r.get("name")))
+                 ("没命中" if r.get("ok") is None else "触发出错"), r.get("name")), channel='B')
 
 
 def _banner():

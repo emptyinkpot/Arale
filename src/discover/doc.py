@@ -259,9 +259,11 @@ def extract(doc_path):
     return res
 
 
-# 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 迁自 meterlib)。
+# 控制台 UTF-8 编码统一由 common/runlog.py 提供。
 # 本包只依赖 common(不是 meterlib), 故可直接引 —— 原先各内联一份的理由(它住在协议层)已消失。
-from common.console import ensure_utf8_stdout
+from common import runlog
+
+from common.runlog import ensure_utf8_stdout
 
 
 def main(argv=None):
@@ -276,18 +278,18 @@ def main(argv=None):
 
     r = extract(args.doc)
     if args.json:
-        print(json.dumps(r, ensure_ascii=False, indent=2))
+        runlog.emit('text', json.dumps(r, ensure_ascii=False, indent=2), channel='B')
         return 0
-    print("== 总纲抽取: %s ==" % r["path"])
-    print("   %d B / %d 行 / %d 个标题 / %d 张表" % (r["bytes"], r["lines"], len(r["sections"]), len(r["tables"])))
-    print("   帧 %d 条(需厂内 %d)  OAD 映射 %d 条  服务 %d 条  DI/对象号 %d 个"
+    runlog.emit('text', "== 总纲抽取: %s ==" % r["path"], channel='B')
+    runlog.emit('text', "   %d B / %d 行 / %d 个标题 / %d 张表" % (r["bytes"], r["lines"], len(r["sections"]), len(r["tables"])), channel='B')
+    runlog.emit('text', "   帧 %d 条(需厂内 %d)  OAD 映射 %d 条  服务 %d 条  DI/对象号 %d 个"
           % (len(r["frames"]), sum(1 for f in r["frames"] if f["needs_factory"]),
-             len(r["oads"]), len(r["services"]), len(r["dis"])))
+             len(r["oads"]), len(r["services"]), len(r["dis"])), channel='B')
     for c in r["caveats"]:
-        print("   ⚠ %s" % c)
-    print("   -- 需人读的节 --")
+        runlog.emit('text', "   ⚠ %s" % c, channel='B')
+    runlog.emit('text', "   -- 需人读的节 --", channel='B')
     for h in r["human_only"]:
-        print("      L%-5d %s  (%s)" % (h["lineno"], h["title"], h["why"]))
+        runlog.emit('text', "      L%-5d %s  (%s)" % (h["lineno"], h["title"], h["why"]), channel='B')
     return 0
 
 

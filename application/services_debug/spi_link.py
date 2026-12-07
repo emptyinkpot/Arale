@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """spi_link —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from swdbg import breakpoint
 from meterlib.p698 import encode_request
 
@@ -292,15 +293,15 @@ def spi_link_roundtrip(ser, sess=None, bp_req=None, bp_land=None, bp_volt=None, 
     def add(name, ok, detail, crit=None, obs=judge.SERIAL, falsify=None):
         recs.append(rec(name, ok, detail, crit=crit, obs=obs, falsify=falsify))
 
-    print("\n== 7-4 计量芯 SPI 链路冒烟 (Communicate.c:1006 发请求 / :1039 落位) ==")
+    runlog.emit("text", "\n== 7-4 计量芯 SPI 链路冒烟 (Communicate.c:1006 发请求 / :1039 落位) ==", channel='A')
 
     # ---------- ⑤ SPI 送来的量在 698 上出得出(串口观测) ----------
     ud = Meter.attach(ser).exchange(encode_request('read', 0, SPI_VOLT_OAD), chip='管理芯', timeout=wait)['apdu']
     uv = spi_volt_from_ud(ud)
-    print("   698 GET %s(A相电压) → %s" % (
+    runlog.emit("text", "   698 GET %s(A相电压) → %s" % (
         SPI_VOLT_OAD,
         ("整数 %d (报文单位 0.1V ⇒ %.1f V)" % (uv, uv / 10.0)) if uv is not None
-        else "没读到单标量应答, 原文 %s" % (bytes(ud or b"").hex(" ").upper() or "(静默)")))
+        else "没读到单标量应答, 原文 %s" % (bytes(ud or b"").hex(" ").upper() or "(静默)")), channel='A')
     add("⑤ 698 读 %s(A相电压)读得到且非零" % SPI_VOLT_OAD,
         None if uv is None else (uv != 0),
         ("读到 %d(%.1f V)" % (uv, uv / 10.0)) if uv is not None
@@ -310,7 +311,7 @@ def spi_link_roundtrip(ser, sess=None, bp_req=None, bp_land=None, bp_volt=None, 
     # ---------- ①②③④ 断点观测 ----------
     if sess is None:
         why.append("本次没有断点会话(没接 J-Link, 或用户指定只做黑盒) ⇒ 判①②③④ 没做成")
-        print("   [白盒] %s" % why[-1])
+        runlog.emit("text", "   [白盒] %s" % why[-1], channel='A')
         # ⚠ `falsify` 这几条**照样得写**: 缺了它, 判据会打出"认领它的证据答不出『什么固件会让它
         #   FAIL』"—— 那是对**没做成**的制度性抱怨, 与本次没接 J-Link 无关, 读的人会当成固件嫌疑。
         for _c, _t, _f in (("①", "请求恒为固定读", "请求随表内数据变 ⇒ 各拍字节不等"),
@@ -328,12 +329,12 @@ def spi_link_roundtrip(ser, sess=None, bp_req=None, bp_land=None, bp_volt=None, 
     no_req = sess.set_break(bp_req)
     no_land = sess.set_break(bp_land)
     no_volt = sess.set_break(bp_volt)
-    print("   [白盒] 断[A] %s → bp %s (SPI 固定读请求口) / 断[B] %s → bp %s (数据落位口) / "
+    runlog.emit("text", "   [白盒] 断[A] %s → bp %s (SPI 固定读请求口) / 断[B] %s → bp %s (数据落位口) / "
           "断[C] %s → bp %s (电压段落位之后)"
           % (breakpoint.text(bp_req), no_req, breakpoint.text(bp_land), no_land,
-             breakpoint.text(bp_volt), no_volt))
-    print("   [白盒] 三个口都是**自然停**、没有触发动作: 断[A] 每转一圈一次, 断[B] 每收住一帧一次, "
-          "断[C] 紧跟断[B] 同一次落位之内。")
+             breakpoint.text(bp_volt), no_volt), channel='A')
+    runlog.emit("text", "   [白盒] 三个口都是**自然停**、没有触发动作: 断[A] 每转一圈一次, 断[B] 每收住一帧一次, "
+          "断[C] 紧跟断[B] 同一次落位之内。", channel='A')
     reqs, lands, volts, closed = [], [], [], []
     n_hits0 = len(sess.other_hits)     # 本段开跑前的掠过数 —— 结束时按批号数出整场发:落
     try:
@@ -343,13 +344,13 @@ def spi_link_roundtrip(ser, sess=None, bp_req=None, bp_land=None, bp_volt=None, 
             reqs.append(r)
             hit = r.get("hit")
             if hit is None:
-                print("   [白盒] 断[A] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
-                      % (k + 1, breakpoint.text(bp_req), timeout))
+                runlog.emit("text", "   [白盒] 断[A] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
+                      % (k + 1, breakpoint.text(bp_req), timeout), channel='A')
             else:
                 b = vars_bytes(r.get("vars") or {}, _rk)
-                print("   [白盒] 断[A] 第 %d 拍 停在 %s | g_SPIStep=%s | 要发出去的 29 字节 = %s"
+                runlog.emit("text", "   [白盒] 断[A] 第 %d 拍 停在 %s | g_SPIStep=%s | 要发出去的 29 字节 = %s"
                       % (k + 1, hit.where(), (r.get("vars") or {}).get("g_SPIStep"),
-                         b.hex(" ").upper() if b else "(读不全)"))
+                         b.hex(" ").upper() if b else "(读不全)"), channel='A')
             if last_req:
                 break
             n0 = len(sess.other_hits)
@@ -361,31 +362,31 @@ def spi_link_roundtrip(ser, sess=None, bp_req=None, bp_land=None, bp_volt=None, 
             closed.append(str(no_req) not in skipped)
             lh = l.get("hit")
             if lh is None:
-                print("   [白盒] 断[B] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
-                      % (k + 1, breakpoint.text(bp_land), timeout))
+                runlog.emit("text", "   [白盒] 断[B] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
+                      % (k + 1, breakpoint.text(bp_land), timeout), channel='A')
             else:
                 v = l.get("vars") or {}
-                print("   [白盒] 断[B] 第 %d 拍 停在 %s | STR1_Index=%s | 帧内时间域 %s | "
+                runlog.emit("text", "   [白盒] 断[B] 第 %d 拍 停在 %s | STR1_Index=%s | 帧内时间域 %s | "
                       "帧内电压 %s | g_Volt[0] %s"
                       % (k + 1, lh.where(), v.get(_i),
                          (vars_bytes(v, _dk) or b"").hex(" ").upper() or "(读不全)",
                          (vars_bytes(v, _vk) or b"").hex(" ").upper() or "(读不全)",
-                         (vars_bytes(v, _gk) or b"").hex(" ").upper() or "(读不全)"))
-                print("      ↑ 停住那一刻 `Save_Caculator_Data` 还没跑, 故 `g_Volt` 装的是**上一帧**的结果")
+                         (vars_bytes(v, _gk) or b"").hex(" ").upper() or "(读不全)"), channel='A')
+                runlog.emit("text", "      ↑ 停住那一刻 `Save_Caculator_Data` 还没跑, 故 `g_Volt` 装的是**上一帧**的结果", channel='A')
             # 断[C]: 同一次落位之内、电压段**已经**落位之后 —— ④ 的来值与存值在这一刻同帧可比。
             vt = sess.wait_only(no_volt, timeout=timeout, vars=VOLT_VARS,
                                 drop=(k == n_rounds - 2))
             volts.append(vt)
             vh = vt.get("hit")
             if vh is None:
-                print("   [白盒] 断[C] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
-                      % (k + 1, breakpoint.text(bp_volt), timeout))
+                runlog.emit("text", "   [白盒] 断[C] 第 %d 拍没等到(%s 在 %.0fs 内没命中)"
+                      % (k + 1, breakpoint.text(bp_volt), timeout), channel='A')
             else:
                 vv = vt.get("vars") or {}
-                print("   [白盒] 断[C] 第 %d 拍 停在 %s | 帧内电压 %s | 刚落位的 g_Volt[0] %s"
+                runlog.emit("text", "   [白盒] 断[C] 第 %d 拍 停在 %s | 帧内电压 %s | 刚落位的 g_Volt[0] %s"
                       % (k + 1, vh.where(),
                          (vars_bytes(vv, _vk) or b"").hex(" ").upper() or "(读不全)",
-                         (vars_bytes(vv, _gk) or b"").hex(" ").upper() or "(读不全)"))
+                         (vars_bytes(vv, _gk) or b"").hex(" ").upper() or "(读不全)"), channel='A')
         # ---- ① 请求恒为固定读 ----
         miss = sum(1 for r in reqs if r.get("hit") is None)
         if miss:

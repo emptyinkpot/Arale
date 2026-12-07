@@ -53,9 +53,11 @@ _test_12_3_auto_off.py —— 12-3「解除保电后本地费控根据剩余电�
 """
 import time
 from functools import partial
+from common import runlog
+
 from common import judge
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -119,9 +121,9 @@ def _goto(ser, op, want, tag):
         if time.time() - t0 >= SETTLE:
             break
         time.sleep(0.4)
-    print("   · %s: 操作字 0x%02X 应答=%s → g_RelayCmd[0]=%s%s"
+    runlog.emit('text', "   · %s: 操作字 0x%02X 应答=%s → g_RelayCmd[0]=%s%s"
           % (tag, op, verdict, application.services_debug.keep.kp_state_txt(st),
-             "" if (st is not None and st in want) else "(未落进目标态, 至多等 %.0fs)" % SETTLE))
+             "" if (st is not None and st in want) else "(未落进目标态, 至多等 %.0fs)" % SETTLE), channel='B')
     return st
 
 
@@ -132,7 +134,7 @@ def _walk_to_kp(ser):
         if st == application.services_debug.keep.KP_ST_RELAYONKP:
             break
         st = _goto(ser, op, want, tag)
-    print("\n[前置] 现态 g_RelayCmd[0]=%s(目标 ST_RelayOnKp(9))" % application.services_debug.keep.kp_state_txt(st))
+    runlog.emit('text', "\n[前置] 现态 g_RelayCmd[0]=%s(目标 ST_RelayOnKp(9))" % application.services_debug.keep.kp_state_txt(st), channel='B')
     return st
 
 

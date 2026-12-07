@@ -1,4 +1,5 @@
 """组合表钟、冻结和电量操作的冻结采集服务。"""
+from common import runlog
 import time
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -237,7 +238,7 @@ def collect_record_energy(meter, name, subclass, energy_ois, *, stamp, timeout=3
         row['metering_energy_6'] = other
         own = row['energy_6_composed']
         row['difference'] = own - other if isinstance(own, Decimal) and isinstance(other, Decimal) else None
-        print('冻结精度数据：', row, flush=True)
+        runlog.emit("text", '冻结精度数据：', row, flush=True, channel='A')
     return result
 
 
@@ -331,5 +332,5 @@ def collect_freezes(meter, kinds, energy_ois=None):
                 local.extend(item['restore']['steps'])
             steps.extend(local)
             results.append(item)
-            print('冻结采集证据：', item, flush=True)
+            runlog.emit("text", '冻结采集证据：', item, flush=True, channel='A')
     return op.collection(results, steps)

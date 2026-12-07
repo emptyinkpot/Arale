@@ -42,7 +42,7 @@ from project import CURRENT
 from swdbg.probe import Probe
 import application.services_debug.aa80_swd
 
-from common import loglabel        # 字形(调试行 `[调试] [SWD] …`)的唯一定义处
+from common import runlog
 from swdbg import resolve as varresolve      # 变量名→地址: 全仓唯一那份解析器
 
 
@@ -63,7 +63,7 @@ def part_aa80_vs_swd(ctx):
     with Probe() as pb:
         # ⚠ 字形不在这里拼 —— 与 `breakpoint.open_or_none` 的横幅同一件事(都是"这场会话什么样"),
         #   走同一个落笔处(2026-09-18 并)。
-        print("   %s" % loglabel.debug_line(loglabel.DEBUG_SWD, pb.describe()))
+        runlog.emit('text', "   %s" % runlog.debug_line(runlog.DEBUG_SWD, pb.describe()), channel='B')
         ctx.hold(*application.services_debug.aa80_swd.aa80_vs_swd_compare(
             ctx.ser, names, pb, stable=CURRENT.STABLE_VARS, resolve=varresolve.resolve),
             "AA80↔SWD 对照段")

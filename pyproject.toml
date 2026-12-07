@@ -5,11 +5,8 @@
 #   你的 .py 去取值 —— 只会按固定格式解析这个文件。所以它必须是**声明式格式**(TOML), 位置必须是
 #   工具默认会找的那一处(仓根)。这也是各语言的通例: package.json / Cargo.toml / go.mod / pom.xml。
 #
-# 它跟 `machine/` 的分工(别混):
-#   本文件 = "这个**软件**依赖什么" —— 换谁开发、换哪台机器都一样, 进版本库。
-#   machine/ = "这**台**机器的条件" —— J-Link SN、gdb 装在哪, 换机器要改。
-# ⚠ 原先挂在 machine/win11_c07751.py 的 PY_PACKAGES 是把这两件事按错了轴: 那几个包每台机器都一样,
-#   从来不是"换机器要改的值"。2026-09-20 挪到这儿, machine 那边删掉。
+# 本文件声明软件依赖；白盒调试配置位于 application/debug/。
+# 项目依赖统一由本文件声明，白盒配置位于 application/debug/config.py。
 
 [build-system]
 requires = ["setuptools>=61"]
@@ -21,7 +18,7 @@ name = "mengxi-bench"
 version = "0.1.0"
 description = "蒙西表计白盒/黑盒测试台: 帧收发、调试器注入、交付册生成"
 readme = "README.md"
-# ≥3.11: `machine/env_check.py` 用标准库 tomllib 读本文件。3.10 及以下没有 tomllib, 要读就得
+# ≥3.11: `application/debug/environment.py` 用标准库 tomllib 读本文件。3.10 及以下没有 tomllib, 要读就得
 # 再引一个 tomli 并声明成条件依赖 —— 这台子跑 3.12, 不值当。要降版本时先看那条。
 requires-python = ">=3.11"
 
@@ -48,11 +45,11 @@ install = ["zstandard"]        # 只有 scripts/_install_gdb.py 解 MSYS2 包时
 
 # ---- 源码布局: 七个顶层包, 四 src 三根 ---------------------------------------
 # 这台子的历史布局是"能 import 的顶层包分两处": src/ 下四个 + 仓根三个
-# (project/ machine/ application/)。
+# (project/ application/)。
 # 下面的显式映射就是把这七个一起装出来 —— 装完以后满仓那七十多处
 # `while not os.path.isdir(os.path.join(_p, "src"))` 的路径引导样板就能删了。
 [tool.setuptools]
-packages = ["common", "discover", "meterlib", "swdbg", "project", "machine", "application", "application.meter", "application.services", "application.debug", "application.services_debug"]
+packages = ["common", "discover", "meterlib", "swdbg", "project", "application", "application.meter", "application.services", "application.debug", "application.services_debug"]
 
 [tool.setuptools.package-dir]
 common      = "src/common"
@@ -60,7 +57,6 @@ discover    = "src/discover"
 meterlib    = "src/meterlib"
 swdbg       = "src/swdbg"
 project     = "project"
-machine     = "machine"
 application = "application"
 "application.meter" = "application/meter"
 "application.services" = "application/services"
@@ -71,3 +67,4 @@ application = "application"
 #   _probe_all.py / _restore_all.py / watch_runner.py), 不是库。装成包反而给了它一个
 #   稳定 API 的假象。(跑测试的 `_test_*.py` 住 `project/tests/` —— 那是普通目录不是包,
 #   由路径直接跑, 也不归这条管。)
+

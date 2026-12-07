@@ -58,6 +58,8 @@ import sys
 import time
 
 
+from common import runlog
+
 from application.services_debug import catalog
 from meterlib.p698 import dar_reason
 from application import operations as app_ops, meter as app_clocks
@@ -72,9 +74,9 @@ from project import CURRENT               # 画像(库不认表)
 RELAY_RESTORE_OP = "合"                        # 正常态 = 合闸(负载通电)
 
 
-# 控制台 UTF-8 单点: 实现收在 common/console.py(2026-09-10 收敛, 原先本文件内联一份)。
+# 控制台 UTF-8 编码统一由 common/runlog.py 提供。
 # 别名保原调用点 `_utf8_stdout()` 一字不改; 幂等 + 带非可重配流回退, 比原内联版强。
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 
 
 def _prgtimer():
@@ -87,7 +89,7 @@ def _prgtimer():
             b = p.read_abs(addr, 4)
         return None if b is None else b[0]
     except Exception as e:
-        print("   (SWD 读 g_PrgTimer 跳过: %s)" % e)
+        runlog.emit('text', "   (SWD 读 g_PrgTimer 跳过: %s)" % e, channel='B')
         return None
 
 
@@ -153,68 +155,68 @@ def main():
     keep_servers = _has("--keep-servers")
     target = _target_time()
 
-    print("== 总复位: 把试验台收拾回正常态 ==")
-    print("   [1] 退出调试模式  %s" % ("开" if do_debug else "跳过(--no-debug)"))
-    print("   [2] 进厂内        开(串口自动识别，默认线路参数由transport提供)")
-    print("   [3] 拨钟回真实时间 %s  目标=%s"
-          % ("开" if do_clock else "跳过(--no-clock)", target))
-    print("   [4] 继电器合闸    %s" % ("开" if do_relay else "跳过(--no-relay)"))
-    print("   [5] 收尾复核      %s" % ("双芯读钟 + smoke" if do_smoke else "双芯读钟"))
+    runlog.emit('text', "== 总复位: 把试验台收拾回正常态 ==", channel='B')
+    runlog.emit('text', "   [1] 退出调试模式  %s" % ("开" if do_debug else "跳过(--no-debug)"), channel='B')
+    runlog.emit('text', "   [2] 进厂内        开(串口自动识别，默认线路参数由transport提供)", channel='B')
+    runlog.emit('text', "   [3] 拨钟回真实时间 %s  目标=%s"
+          % ("开" if do_clock else "跳过(--no-clock)", target), channel='B')
+    runlog.emit('text', "   [4] 继电器合闸    %s" % ("开" if do_relay else "跳过(--no-relay)"), channel='B')
+    runlog.emit('text', "   [5] 收尾复核      %s" % ("双芯读钟 + smoke" if do_smoke else "双芯读钟"), channel='B')
 
     if _has("--dry"):
-        print("\n--dry 预演: 以上步骤只打印, 不开串口、不连 J-Link。")
+        runlog.emit('text', "\n--dry 预演: 以上步骤只打印, 不开串口、不连 J-Link。", channel='B')
         return 0
 
     results = []
 
     def rec(step, status, note=""):
         results.append((step, status, note))
-        print("   => %-14s [%s]%s" % (step, status, ("  " + note) if note else ""))
+        runlog.emit('text', "   => %-14s [%s]%s" % (step, status, ("  " + note) if note else ""), channel='B')
 
     # ---------- [1] 退出调试模式(在串口之前!) ----------
     if do_debug:
-        print("\n[1] 退出调试模式(放行被停住的核 + 清 FPB 断点槽) ...")
+        runlog.emit('text', "\n[1] 退出调试模式(放行被停住的核 + 清 FPB 断点槽) ...", channel='B')
         ok, d = restore.release_debug(clean_stray=not keep_servers)
         if d["stray"]:
-            print("   已清理残留调试进程: %s" % ", ".join(d["stray"]))
+            runlog.emit('text', "   已清理残留调试进程: %s" % ", ".join(d["stray"]), channel='B')
         if not ok:
             if d["fatal"] == "unreachable":
-                print("   !! 连不上探针 / 目标板(%s 端): %s" % (d.get("backend"), d["reason"]))
-                print("      若本机没接调试器, 用 --no-debug 跳过这一步。")
+                runlog.emit('text', "   !! 连不上探针 / 目标板(%s 端): %s" % (d.get("backend"), d["reason"]), channel='B')
+                runlog.emit('text', "      若本机没接调试器, 用 --no-debug 跳过这一步。", channel='B')
             else:
-                print("   !! %s" % d["reason"])
+                runlog.emit('text', "   !! %s" % d["reason"], channel='B')
             # 「连不上探针」有两种起因, 处置完全相反: 探针自己不在 USB 上(要动设备节点), 还是
             # 探针在而通信层坏了(要禁用+启用)。别在这儿猜 —— 问一句就有答案(按端问)。
-            print("   -- 探针诊断 --")
+            runlog.emit('text', "   -- 探针诊断 --", channel='B')
             for line in _probe_why(d):
-                print("      %s" % line)
+                runlog.emit('text', "      %s" % line, channel='B')
             rec("退调试模式", "ABORT", d["reason"])
-            print("\n== 中止 ==")
-            print("  核心可能仍被停住, 串口不会应答; 后续串口步骤已放弃执行。")
+            runlog.emit('text', "\n== 中止 ==", channel='B')
+            runlog.emit('text', "  核心可能仍被停住, 串口不会应答; 后续串口步骤已放弃执行。", channel='B')
             return 2
-        print("   DHCSR %s -> %s"
+        runlog.emit('text', "   DHCSR %s -> %s"
               % ("0x%08X" % d["dhcsr_before"] if d["dhcsr_before"] is not None else "(未读)",
-                 "0x%08X" % d["dhcsr_after"] if d["dhcsr_after"] is not None else "(无需复核)"))
+                 "0x%08X" % d["dhcsr_after"] if d["dhcsr_after"] is not None else "(无需复核)"), channel='B')
         rec("退调试模式", "PASS", d["reason"])
     else:
-        print("\n[1] 退出调试模式 ... 跳过(--no-debug)")
+        runlog.emit('text', "\n[1] 退出调试模式 ... 跳过(--no-debug)", channel='B')
         rec("退调试模式", "SKIP", "未验证核心是否在运行")
 
     # ---------- [2..5] 串口侧 ----------
-    print("\n[2] 自动识别串口并进厂内(645.factory) ...")
+    runlog.emit('text', "\n[2] 自动识别串口并进厂内(645.factory) ...", channel='B')
     try:
         ser = open_com()
     except Exception as exc:
-        print("   !! 打不开串口: %s" % exc)
+        runlog.emit('text', "   !! 打不开串口: %s" % exc, channel='B')
         rec("开串口", "ABORT", str(exc))
-        print("\n== 中止 ==")
+        runlog.emit('text', "\n== 中止 ==", channel='B')
         return 2
 
     try:
         if app_ops.decoded(Meter.attach(ser).enter_factory()) is not True:
-            print("   !! 进厂内未 PASS, 中止(后续动作帧缺前置安全判定, 发了也会被拒)")
+            runlog.emit('text', "   !! 进厂内未 PASS, 中止(后续动作帧缺前置安全判定, 发了也会被拒)", channel='B')
             rec("进厂内", "ABORT", "645.factory 未 PASS")
-            print("\n== 中止 ==")
+            runlog.emit('text', "\n== 中止 ==", channel='B')
             return 2
         rec("进厂内", "PASS")
         time.sleep(0.3)
@@ -222,34 +224,34 @@ def main():
         # ---------- [3] 拨表钟回真实时间 ----------
         clock_ok = True
         if do_clock:
-            print("\n[3] 拨表钟回真实时间: 698 Set 40000200 -> 计量芯 写 %s ..." % target)
+            runlog.emit('text', "\n[3] 拨表钟回真实时间: 698 Set 40000200 -> 计量芯 写 %s ..." % target, channel='B')
             dar = app_ops.dar_value(app_clocks.set_clock(Meter.attach(ser), target, chip='计量芯', timeout=3.0))
             v, note = ('PASS' if dar == 0 else 'FAIL'), f'DAR={dar} ({dar_reason(dar)})'
             if v != "PASS":
-                print("   !! 计量芯 Set 拒写(%s, DAR=%s), 中止" % (note, dar))
+                runlog.emit('text', "   !! 计量芯 Set 拒写(%s, DAR=%s), 中止" % (note, dar), channel='B')
                 rec("拨表钟", "ABORT", "计量芯拒写 dar=%s" % dar)
-                print("\n== 中止 ==")
+                runlog.emit('text', "\n== 中止 ==", channel='B')
                 return 2
             time.sleep(0.5)
-            print("   回读双芯确认 ...")
+            runlog.emit('text', "   回读双芯确认 ...", channel='B')
             got_m = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))
             got_n = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))
             ok_m = bool(got_m and got_m[:16] == target[:16])
             ok_n = bool(got_n and got_n[:16] == target[:16])
-            print("   主钟(计量芯)=%s  %s" % (got_m, "命中" if ok_m else "未命中!"))
-            print("   管理芯跟随   =%s  %s" % (got_n, "命中" if ok_n else "未命中!"))
+            runlog.emit('text', "   主钟(计量芯)=%s  %s" % (got_m, "命中" if ok_m else "未命中!"), channel='B')
+            runlog.emit('text', "   管理芯跟随   =%s  %s" % (got_n, "命中" if ok_n else "未命中!"), channel='B')
             clock_ok = ok_m and ok_n
             rec("拨表钟", "PASS" if clock_ok else "FAIL",
                 "双芯命中 %s" % target if clock_ok else "回读未命中目标, 需人工核")
         else:
-            print("\n[3] 拨表钟 ... 跳过(--no-clock)")
+            runlog.emit('text', "\n[3] 拨表钟 ... 跳过(--no-clock)", channel='B')
             rec("拨表钟", "SKIP")
 
         # ---------- [4] 继电器恢复合闸 ----------
         if do_relay:
-            print("\n[4] 继电器恢复合闸(正常态 = 负载通电) ...")
+            runlog.emit('text', "\n[4] 继电器恢复合闸(正常态 = 负载通电) ...", channel='B')
             rp_ok, rp_note = commands.relay_precheck(ser)
-            print("   relay_precheck: %s (%s)" % ("通过" if rp_ok else "不满足", rp_note))
+            runlog.emit('text', "   relay_precheck: %s (%s)" % ("通过" if rp_ok else "不满足", rp_note), channel='B')
             if not rp_ok:
                 # 电压判定(75%Un)不满足 → 固件闭锁, 发了也不动。这不是故障, 是台面条件。
                 rec("继电器合闸", "TBD", "电压判定未满足, 跳过: %s" % rp_note)
@@ -257,22 +259,22 @@ def main():
                 v = commands.ctrl_relay(ser, RELAY_RESTORE_OP)
                 rec("继电器合闸", "PASS" if v == "PASS" else "FAIL", "ctrl_relay %s" % v)
         else:
-            print("\n[4] 继电器合闸 ... 跳过(--no-relay)")
+            runlog.emit('text', "\n[4] 继电器合闸 ... 跳过(--no-relay)", channel='B')
             rec("继电器合闸", "SKIP")
 
         # ---------- [5] 收尾复核 ----------
-        print("\n[5] 收尾复核: 双芯读钟 ...")
+        runlog.emit('text', "\n[5] 收尾复核: 双芯读钟 ...", channel='B')
         fin_m = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='计量芯'))
         fin_n = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯'))
-        print("   主钟(计量芯)=%s" % fin_m)
-        print("   管理芯      =%s" % fin_n)
+        runlog.emit('text', "   主钟(计量芯)=%s" % fin_m, channel='B')
+        runlog.emit('text', "   管理芯      =%s" % fin_n, channel='B')
         rec("双芯读钟", "PASS" if (fin_m and fin_n) else "FAIL")
         # 结算日: **只读不写**(语义上不归总复位管, 见文件头"不动结算日"), 但必须**读出来给人看** ——
         # 它是"脚本跑完已自恢复"那条假设的兑现检查。4-6 这类改结算日的脚本若中途死/台面没接 J-Link,
         # 表会**静默留在 alt 号**上; 这里是唯一会发现它的地方(2026-09-10: 那条假设确实曾不成立 ——
         # breakpoint 的 `_drop` 参数泄漏把写回那次变成了静默 TypeError)。详见 _test_4_6_aa80.py 的 finally 兜底。
         bd = commands.read_billday(ser)
-        print("   第1结算日  =%s" % ("每月%d号%d点" % (bd[1], bd[0]) if bd else "读不到"))
+        runlog.emit('text', "   第1结算日  =%s" % ("每月%d号%d点" % (bd[1], bd[0]) if bd else "读不到"), channel='B')
         rec("结算日复核", "PASS" if bd else "FAIL", "每月%s号" % (bd[1] if bd else "?"))
 
 
@@ -286,7 +288,7 @@ def main():
     # ⚠ 必须放在 ser.close() **之后**: 冒烟要自己独占打开 COM3, 上面那条串口没关掉就调它,
     #   CreateFileW(COM3) 会 err=5(拒绝访问) → 假 UNHEALTHY。2026-09-10 首跑踩到。
     if do_smoke:
-        print("\n[5b] 串口冒烟(证明链路真的活了) ...")
+        runlog.emit('text', "\n[5b] 串口冒烟(证明链路真的活了) ...", channel='B')
         rc = catalog.smoke()
         rec("串口冒烟", "PASS" if rc == 0 else "FAIL",
             "SMOKE %s" % ("HEALTHY" if rc == 0 else "UNHEALTHY(rc=%s)" % rc))
@@ -298,13 +300,13 @@ def main():
     # 2026-09-10 实测踩到 —— [5a] 先退了 PASS(g_PrgTimer 255→0), [5b] 冒烟一跑又变回厂内,
     # 白忙一场且**看着是好的**(步骤全 PASS)。凡"收尾动作"都要排在**最后一个会改状态的步骤**之后。
     # 也因为它排在 ser.close() 之后, 这一步自己开串口(与冒烟同理, 不多占一条连接)。
-    print("\n[5c] 退出厂内(645 0x1F LEN=3 DI0=0x0f DI1=0xaa → Set_PrgTimer(0)) ...")
+    runlog.emit('text', "\n[5c] 退出厂内(645 0x1F LEN=3 DI0=0x0f DI1=0xaa → Set_PrgTimer(0)) ...", channel='B')
     # 状态证据(有 J-Link 时): 只认应答 = 假通过风险(受理 ≠ 真执行)。地址取画像 g_PrgTimer,
     # 与断点观测/SWD 观测共用同一个"变量名→地址"真源。
     prg_before = _prgtimer() if do_debug else None
     if prg_before is not None:
-        print("   发前 g_PrgTimer[0] = %s (Is_EnablePrg=%s)" % (
-            prg_before, "真(在厂内)" if prg_before else "假(本就不在厂内)"))
+        runlog.emit('text', "   发前 g_PrgTimer[0] = %s (Is_EnablePrg=%s)" % (
+            prg_before, "真(在厂内)" if prg_before else "假(本就不在厂内)"), channel='B')
     v, prg_after = "SKIP", None
     try:
         ser2 = open_com(ser.port)
@@ -314,11 +316,11 @@ def main():
             ser2.close()
         prg_after = _prgtimer() if do_debug else None
         if prg_after is not None:
-            print("   发后 g_PrgTimer[0] = %s → %s" % (
-                prg_after, "已退厂内" if not prg_after else "**仍在厂内**"))
+            runlog.emit('text', "   发后 g_PrgTimer[0] = %s → %s" % (
+                prg_after, "已退厂内" if not prg_after else "**仍在厂内**"), channel='B')
     except Exception as e:
         v = "FAIL"
-        print("   退出厂内失败: %s" % e)
+        runlog.emit('text', "   退出厂内失败: %s" % e, channel='B')
     if v != "PASS":
         rec("退出厂内", v if v == "FAIL" else "TBD", "CB.exit_factory 未受理(v=%s)" % v)
     elif prg_after:
@@ -333,15 +335,15 @@ def main():
     # ---------- 汇总 ----------
     n_fail = sum(1 for _, s, _ in results if s in ("FAIL", "ABORT"))
     n_tbd = sum(1 for _, s, _ in results if s == "TBD")
-    print("\n== 总复位汇总 ==")
+    runlog.emit('text', "\n== 总复位汇总 ==", channel='B')
     for step, status, note in results:
-        print("   %-14s %-6s %s" % (step, status, note))
-    print("   -- FAIL %d / TBD %d / 共 %d 步 --" % (n_fail, n_tbd, len(results)))
-    print()
-    print("   厂内态: 见上面 [5c] 一行(2026-09-10 起本脚本**会**发 645 0x1F/0F AA 00 退出去;"
-          "\n   该步 PASS 即 g_PrgTimer 已归 0。若跳过或 FAIL, 可单独发 `commands send 退厂内`。)")
-    print("   提醒: 测试落下的冻结/事件记录不可撤销, 本脚本有意不动它们。")
-    print("\n== %s ==" % ("总复位完成" if n_fail == 0 else "总复位完成但有失败, 需人工核"))
+        runlog.emit('text', "   %-14s %-6s %s" % (step, status, note), channel='B')
+    runlog.emit('text', "   -- FAIL %d / TBD %d / 共 %d 步 --" % (n_fail, n_tbd, len(results)), channel='B')
+    runlog.emit('text', channel='B')
+    runlog.emit('text', "   厂内态: 见上面 [5c] 一行(2026-09-10 起本脚本**会**发 645 0x1F/0F AA 00 退出去;"
+          "\n   该步 PASS 即 g_PrgTimer 已归 0。若跳过或 FAIL, 可单独发 `commands send 退厂内`。)", channel='B')
+    runlog.emit('text', "   提醒: 测试落下的冻结/事件记录不可撤销, 本脚本有意不动它们。", channel='B')
+    runlog.emit('text', "\n== %s ==" % ("总复位完成" if n_fail == 0 else "总复位完成但有失败, 需人工核"), channel='B')
     return 0 if n_fail == 0 else 1
 
 

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """rs485 —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from meterlib import frame as frame_types
 from application.debug.observations import is_breakpoint
 from application.debug.observations import report_trigger
 from swdbg import breakpoint
@@ -7,7 +8,7 @@ from meterlib.p698 import encode_frame, encode_request
 
 from meterlib.transport import exchange_bytes
 
-from common import judge, loglabel
+from common import judge, runlog
 
 from meterlib.p645 import read_time645_dt
 
@@ -66,7 +67,7 @@ def send_rs485_645(ser, frame, wait=2.0):
     """7-3 的触发动作之一: 把这帧 645 发出去并收应答(由 `with_trigger` 放在**后台线程**里跑)。
 
     单拎成具名函数是为了让 `with_trigger` 的日志能打出触发干了什么(它取 `fn.__name__`)。
-    ⚠ 功能名里**不写协议词** —— "[645]" 那一格是帧自己的属性(`loglabel.Frame`), 再写一遍就是
+    ⚠ 功能名里**不写协议词** —— "[645]" 那一格是帧自己的属性(`frame_types.Frame`), 再写一遍就是
       两条通道说同一件事(`_check_loghead` 判据③)。
     """
     return exchange_bytes(ser, frame, wait=wait, tag='rs485_645', what='读日期时间 DI 0400010C(7-3 645 支注入帧)')
@@ -102,7 +103,7 @@ def corrupt_cs(frame):
     """
     body = bytearray(bytes(frame).lstrip(b"\xfe"))   # 收帧层从第一个 0x68 起才收, 前导 FE 不算帧体
     body[-2] ^= 0xFF
-    return loglabel.Frame(bytes(body), loglabel.PROTO_645)
+    return frame_types.Frame(bytes(body), frame_types.PROTO_645)
 
 
 
@@ -165,7 +166,7 @@ def rs485_dispatch_roundtrip(ser, sess=None, bp_698=None, bp_645=None, bp_645_rx
         拿到的读数: 那是拿"没做成"盖住"做成了", 与拿"没做成"盖住"失败"一样是伪造账。
         """
         why.append(reason)
-        print("   [白盒] %s" % reason)
+        runlog.emit("text", "   [白盒] %s" % reason, channel='A')
         # ⚠ `falsify` 六条**照样得写**: 缺了它, 判据会打出"认领它的证据答不出『什么固件会让它 FAIL』"
         #   —— 那是对**没做成**的制度性抱怨, 读的人会当成固件嫌疑(`frame_dispatch_roundtrip` 同律)。
         for _c, _t, _f in (("①", "645 帧认下", "这帧没被 645 支认下(地址/格式/CS 被判错) ⇒ 断点不命中"),
@@ -179,10 +180,10 @@ def rs485_dispatch_roundtrip(ser, sess=None, bp_698=None, bp_645=None, bp_645_rx
             add("断[B/C] %s %s" % (_c, _t), None, "半途中止: " + reason, crit=_c, falsify=_f)
         return recs, why, "ok"
 
-    print("\n== 7-3 RS485 帧进出与派发 (485 口注入 645/698/乱帧) ==")
-    print("   第 1 帧 645 %d 字节(含 4 个前导 FE): %s" % (len(f645), bytes(f645).hex(" ").upper()))
-    print("   第 2/4 帧 698 %d 字节: %s" % (len(f698), bytes(f698).hex(" ").upper()))
-    print("   第 3 帧乱帧(CS 改坏) %d 字节: %s" % (len(fjunk), bytes(fjunk).hex(" ").upper()))
+    runlog.emit("text", "\n== 7-3 RS485 帧进出与派发 (485 口注入 645/698/乱帧) ==", channel='A')
+    runlog.emit("text", "   第 1 帧 645 %d 字节(含 4 个前导 FE): %s" % (len(f645), bytes(f645).hex(" ").upper()), channel='A')
+    runlog.emit("text", "   第 2/4 帧 698 %d 字节: %s" % (len(f698), bytes(f698).hex(" ").upper()), channel='A')
+    runlog.emit("text", "   第 3 帧乱帧(CS 改坏) %d 字节: %s" % (len(fjunk), bytes(fjunk).hex(" ").upper()), channel='A')
 
     # 停住时要读的量。**逐字节列 key 而不是读整数组** —— 与 `frame_dispatch_roundtrip` 同一律:
     # `kwh_num` 吃的就是 `-data-evaluate-expression` 的单值文本, 整数组的文本形态是另一回事。
@@ -202,18 +203,18 @@ def rs485_dispatch_roundtrip(ser, sess=None, bp_698=None, bp_645=None, bp_645_rx
                                _pair_name="7-3 第 1 帧 645 收帧缓冲(解析入口)")
         h0, v0 = r0.get("hit"), r0.get("vars") or {}
         if r0.get("error") is not None:
-            print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r0.get("error"))
+            runlog.emit("text", "   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r0.get("error"), channel='A')
         if h0 is None:
             add("断[C] ② 645 帧取数正确", None,
                 "645 帧发出后 %.1fs 内没等到 %s 命中 ⇒ 本次没做成(收帧缓冲无从读起)"
                 % (hit_wait, breakpoint.text(bp_645_rx)),
                 crit="②", falsify="收帧缓冲错位/截断/粘帧 ⇒ 字节与发出帧不等")
         else:
-            print("   [白盒] 断[D] 收帧停在 %s | port=%s | g_ComAdr[port]=%s"
-                  % (h0.where(), v0.get("port"), v0.get("g_ComAdr[port]")))
+            runlog.emit("text", "   [白盒] 断[D] 收帧停在 %s | port=%s | g_ComAdr[port]=%s"
+                  % (h0.where(), v0.get("port"), v0.get("g_ComAdr[port]")), channel='A')
             got645 = vars_bytes(v0, keys645)
-            print("   [白盒] 645 收帧缓冲起 %d 字节 = %s"
-                  % (len(raw645), got645.hex(" ").upper() if got645 else "(读不全)"))
+            runlog.emit("text", "   [白盒] 645 收帧缓冲起 %d 字节 = %s"
+                  % (len(raw645), got645.hex(" ").upper() if got645 else "(读不全)"), channel='A')
             if kwh_num(v0.get("port")) != DISP_PORT_485:
                 add("断[C] ② 645 帧取数正确", None,
                     "停住的那一帧不归 485 口(port=%s) ⇒ 本次不据此判固件" % (v0.get("port"),),
@@ -238,11 +239,11 @@ def rs485_dispatch_roundtrip(ser, sess=None, bp_698=None, bp_645=None, bp_645_rx
                                _pair_name="7-3 第 1 帧 645 读日期时间")
         h1, v1 = r1.get("hit"), r1.get("vars") or {}
         if r1.get("error") is not None:
-            print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r1.get("error"))
+            runlog.emit("text", "   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r1.get("error"), channel='A')
         if h1 is None:
             return _abort("645 帧发出后 %.1fs 内没等到 %s 命中"
                           % (hit_wait, breakpoint.text(bp_645)), skip=("②",))
-        print("   [白盒] 断[C] 第 1 帧 停在 %s | port=%s" % (h1.where(), v1.get("port")))
+        runlog.emit("text", "   [白盒] 断[C] 第 1 帧 停在 %s | port=%s" % (h1.where(), v1.get("port")), channel='A')
 
         # ---- ① 645 帧认下 ----
         add("断[C] ① 645 帧认下", True,
@@ -257,10 +258,10 @@ def rs485_dispatch_roundtrip(ser, sess=None, bp_698=None, bp_645=None, bp_645_rx
                                _pair_name="7-3 第 2 帧 698 读表钟")
         h2, v2 = r2.get("hit"), r2.get("vars") or {}
         if r2.get("error") is not None:
-            print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r2.get("error"))
+            runlog.emit("text", "   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r2.get("error"), channel='A')
         if h2 is None:
-            print("   [白盒] 第 2 帧发出后 %.1fs 内没等到 %s 命中"
-                  % (hit_wait, breakpoint.text(bp_698)))
+            runlog.emit("text", "   [白盒] 第 2 帧发出后 %.1fs 内没等到 %s 命中"
+                  % (hit_wait, breakpoint.text(bp_698)), channel='A')
             for _c, _t, _f in (("③", "派发认对协议(645 支)",
                                 "被 698 解析抢走 ⇒ g_ProtSt[port] 读回 1"),
                                ("④", "698 帧原样进出与端口归属",
@@ -269,8 +270,8 @@ def rs485_dispatch_roundtrip(ser, sess=None, bp_698=None, bp_645=None, bp_645_rx
                     "第 2 帧 698 发出后没等到 %s 命中 ⇒ 本次没做成(第 1 帧的派发结果无从读起)"
                     % (breakpoint.text(bp_698)), crit=_c, falsify=_f)
         else:
-            print("   [白盒] 断[B] 第 2 帧 停在 %s | port=%s | len=%s | g_ProtSt[port]=%s"
-                  % (h2.where(), v2.get("port"), v2.get("len"), v2.get("g_ProtSt[port]")))
+            runlog.emit("text", "   [白盒] 断[B] 第 2 帧 停在 %s | port=%s | len=%s | g_ProtSt[port]=%s"
+                  % (h2.where(), v2.get("port"), v2.get("len"), v2.get("g_ProtSt[port]")), channel='A')
             proto2 = kwh_num(v2.get("g_ProtSt[port]"))
             add("断[B] ③ 派发认对协议(645 支)", proto2 == DISP_PROTO_645,
                 "第 2 次停住时 g_ProtSt[%s]=%s(装的是第 1 帧 645 跑完时固件写下的派发结果); "

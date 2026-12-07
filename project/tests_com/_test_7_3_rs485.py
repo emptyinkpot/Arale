@@ -10,7 +10,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from application import operations as app_ops
 from application import rs485, objects
 from application.meter import Meter
-from application.result import announce, capture, save
+from application.result import announce, capture
 from application.operations import operation
 from common import runlog
 from meterlib import p698 as p, transport
@@ -24,7 +24,7 @@ def record(data, output, phase, name, row):
     """每次操作立即保存，终端只播报实际返回内容。"""
     row.update(phase=phase, name=name)
     data['operations'].append(row)
-    save(output, data)
+    runlog.emit('result', data=data, channel='B')
     announce(row)
     return row
 
@@ -48,7 +48,7 @@ def collect(meter, args, data, output, phase, *, requested_baudrate=None):
             row['values'].append(value)
             record(data, output, phase, f'第{number}轮读取', value)
     stage['finished'] = datetime.now().isoformat()
-    save(output, data)
+    runlog.emit('result', data=data, channel='B')
 
 
 def local_baud(meter, baud, data, output, phase):
@@ -69,7 +69,7 @@ def locate(meter, candidates, args, data, output, phase):
         local_baud(meter, baud, data, output, phase)
         row = read_port(meter, args, data, output, phase)
         row['probe_baudrate'] = baud
-        save(output, data)
+        runlog.emit('result', data=data, channel='B')
         if row['response'] is not None and row['error'] is None:
             return baud, row
     return None, None
@@ -81,7 +81,7 @@ def configure(meter, target, args, data, output, phase):
     requested = p.COMDCB_BAUD_RATES[target['comdcb'][0]]
     change = dict(phase=phase, requested=target, previous_local_baudrate=current)
     data['changes'].append(change)
-    save(output, data)  # 发送前先保存意图，异常退出仍可追溯。
+    runlog.emit('result', data=data, channel='B')  # 发送前先保存意图，异常退出仍可追溯。
     with meter.locked():
         result = rs485.write_port(meter, args.port_index, target['comdcb'],
             target['function'], timeout=args.timeout, quiet=True)
@@ -94,7 +94,7 @@ def configure(meter, target, args, data, output, phase):
             p.COMDCB_BAUD_RATES[enum] for enum in BAUDS)]
         baud, readback = locate(meter, candidates, args, data, output, phase + '读回')
     change.update(observed_baudrate=baud, readback=readback)
-    save(output, data)
+    runlog.emit('result', data=data, channel='B')
     if baud is None:
         raise RuntimeError('候选速率均未收到完整匹配应答，停止后续配置并尝试恢复')
     return readback
@@ -103,7 +103,7 @@ def configure(meter, target, args, data, output, phase):
 def restore(meter, original, args, data, output):
     """恢复前先只读寻找链路；恢复配置最多发送一次，并保存实际读回。"""
     row = data['restore'] = dict(started=datetime.now().isoformat(), original=original)
-    save(output, data)
+    runlog.emit('result', data=data, channel='B')
     current = transport.serial_settings(meter.ser)['baudrate']
     baud, before = locate(meter, [current, args.baud, *(
         p.COMDCB_BAUD_RATES[enum] for enum in BAUDS)], args, data, output, '恢复前探测')
@@ -114,28 +114,30 @@ def restore(meter, original, args, data, output):
         row.update(executed=False, reason='读回配置与原配置相同', readback=before)
     else:
         row['executed'] = True
-        save(output, data)
+        runlog.emit('result', data=data, channel='B')
         row['readback'] = configure(meter, original, args, data, output, '恢复原配置')
     row['finished'] = datetime.now().isoformat()
-    save(output, data)
+    runlog.emit('result', data=data, channel='B')
 
 
 def wait_for_reverse(data, output):
     """等待期间不发帧；回车仅作为操作员确认，不证明物理换线。"""
     row = data['wiring_wait'] = dict(started=datetime.now().isoformat(),
         monotonic_started=time.monotonic(), resumed=False, source='终端回车确认')
-    save(output, data)
+    runlog.emit('result', data=data, channel='B')
     try:
-        answer = input('正接采集结束。等待切换为反接，完成后按回车继续（Ctrl+C结束）：')
+        runlog.emit('text', '正接采集结束。等待切换为反接，完成后按回车继续（Ctrl+C结束）：', channel='B', end='')
+        answer = input()
         while answer.strip():
-            answer = input('等待回车继续反接采集（Ctrl+C结束）：')
+            runlog.emit('text', '等待回车继续反接采集（Ctrl+C结束）：', channel='B', end='')
+            answer = input()
         row.update(resumed=True, confirmed_orientation='reverse')
     except (EOFError, KeyboardInterrupt) as exc:
         row['error'] = dict(type=type(exc).__name__, message=str(exc))
         raise
     finally:
         row.update(finished=datetime.now().isoformat(), monotonic_finished=time.monotonic())
-        save(output, data)
+        runlog.emit('result', data=data, channel='B')
 
 
 def main(argv=None):
@@ -169,7 +171,8 @@ def main(argv=None):
     meter = Meter(port=args.port, baud=args.baud, probe=False)
     error = None
     factory_attempted = False
-    with runlog.run('7_3_rs485', logdir=str(output.parent)) as log_path:
+    with runlog.execute('7_3_rs485', logdir=str(output.parent),
+                    result_json=True, result_path=output) as log_path:
         data['log'] = log_path
         try:
             start = time.monotonic()
@@ -199,7 +202,7 @@ def main(argv=None):
                 reason = '所选端口配置速率与当前电脑速率不同，未发送配置命令'
             if reason:
                 data['speed_collection'] = dict(executed=False, reason=reason)
-                print(reason, flush=True)
+                runlog.emit("text", reason, flush=True, channel='B')
             else:
                 data['speed_collection'] = dict(executed=True)
                 try:
@@ -222,7 +225,7 @@ def main(argv=None):
                 data['wiring_wait'] = dict(resumed=False, reason='已选择只采集当前接线')
         except (Exception, KeyboardInterrupt) as exc:
             error = data['error'] = dict(type=type(exc).__name__, message=str(exc))
-            print(f'采集停止：{error["type"]}：{error["message"]}', flush=True)
+            runlog.emit("text", f'采集停止：{error["type"]}：{error["message"]}', flush=True, channel='B')
         finally:
             try:
                 if meter.ser is not None:
@@ -237,8 +240,8 @@ def main(argv=None):
             finally:
                 data['close'] = capture(meter.close)
                 data['finished'] = datetime.now().isoformat()
-                save(output, data)
-                print(f'采集文件：{output}', flush=True)
+                runlog.emit('result', data=data, channel='B')
+                runlog.emit("text", f'采集文件：{output}', flush=True, channel='B')
     return (130 if error['type'] == 'KeyboardInterrupt' else 1) if error else 0
 
 

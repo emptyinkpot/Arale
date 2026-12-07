@@ -27,6 +27,41 @@ def source_files():
 
 
 class ApplicationLayoutChecks(unittest.TestCase):
+    def test_aa80_watch_lives_in_application_and_reuses_protocol(self):
+        from application.services_debug import watch
+        self.assertEqual(watch.__name__, 'application.services_debug.watch')
+        self.assertFalse((ROOT / 'src/meterlib/watch.py').exists())
+        self.assertIs(watch.read_aa80_645, p645.read_aa80_645)
+        self.assertIs(watch.decode_645_reply, p645.decode_645_reply)
+        self.assertIs(watch.abs_to_aa80, p645.abs_to_aa80)
+
+    def test_aa80_watch_snapshot_and_diff_preserve_raw_bytes(self):
+        from application.services_debug import watch
+        bank = watch.WatchBank('offline')
+        point = bank.add('counter', region=1, offset=0x20, length=2)
+        payload = b'\x01\x02'
+        reply = p645.frame_645(0x91, b'\x00' * 4 + payload)
+        channel = object()
+        with patch.object(watch, 'exchange_bytes', return_value=reply) as exchange:
+            shot = bank.snapshot(channel)
+        self.assertEqual(shot, {'counter': payload})
+        self.assertIs(exchange.call_args.args[0], channel)
+        self.assertEqual(exchange.call_args.args[1],
+                         p645.read_aa80_645(point.region, point.offset, point.length))
+        self.assertEqual(bank.diff(shot, {'counter': b'\x01\x03'}),
+                         {'counter': (True, [(1, 2, 3)])})
+
+    def test_aa80_watch_vars_keeps_symbol_resolution_in_business(self):
+        from application.services_debug import watch
+        channel = object()
+        address = watch.RAM_BASE + 0x20
+        with patch.object(watch, '_pvar_addr', return_value=(address, 2)), patch.object(
+                watch, 'aa80_ram_snapshots', return_value={'counter': b'\x01\x02'}) as snapshots:
+            values = watch.watch_vars(channel, ['counter'], tag='offline', wait=0.2)
+        self.assertEqual(values, {'counter': b'\x01\x02'})
+        snapshots.assert_called_once_with(channel, [('counter', address, 2)],
+                                          tag='watch_counter', wait=0.2)
+
     def test_all_freeze_data_batches_lock_record_and_preserve_failures(self):
         from application.services import freezes as service
         from meterlib import p698 as protocol
@@ -144,7 +179,7 @@ class ApplicationLayoutChecks(unittest.TestCase):
         self.assertEqual(restored['clocks'], state['clocks'])
         self.assertEqual(7.0 - restored['started'], 70.0)
 
-    def test_settlement_poweroff_finishes_bulk_reads_before_final_clock_write(self):
+    def test_settlement_power_cycle_finishes_reads_releases_port_and_reenters_factory(self):
         script = importlib.import_module('project.tests_com._test_4_6_settlement_freeze_blackbox_collect')
         events = []
         def event(label, result=None):
@@ -152,26 +187,27 @@ class ApplicationLayoutChecks(unittest.TestCase):
                 events.append(label)
                 return result
             return call
-        state = dict(started=0.0, clocks={}, parameters=[], freezes=[])
         with contextlib.ExitStack() as stack:
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for name in ('configure', 'cross', 'current', 'history'):
                 stack.enter_context(patch.object(script, name, side_effect=event(name)))
-            save = stack.enter_context(patch.object(script.flows, 'save_state', side_effect=event('save')))
             write = stack.enter_context(patch.object(script.clocks, 'set_clock', side_effect=event('write', {})))
             stack.enter_context(patch.object(script.clocks, 'read_clock',
                 side_effect=event('clock', dict(decoded='2031-01-31 23:58:31'))))
             read = stack.enter_context(patch.object(script.freezes, 'read_record',
                 side_effect=event('record', dict(decoded=[dict(seq=149, stamp='2031-01-01 00:00:00', values={})]))))
-            stack.enter_context(patch('builtins.input', side_effect=AssertionError('不能等待控制台输入')))
-            script.poweroff(object(), {}, state, Path('offline.state'))
-        self.assertEqual(events, ['configure', 'cross', 'current', 'history', 'save',
-                                  'write', 'clock', 'clock', 'record', 'save'])
+            meter = type('MeterStub', (), {
+                'close': lambda self: events.append('close'),
+                'open': lambda self: events.append('open'),
+                'enter_factory': lambda self: events.append('enter_factory') or {'decoded': True},
+            })()
+            stack.enter_context(patch('builtins.input', side_effect=event('input')))
+            script.poweroff(meter, {})
+        self.assertEqual(events, ['configure', 'cross', 'current', 'history', 'write',
+                                  'clock', 'clock', 'record', 'close', 'input', 'open', 'enter_factory'])
         write.assert_called_once()
         read.assert_called_once()
         self.assertEqual(read.call_args.args[1:], (script.FREEZE_SUBCLASS_SETTLEMENT,))
-        self.assertEqual(save.call_count, 2)
-        self.assertEqual(state['settlement_test']['latest'][0]['seq'], 149)
 
     def test_settlement_bulk_reads_allow_six_seconds(self):
         script = importlib.import_module('project.tests_com._test_4_6_settlement_freeze_blackbox_collect')
@@ -188,55 +224,35 @@ class ApplicationLayoutChecks(unittest.TestCase):
         self.assertEqual(record.call_count, 3)
         self.assertTrue(all(call.kwargs['timeout'] == 6.0 for call in record.call_args_list))
 
-    def test_settlement_phases_release_port_and_resume_before_restoring(self):
+    def test_settlement_main_runs_one_complete_linear_flow(self):
         script = importlib.import_module('project.tests_com._test_4_6_settlement_freeze_blackbox_collect')
         from application import operations as op
-        for args in (['--poweroff-only'], ['--poweron', 'offline.state'], []):
-            with self.subTest(args=args), contextlib.ExitStack() as stack:
-                events = []
-                state = dict(started=0.0, clocks={}, parameters=[], freezes=[], settlement_test={})
-                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-                stack.enter_context(patch.object(script.runlog, 'run',
-                                                  return_value=contextlib.nullcontext('offline.log')))
-                factory = stack.enter_context(patch.object(script, 'Meter'))
-                meter = factory.return_value.__enter__.return_value
-                meter.enter_factory.return_value = dict(decoded=True)
-                meter.exit_factory.return_value = {}
-                snapshot = stack.enter_context(patch.object(script.flows, 'snapshot_state', return_value=op.collection(state)))
-                stack.enter_context(patch.object(script.flows, 'load_state', return_value=state))
-                stack.enter_context(patch.object(script, 'setup', return_value={}))
-                collect = stack.enter_context(patch.object(script, 'collect'))
-                prepare = stack.enter_context(patch.object(script, 'poweroff'))
-                restore = stack.enter_context(patch.object(script.flows, 'restore_state',
-                    side_effect=lambda *a, **kw: events.append('restore') or {}))
-                stack.enter_context(patch.object(script.clocks, 'read_clock',
-                    side_effect=lambda *a, **kw: events.append('clock') or dict(decoded='2031-02-01 00:02:00')))
-                stack.enter_context(patch.object(script, 'current',
-                    side_effect=lambda *a: events.append('current')))
-                stack.enter_context(patch.object(script, 'history',
-                    side_effect=lambda *a: events.append('history')))
-                write = stack.enter_context(patch.object(script.clocks, 'set_clock'))
-                configure = stack.enter_context(patch.object(script, 'configure'))
-                stack.enter_context(patch.object(script.op, 'operation', return_value={}))
-                stack.enter_context(patch.object(script.freezes, 'read_config', return_value={}))
-                script.main(args)
-                factory.assert_called_once_with()
-                factory.return_value.__exit__.assert_called_once()
-                meter.exit_factory.assert_called_once()
-                if args == ['--poweroff-only']:
-                    prepare.assert_called_once()
-                    restore.assert_not_called()
-                    collect.assert_not_called()
-                else:
-                    restore.assert_called_once_with(meter, state, chips=('计量芯',))
-                    if '--poweron' in args:
-                        snapshot.assert_not_called()
-                        collect.assert_not_called()
-                        self.assertEqual(events[:5], ['clock', 'clock', 'current', 'history', 'restore'])
-                        write.assert_not_called()
-                        configure.assert_not_called()
-                    else:
-                        collect.assert_called_once()
+        with contextlib.ExitStack() as stack:
+            events = []
+            state = dict(started=0.0, clocks={}, parameters=[], freezes=[])
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            def execute(name, callback, **kwargs):
+                with contextlib.nullcontext('linear.log') as log:
+                    return callback(log)
+            stack.enter_context(patch.object(script.runlog, 'execute',
+                                              side_effect=execute))
+            factory = stack.enter_context(patch.object(script, 'Meter'))
+            meter = factory.return_value.__enter__.return_value
+            meter.enter_factory.return_value = dict(decoded=True)
+            meter.exit_factory.side_effect = lambda: events.append('exit_factory') or {}
+            stack.enter_context(patch.object(script.flows, 'snapshot_state',
+                return_value=op.collection(state)))
+            stack.enter_context(patch.object(script, 'setup', side_effect=lambda *a: events.append('setup') or {}))
+            stack.enter_context(patch.object(script, 'collect', side_effect=lambda *a: events.append('collect')))
+            stack.enter_context(patch.object(script, 'poweroff', side_effect=lambda *a: events.append('poweroff') or True))
+            stack.enter_context(patch.object(script, 'poweron', side_effect=lambda *a: events.append('poweron')))
+            stack.enter_context(patch.object(script.flows, 'restore_state',
+                side_effect=lambda *a, **kw: events.append('restore') or {}))
+            script.main()
+        self.assertEqual(events, ['setup', 'collect', 'poweroff', 'poweron', 'restore', 'exit_factory'])
+        factory.assert_called_once_with()
+        factory.return_value.__exit__.assert_called_once()
+        meter.exit_factory.assert_called_once()
 
     def test_freeze_time_helpers_use_one_business_implementation(self):
         now = freezes.datetime(2026, 10, 18, 12, 34, 20)
@@ -322,7 +338,8 @@ class ApplicationLayoutChecks(unittest.TestCase):
     def test_sources_have_direct_imports_and_correct_dependencies(self):
         retired = ('application.mixed', 'application.workflows', 'project.flows',
                    'common.orchestrator', 'application.configs',
-                   'application.clocks', 'application.clearing')
+                   'application.clocks', 'application.clearing',
+                   'common.console', 'common.events', 'common.loglabel', 'common.faultlog')
         for path in source_files():
             with self.subTest(path=path.relative_to(ROOT)):
                 tree = ast.parse(path.read_text(encoding='utf-8-sig'))
@@ -360,10 +377,13 @@ class ApplicationLayoutChecks(unittest.TestCase):
     def test_retired_modules_and_files_are_absent(self):
         for path in ('application/mixed', 'project/flows', 'src/common/orchestrator.py',
                      'application/configs.py', 'application/clocks.py',
-                     'application/clearing.py', 'application/meter.py'):
+                     'application/clearing.py', 'application/meter.py',
+                     'src/common/console.py', 'src/common/events.py',
+                     'src/common/loglabel.py', 'src/common/faultlog.py'):
             self.assertFalse((ROOT / path).exists(), path)
         for module in ('application.mixed', 'project.flows', 'common.orchestrator',
-                       'application.configs', 'application.clocks', 'application.clearing'):
+                       'application.configs', 'application.clocks', 'application.clearing',
+                       'common.console', 'common.events', 'common.loglabel', 'common.faultlog'):
             with self.subTest(module=module), self.assertRaises(ModuleNotFoundError):
                 importlib.import_module(module)
 

@@ -1,3 +1,5 @@
+from common import runlog
+
 from common.gdbvalue import gb1
 from common.gdbvalue import gdb_bytes
 from application import operations as app_ops, meter as app_clocks
@@ -17,7 +19,7 @@ from application.meter import Meter
 import time
 from common import judge
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from application.services_debug import commands
 from project import CURRENT
 from swdbg import breakpoint
@@ -56,7 +58,7 @@ def _add(J, label, ok, why, crit, obs=judge.DEBUG):
       不是发帧造的 —— 触发通道是这一栏的承重信息。
     """
     J.add(label, ok, why, crit=crit, falsify=application.services_debug.auto_report.AR_FALSIFY[crit], obs=obs, trig=judge.TRIG_INJECT)
-    print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+    runlog.emit('text', "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='B')
 
 
 def _stop_unproven(ctx, why):
@@ -86,7 +88,7 @@ def part_auto_rpt(ctx):
       所以没会话时五条一起记『没做成』, 本项**没有可降级的黑盒替身**。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n===== 13-1 主动上报: 注入造时钟故障 → 三轮组帧 × 断点看队列/载荷/计数 =====")
+    runlog.emit('text', "\n===== 13-1 主动上报: 注入造时钟故障 → 三轮组帧 × 断点看队列/载荷/计数 =====", channel='B')
 
     # ---- 开会话(断点观测)。台面没接探针 ⇒ None, 五条如实记「没做成」, 不冒充成"固件不上报" ----
     ctx.session()
@@ -108,8 +110,8 @@ def part_auto_rpt(ctx):
     e_occ = ((pre.get("occur") or {}).get("ts") or "").strip()[:19]
     e_end = ((pre.get("end") or {}).get("ts") or "").strip()[:19]
     if (not application.services_debug.clock_error.ce_blank(e_occ)) and application.services_debug.clock_error.ce_blank(e_end):
-        print("\n[前置] 最近一条 0x2E 未闭合(发生 %s / 结束 %r)⇒ 先发 645 广播校时给它补尾巴"
-              % (e_occ, e_end))
+        runlog.emit('text', "\n[前置] 最近一条 0x2E 未闭合(发生 %s / 结束 %r)⇒ 先发 645 广播校时给它补尾巴"
+              % (e_occ, e_end), channel='B')
         t0 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
         tgt = commands.clock_add(t0, application.services_debug.clock_error.CE_CALI_DELTA) if t0 else None
         if tgt is None:
@@ -118,9 +120,9 @@ def part_auto_rpt(ctx):
         commands.send("645.time.broadcast_sync", wait=WAIT, _json=True, ser_shared=ser, param=tgt)
         t1 = app_ops.decoded(app_clocks.read_clock(Meter.attach(ser), chip='管理芯', quiet=True))
         _d0, _d1 = commands.clock_dt(t0), commands.clock_dt(t1)
-        print("[前置] 校时目标 %s; 校时后表钟 %s(应走到目标附近, 实测 Δ=%s) —— 广播帧无应答属正常, "
+        runlog.emit('text', "[前置] 校时目标 %s; 校时后表钟 %s(应走到目标附近, 实测 Δ=%s) —— 广播帧无应答属正常, "
               "受理没受理看表钟走没走到目标, 不看有没有回帧"
-              % (tgt, t1, ("%ds" % (_d1 - _d0).total_seconds()) if (_d0 and _d1) else "读不回"))
+              % (tgt, t1, ("%ds" % (_d1 - _d0).total_seconds()) if (_d0 and _d1) else "读不回"), channel='B')
         pre = application.services_debug.clock_error.read_clock_error_event(ser, wait=WAIT)
         e_end = ((pre.get("end") or {}).get("ts") or "").strip()[:19]
         if application.services_debug.clock_error.ce_blank(e_end):
@@ -129,8 +131,8 @@ def part_auto_rpt(ctx):
                                 "队列。⚠ 为什么没受理**未钉死**: 5-8 判据② 逐行核过, `:734` 之前只剩"
                                 "两道 `return ER_OTHER`(:713 当日判定 / :720 写不进), 台账记的是"
                                 "『两者之一』, 别再往下断或归因" % (e_end,))
-    print("\n[前置] 最近一条 0x2E: 发生 %r / 结束 %r ⇒ 判定开着(可以记新故障)"
-          % (e_occ or "(空)", e_end or "(空)"))
+    runlog.emit('text', "\n[前置] 最近一条 0x2E: 发生 %r / 结束 %r ⇒ 判定开着(可以记新故障)"
+          % (e_occ or "(空)", e_end or "(空)"), channel='B')
 
     # ---- 前置②: 上报使能必须开着(`:1773` 关着就整条 return, 一帧都发不出) ----
     en = watch.watch_vars(ser, ["g_ReportEn"], tag="上报使能 g_ReportEn", wait=WAIT).get("g_ReportEn")
@@ -138,17 +140,17 @@ def part_auto_rpt(ctx):
         _stop_unproven(ctx, "`g_ReportEn` AA80 读不回(或长度不足)⇒ 证不了上报使能开着, "
                             "五条本次都不做")
     en1, en3 = en[1], en[3 + application.services_debug.auto_report.AR_PLC_M]
-    print("[前置] g_ReportEn[1]=%d, g_ReportEn[%d]=%d(都要 == 1, 否则 Auto_Report 在 :1773 直接 return)"
-          % (en1, 3 + application.services_debug.auto_report.AR_PLC_M, en3))
+    runlog.emit('text', "[前置] g_ReportEn[1]=%d, g_ReportEn[%d]=%d(都要 == 1, 否则 Auto_Report 在 :1773 直接 return)"
+          % (en1, 3 + application.services_debug.auto_report.AR_PLC_M, en3), channel='B')
     if en1 != 1 or en3 != 1:
         _stop_unproven(ctx, "上报使能关着(g_ReportEn[1]=%d, g_ReportEn[%d]=%d)⇒ `Auto_Report` 在 "
                             "TaskReport.c:1773 直接 return, 一帧都发不出, 五条本次都不做"
                             % (en1, 3 + application.services_debug.auto_report.AR_PLC_M, en3))
 
     if not have_wb:
-        print("   !! 本次无调试会话 ⇒ ①②③④⑤ **都不做**: 事件由注入造(%s), `rptnum` 与 "
+        runlog.emit('text', "   !! 本次无调试会话 ⇒ ①②③④⑤ **都不做**: 事件由注入造(%s), `rptnum` 与 "
               "`buff`/`len` 都是函数内局部量, 串口读不回; 本项没有可降级的黑盒替身"
-              % (breakpoint.text(("call", "Run_TaskTime", "Fetch_CRC", 1))))
+              % (breakpoint.text(("call", "Run_TaskTime", "Fetch_CRC", 1))), channel='B')
         for k, _txt, _obs in ENTRIES_ALL:
             _add(J, "13-1 %s(需调试会话)" % k, None,
                  "没有调试会话 ⇒ 事件造不出、`rptnum` 与 `buff`/`len` 读不回 ⇒ 这一条不做"
@@ -157,14 +159,14 @@ def part_auto_rpt(ctx):
         return
 
     # ---- 造事件: 停 TaskTime.c:275 把 g_MeterTime 月字节 −1(时钟倒退) ----
-    print("\n[造事件] 停 %s 注入 %s(跑完必须 `_restore_all` 拨钟)"
-          % (breakpoint.text(("call", "Run_TaskTime", "Fetch_CRC", 1)), application.services_debug.auto_report.AR_ASSIGN_TIME))
+    runlog.emit('text', "\n[造事件] 停 %s 注入 %s(跑完必须 `_restore_all` 拨钟)"
+          % (breakpoint.text(("call", "Run_TaskTime", "Fetch_CRC", 1)), application.services_debug.auto_report.AR_ASSIGN_TIME), channel='B')
     r_t = breakpoint.inject_hit(g, ("call", "Run_TaskTime", "Fetch_CRC", 1), application.services_debug.auto_report.AR_ASSIGN_TIME, at_vars=("g_MeterTime", "g_MeterTime_Backup"),
                         label="13-1 造事件: 注入时钟倒退", timeout=SETTLE + 20.0)
     r_t = r_t or {}
     _ah_t = r_t.get("at_hit")
-    print("   注入点 %s; 注入账 %s" % (_ah_t.where() if _ah_t else "未命中(造事件)",
-                                       r_t.get("injects")))
+    runlog.emit('text', "   注入点 %s; 注入账 %s" % (_ah_t.where() if _ah_t else "未命中(造事件)",
+                                       r_t.get("injects")), channel='B')
     if _ah_t is None:
         _stop_unproven(ctx, "注入点 %s 没停到 ⇒ 时钟故障没造出来, 事件进不了队列, 五条本次都不做"
                             % (breakpoint.text(("call", "Run_TaskTime", "Fetch_CRC", 1))))
@@ -173,19 +175,19 @@ def part_auto_rpt(ctx):
     # ---- 三轮: 停 断[A] 注入状态字/周期 → 等 断[B] 读组帧缓冲 ----
     frames = []
     for k in range(1, application.services_debug.auto_report.AR_MAX_SEND + 1):
-        print("\n[第 %d 轮] 停 断[A] %s 注入 %s; 等 断[B] %s"
-              % (k, breakpoint.text(("TaskReport.c", 1632)), application.services_debug.auto_report.AR_ASSIGN_RPT, breakpoint.text(("TaskReport.c", 2050))))
+        runlog.emit('text', "\n[第 %d 轮] 停 断[A] %s 注入 %s; 等 断[B] %s"
+              % (k, breakpoint.text(("TaskReport.c", 1632)), application.services_debug.auto_report.AR_ASSIGN_RPT, breakpoint.text(("TaskReport.c", 2050))), channel='B')
         r = breakpoint.inject_hit(g, ("TaskReport.c", 1632), application.services_debug.auto_report.AR_ASSIGN_RPT, watch=("TaskReport.c", 2050), watch_vars=("buff", "len", "TAB_RevByte", "g_FollowSta[3]", "g_AutoRptNum", "g_AutoRptGap"),
                           at_vars=("rptnum", "event", "g_ReportIdx[3][0].bit.eve",             "TAB_ReportObj[g_ReportIdx[3][0].bit.eve].OAD", "g_FollowMod"),
                           label="13-1 第 %d 轮 停断[A]注入状态字 → 等断[B]组帧" % k,
                           timeout=SEND_WAIT)
         r = r or {}
         _ah, _wh = r.get("at_hit"), r.get("watch_hit")
-        print("   断[A] %s; 断[B] %s" % (_ah.where() if _ah else "未命中",
-                                        _wh.where() if _wh else "未命中"))
+        runlog.emit('text', "   断[A] %s; 断[B] %s" % (_ah.where() if _ah else "未命中",
+                                        _wh.where() if _wh else "未命中"), channel='B')
         post = dict(watch.watch_vars(ser, application.services_debug.auto_report.AR_POST_VARS, tag="13-1_post%d" % k, wait=WAIT))
-        print("   帧后 AA80: %s" % " ".join(
-            "%s=%s" % (n, (b.hex(" ").upper() if b else "读不到")) for n, b in post.items()))
+        runlog.emit('text', "   帧后 AA80: %s" % " ".join(
+            "%s=%s" % (n, (b.hex(" ").upper() if b else "读不到")) for n, b in post.items()), channel='B')
         r["_post"] = post
         frames.append(r)
 

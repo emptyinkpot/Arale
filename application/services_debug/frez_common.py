@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_common —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 
 
 # 本模块使用的混测布局、样例、等待参数；从旧工程画像迁入，数值保留。
@@ -17,7 +18,7 @@ FREZ_END_ADDR = 4032
 import re
 
 from application import freezes
-from meterlib import watch
+from application.services_debug import watch
 from meterlib.p645 import AA80_MAX_LEN
 from application.services_debug.commands import _ENUM_NUM
 
@@ -153,7 +154,7 @@ def frez_store_read(ser, block, idxs, clamp=None, wait=3.0, tag=""):
     snap = watch.aa80_ram_snapshots(ser, watch.named_blocks(block, clamp=clamp), tag=tag or block)
     body = snap.get(block)
     if not body:
-        print("   !! %s 读不到(无应答) ⇒ 存储信息这一次拿不到" % block)
+        runlog.emit("text", "   !! %s 读不到(无应答) ⇒ 存储信息这一次拿不到" % block, channel='A')
         return None
     tail = frez_store_tail(block, idxs, len(body))
     if tail:

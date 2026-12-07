@@ -26,7 +26,7 @@ def dar_value(step):
     通信、诊断错误及提前停止仍由require抛出；缺少有效DAR应答时抛ProtocolError。
     供需要自行记录或检查拒绝应答的调用使用。
     """
-    if step.get('stopped') or step.get('error') or step.get('diagnostics'):
+    if step.get('stopped') or step.get('error') or step.get('diagnostics') or step.get('response_choice') == 'ErrorResponse':
         require(step)
     dar = step.get('dar')
     if step.get('response_choice') != 'DAR' or type(dar) is not int or not 0 <= dar <= 255:
@@ -65,6 +65,8 @@ def require(step):
     """编排明确要求成功时使用；原始结果已保留，错误禁止转成零。"""
     if step.get('stopped'):
         raise p.ProtocolError(step.get('reason') or '采集提前停止')
+    if step.get('response_choice') == 'ErrorResponse':
+        raise p.ResponseError(step['response'])
     if step.get('error'):
         raise p.ProtocolError(str(step['error']))
     if step.get('response_choice') == 'DAR' and step.get('dar') != 0:
@@ -85,7 +87,11 @@ def _exchange(meter, service, address, request, *, chip, timeout, quiet, decoder
         response = result['response'] = meter.exchange(request, chip=chip, timeout=timeout, quiet=quiet)
         trace = response.get('transaction')
         result['response_apdu'] = response.get('apdu')
-        if response.get('service_code') == p.C_ErrorResponse or 'dar' in response:
+        if response.get('service_code') == p.C_ErrorResponse:
+            result.update(response_choice='ErrorResponse', raw=response,
+                          error=dict(type='ErrorResponse', code=response['error'],
+                                     message=p.error_response_reason(response['error'])))
+        elif 'dar' in response:
             result.update(response_choice='DAR', dar=response.get('dar'), raw=response.get('data'))
         elif service in ('read', 'compact_read'):
             raw = result['raw'] = response['values'][address]
@@ -142,7 +148,8 @@ def read_raw_values(meter, oads, *, chip='管理芯', timeout=3.0, quiet=False, 
         step = _exchange(meter, service, batch, request, chip=chip, timeout=timeout, quiet=quiet)
         steps.append(step)
         if failed(step):
-            error = p.ReadError(str(step['error'] or step['diagnostics'] or p.dar_reason(step['dar'])), step['dar'])
+            error = (p.ResponseError(step['response']) if step['response_choice'] == 'ErrorResponse'
+                     else p.ReadError(str(step['error'] or step['diagnostics'] or p.dar_reason(step['dar'])), step['dar']))
             error.transaction = step['transaction']
             fields.update((key, error) for key in batch)
         else:

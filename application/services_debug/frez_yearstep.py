@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_yearstep —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 
 
 # 本模块使用的混测布局、样例、等待参数；从旧工程画像迁入，数值保留。
@@ -134,16 +135,16 @@ def year_step_criteria():
 
 def year_step_intro(have_wb, wb_waived=False):
     """第一步 · 开场: 本段在造什么、走哪条支 —— 只打印, 不判。"""
-    print("\n===== 11-1 年阶梯: 自然分钟步进(否定期望) + 注入造跨年边界(结转/超档两趟) =====")
-    print("   本台 %s = %d(:993 的 frezAdd; 年差 ≥ %d 才超档)"
-          % ("TAB_FrezAdd[7]", BFY_FREZ_ADD, BFY_FREZ_ADD + 1))
+    runlog.emit("text", "\n===== 11-1 年阶梯: 自然分钟步进(否定期望) + 注入造跨年边界(结转/超档两趟) =====", channel='A')
+    runlog.emit("text", "   本台 %s = %d(:993 的 frezAdd; 年差 ≥ %d 才超档)"
+          % ("TAB_FrezAdd[7]", BFY_FREZ_ADD, BFY_FREZ_ADD + 1), channel='A')
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒 (③④ 的"
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒 (③④ 的"
               "「清零点被执行没有」没有可降级的黑盒替身 —— 台面那一列当前值是 0, 光读记录分不开"
-              "结转与清零; 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+              "结转与清零; 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
-              "(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
+              "(J 列须记明本次范围)", channel='A')
 
 
 
@@ -151,7 +152,7 @@ def year_step_intro(have_wb, wb_waived=False):
 def year_step_read_row(ser, tag, *, subclass=FREEZE_SUBCLASS_LADDER_SETTLEMENT, wait=3.0):
     """第二步/第五步 · 黑盒读一条: 阶梯结算冻结最新一条(比"记录推进了没有"用)。"""
     row = read_freeze_row(ser, subclass, 1, wait=wait, empty_ok=True)
-    print("   %s: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (tag, subclass, rec_row_txt(row)))
+    runlog.emit("text", "   %s: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (tag, subclass, rec_row_txt(row)), channel='A')
     return row
 
 
@@ -160,8 +161,8 @@ def year_step_read_row(ser, tag, *, subclass=FREEZE_SUBCLASS_LADDER_SETTLEMENT, 
 def year_step_read_raw(ser, tag, *, subclass=FREEZE_SUBCLASS_LADDER_SETTLEMENT, wait=3.0):
     """第二步 · 黑盒读那一列: 数据结算用电量的**原始字节**(比"注入的剂量还在不在"用)。"""
     raw = freeze_settle_kwh_raw(Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{subclass:02X}0200', pos=1, rcsd=ST_RCSD_KWH), chip='管理芯', timeout=wait)['apdu'])
-    print("   %s: 那一列(数据结算用电量 %s)原始字节 = %s"
-          % (tag, SETTLEMENT_ENERGY_OAD, raw.hex(" ").upper() if raw else "读不到"))
+    runlog.emit("text", "   %s: 那一列(数据结算用电量 %s)原始字节 = %s"
+          % (tag, SETTLEMENT_ENERGY_OAD, raw.hex(" ").upper() if raw else "读不到"), channel='A')
     return raw
 
 
@@ -186,7 +187,7 @@ def year_step_neg(wb, *, bp_month, bp_year, write_vars=(), neg_win=BFY_NEG_WIN,
                       crit=crit, falsify=falsify)
         if r is not None:
             recs.append(r)          # ⚠ 并进账本, 不是只打给人看: 这一条才是 ② 的**白盒半边**
-            print("      %s: %s" % (nm, r.get("detail") or ""))
+            runlog.emit("text", "      %s: %s" % (nm, r.get("detail") or ""), channel='A')
     return _rec_close(recs, why)
 
 
@@ -275,7 +276,7 @@ def year_step_carry(wb, *, bp_inj, bp_over, at_vars=(), write_vars=(), assigns=N
                       timeout=inj_timeout, crit=crit, falsify=falsify, then_assigns=dose)
         if r is not None:
             recs.append(r)
-            print("      %s" % (r.get("detail") or ""))
+            runlog.emit("text", "      %s" % (r.get("detail") or ""), channel='A')
     return _rec_close(recs, why), r
 
 
@@ -331,7 +332,7 @@ def year_step_over(wb, *, bp_inj, bp_clear, at_vars=(), clear_vars=(), assigns=N
                       timeout=inj_timeout, crit=crit, falsify=falsify, then_assigns=dose)
         if r is not None:
             recs.append(r)
-            print("      %s" % (r.get("detail") or ""))
+            runlog.emit("text", "      %s" % (r.get("detail") or ""), channel='A')
     return _rec_close(recs, why), r
 
 

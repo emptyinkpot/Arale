@@ -7,11 +7,10 @@ from application.meter import Meter
 import sys
 from functools import partial
 
-from common.console import ensure_utf8_stdout
+from common.runlog import ensure_utf8_stdout
 from common.cli import guard_argv
-from common import faultlog
-from common import judge
 from common import runlog
+from common import judge
 
 class Stop(Exception):
     """段里抛它 = **这一轮到此为止**(如前置条件不满足、只能记 TBD 并收场)。
@@ -161,7 +160,7 @@ class Ctx(object):
         """
         self.J.extend(recs or [])
         for line in (why or []):
-            print("      · %s" % line)
+            runlog.emit("text", "      · %s" % line, channel='A')
         if scope is None:
             self.J.note("%s: 半途中止(这一次没做成) —— %s" % (label, "; ".join(why or [])))
 
@@ -229,7 +228,7 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb",), known=(),
     guard_argv(sys.argv[1:], allow=allow, known=known)
     waived = "--no-gdb" in sys.argv
     unproven = None            # 非 None = 这一轮**没拿到实测凭据**(口没开成 / 表没应答探活帧)
-    with runlog.run(name, logdir=logdir) as log_path:
+    with runlog.execute(name, logdir=logdir) as log_path:
         _obs = tuple(obs) if obs else (judge.SERIAL, judge.DEBUG)
         # 只有"本子项本来就有断点观测"时, `--no-gdb` 才排除得掉一样东西。
         _drop_debug = waived and judge.DEBUG in _obs
@@ -242,7 +241,7 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb",), known=(),
                   skipped=[(judge.DEBUG, obs_waived_note)] if _drop_debug else [])
         run = _Run(J, waived, gdb, session_kw=session_kw)
         if banner:
-            print(banner)
+            runlog.emit("text", banner, channel='A')
         try:
             run.ser = _open_serial()
             run.meter = Meter.attach(run.ser)
@@ -250,16 +249,16 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb",), known=(),
             # 口都开不出来 ⇒ 这一轮**没有表可跑**。段一行都不跑, 记录也不许留在 `log/` 根下
             # (见本文件头「实测凭据」) —— 挪走发生在 `with` 之后(那时文件已关)。
             run.ser = None
-            print(_serial_note(None))
-            print("!! 串口没开成: %s" % exc)
-            faultlog.record("SERIAL-PORT", subsystem="serial", text=str(exc),
+            runlog.emit("text", _serial_note(None), channel='A')
+            runlog.emit("text", "!! 串口没开成: %s" % exc, channel='A')
+            runlog.record("SERIAL-PORT", subsystem="serial", text=str(exc),
                        next_step="查 USB-485 桥与表通电; 或核卡带的 COM 判据")
             unproven = "串口没开成: %s" % exc
         if run.ser is None:
             # 没有表可跑: 段一行都不跑, 账本照出(条目全部未证 ⇒ 未定论), 记录稍后挪出 `log/`。
             ctx = None
         else:
-            print(_serial_note(run.ser))
+            runlog.emit("text", _serial_note(run.ser), channel='A')
             pf = _live_proof()
             if not (pf and pf.get("probe")):
                 # 口开着而**表没答探活帧**(或压根没问) —— "桥插着"不等于"口后面是那块表"。
@@ -271,7 +270,7 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb",), known=(),
                     try:
                         fn(ctx)
                     except Stop as e:
-                        print("      · 本轮到此为止: %s" % e)
+                        runlog.emit("text", "      · 本轮到此为止: %s" % e, channel='A')
                         break
             finally:
                 # ⚠ **次序承重**: 会话先关(放行核心 + 复核 DHCSR), 降级再进账本(收尾本身也会添降级),
@@ -286,8 +285,8 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb",), known=(),
                         _fn(ctx)
                     except Exception as exc:
                         # 收尾段出错不许顶掉本轮的结论, 也不许静默: 那一行"表可能没恢复原状"必须看得见。
-                        print("      · 收尾段「%s」抛了异常: %s: %s —— 表可能没恢复原状, 请人工核"
-                              % (_label, type(exc).__name__, exc))
+                        runlog.emit("text", "      · 收尾段「%s」抛了异常: %s: %s —— 表可能没恢复原状, 请人工核"
+                              % (_label, type(exc).__name__, exc), channel='A')
                 if run.meter is not None:
                     run.meter.close()
                 else:
@@ -298,32 +297,32 @@ def run_subitem(title, criteria, *, name, parts, allow=("--no-gdb",), known=(),
             # 纯采集子项: 条目表是空的 ⇒ 不出总账。但**降级、FAIL、没做成**是台面/固件的事实,
             # 照旧显形(不印它们等于拿"没设条目"顺手把真问题也抹了)。退出码只说"这轮采到没采到":
             # 有 FAIL → 1 / 有没做成 或 没拿到实测凭据 → 2 / 否则 0。
-            print("== %s | 纯采集: 无预设条目, 不出总账 ==" % title)
+            runlog.emit("text", "== %s | 纯采集: 无预设条目, 不出总账 ==" % title, channel='A')
             for d in J.degradations:
-                print("   [降级] %s —— %s" % (d.get("what"), d.get("detail")))
+                runlog.emit("text", "   [降级] %s —— %s" % (d.get("what"), d.get("detail")), channel='A')
             for r in J.records:
                 if r.get("ok") is not True:
-                    print("   [%s] %s —— %s" % ("FAIL" if r.get("ok") is False else "没做成",
-                                                r.get("name"), r.get("detail")))
+                    runlog.emit("text", "   [%s] %s —— %s" % ("FAIL" if r.get("ok") is False else "没做成",
+                                                r.get("name"), r.get("detail")), channel='A')
             bad = any(r.get("ok") is False for r in J.records)
             undone = any(r.get("ok") is None for r in J.records)
             code = 1 if bad else (2 if (undone or unproven is not None) else 0)
             # 这行是日志索引的取数口(`runlog.scan` 认 `退出码:`), 纯采集也要留 —— 不留的话这轮在
             # 盘点里就没有退出码, 与"文件被截断"分不开。
-            print("== %s 退出码: %d ==" % (name, code))
+            runlog.emit("text", "== %s 退出码: %d ==" % (name, code), channel='A')
         else:
             for line in J.summary():
-                print(line)
-            print("== %s 退出码: %d  (总: %s) ==" % (name, J.exit_code(), J.status()))
+                runlog.emit("text", line, channel='A')
+            runlog.emit("text", "== %s 退出码: %d  (总: %s) ==" % (name, J.exit_code(), J.status()), channel='A')
             code = J.exit_code()
     # `with` 之后: 两个文件都关了, 这时才挪得动。没拿到实测凭据的一律挪出 `log/` 根 ——
     # 那个名字空间只装"口后面确实是本表"的跑次(判据在 `meterlib.transport.live_proof`)。
     if unproven is not None:
-        print("!! 这一轮**没拿到实测凭据**: %s" % unproven)
-        print("   记录已挪出 `log/`(去 `log/未实测/`), 它不是实测记录, 不许拿它回填实测日志。")
-        print("LOG 实际落点: %s" % runlog.quarantine(log_path, unproven))
+        runlog.emit("text", "!! 这一轮**没拿到实测凭据**: %s" % unproven, channel='A')
+        runlog.emit("text", "   记录已挪出 `log/`(去 `log/未实测/`), 它不是实测记录, 不许拿它回填实测日志。", channel='A')
+        runlog.emit("text", "LOG 实际落点: %s" % runlog.quarantine(log_path, unproven), channel='A')
     else:
-        print("LOG 已存: %s" % log_path)
+        runlog.emit("text", "LOG 已存: %s" % log_path, channel='A')
     return code
 
 
@@ -358,7 +357,7 @@ def _bench(phase, ser, g):
         fields["会话"] = "%s:%s" % (getattr(g, "backend", "?"),
                                    getattr(g, "probe_ident", getattr(g, "serial_no", "?")))
         fields["会话端口"] = getattr(g, "port", None)
-    faultlog.bench(**fields)
+    runlog.bench(**fields)
 
 
 def _serial_note(ser):

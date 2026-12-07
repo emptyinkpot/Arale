@@ -10,6 +10,8 @@
 结论怎么读: 账本末行「判据: 满足 n/N」, N=8(②b/③/④ 三条**本台不可证**, 已在条目里声明 ⇒ 总记未定论);
   退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
+from common import runlog
+
 from common.gdbvalue import gdb_bytes
 from common import judge
 from application import execution
@@ -34,7 +36,7 @@ WAIT = 3.0                     # 每条读帧的单次等待
 def _add(J, label, ok, why, crit, obs=judge.SERIAL, falsify=None, trig=None):
     """记一条判据 + 打一行三态(`falsify` 逐条给 —— 同一个 crit 的两个通道答的假条件不同)。"""
     J.add(label, ok, why, crit=crit, obs=obs, falsify=falsify, trig=trig)
-    print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+    runlog.emit('text', "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='B')
 
 
 def _hit_vars(r):
@@ -59,7 +61,7 @@ def part_softver(ctx):
     ⚠ 递**断点元组**而不是已挂好的 bpno: `fire_hit` 见到元组会自己挂、命中与没命中**两条路都撤**。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n== 16-2 软件要求 · 软件比对 ==")
+    runlog.emit('text', "\n== 16-2 软件要求 · 软件比对 ==", channel='B')
 
     # ---- 开调试会话(断点观测)。台面没接 J-Link / 用户指定只做黑盒 ⇒ None, 白盒那几条记"没做成" ----
     ctx.session()
@@ -69,13 +71,13 @@ def part_softver(ctx):
     have_wb = g is not None
     if not have_wb:
         if ctx.waived:
-            print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做")
+            runlog.emit('text', "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做", channel='B')
         else:
-            print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒")
+            runlog.emit('text', "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒", channel='B')
 
-    print("   本机发布标识(K_SoftVersion, %dB): %s" % (application.services_debug.softver.SV_VER_BYTES, application.services_debug.softver.SV_ID))
-    print("   期望形态: 正序「%s」/ 反序「%s」"
-          % (application.services_debug.softver.SV_ID, application.services_debug.softver.SV_ID_REV.decode("ascii")))
+    runlog.emit('text', "   本机发布标识(K_SoftVersion, %dB): %s" % (application.services_debug.softver.SV_VER_BYTES, application.services_debug.softver.SV_ID), channel='B')
+    runlog.emit('text', "   期望形态: 正序「%s」/ 反序「%s」"
+          % (application.services_debug.softver.SV_ID, application.services_debug.softver.SV_ID_REV.decode("ascii")), channel='B')
 
     # ---- 进厂内: **读**这条路的前置(记录读受安全判定管; 645 厂内标定那条更是明文) ----
     ctx.enter_factory()
@@ -90,11 +92,11 @@ def part_softver(ctx):
     else:
         exp_val, cov, span = exp
         exp_digits = application.services_debug.softver.sv_digits(exp_val)
-        print("   [离线] 应用区 [%#x, %#x) 逐 32 位小端字相加 = %#010x → 固件口径应报「%s」"
+        runlog.emit('text', "   [离线] 应用区 [%#x, %#x) 逐 32 位小端字相加 = %#010x → 固件口径应报「%s」"
               " (覆盖 %d/%d 字节%s)"
               % (application.services_debug.softver.SV_APP_LO, application.services_debug.softver.SV_APP_HI, exp_val, exp_digits, cov, span,
                  ", 一个填充字节都用不到 ⇒ 与未编程区读回什么无关" if cov == span
-                 else " !! 没铺满 —— 填充假设会改这个值"))
+                 else " !! 没铺满 —— 填充假设会改这个值"), channel='B')
 
     # ================= ①a 698 读 0xFF3005(线上正序 / buff 反序那一支) =================
     txt = application.services_debug.softver.sv_read_698_ver(ser, wait=WAIT)

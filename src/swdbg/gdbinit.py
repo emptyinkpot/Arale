@@ -53,7 +53,7 @@ import subprocess
 import time
 
 from swdbg import elf as elfsym
-from common import loglabel
+from common import runlog
 
 __all__ = ["build", "get_map", "map_of", "calls_of", "func_entry", "insns_of",
            "disasm", "addr_tok", "GdbError",
@@ -279,15 +279,13 @@ def build(g, quiet=None):
          "seconds": time.time() - t0, "collisions": collisions}
     g._elfmap = m
     if not quiet:
-        print("   %s" % loglabel.debug_line(
-            loglabel.DEBUG_GDB, "地图 %d 个函数 / %d 条指令 / %d 个符号 / %d 行, 0x%X..0x%X, %.1fs"
-            % (len(out_funcs), len(insns), len(syms), len(m["lines"]),
-               m["lo"], m["hi"], m["seconds"])))
+        runlog.emit('debug',
+            source=runlog.DEBUG_GDB,
+            message='地图 %d 个函数 / %d 条指令 / %d 个符号 / %d 行, 0x%X..0x%X, %.1fs' % (len(out_funcs), len(insns), len(syms), len(m['lines']), m['lo'], m['hi'], m['seconds']), channel='A')
         for name, addrs in sorted(collisions.items()):
-            print("   %s" % loglabel.debug_line(
-                loglabel.DEBUG_GDB, "⚠ 重名函数 %s 有 %d 个入口(%s), 取最小那个 —— 打的是哪一个"
-                                    "要看地址" % (name, len(addrs),
-                                                   ", ".join("0x%X" % a for a in addrs))))
+            runlog.emit('debug',
+                source=runlog.DEBUG_GDB,
+                message='⚠ 重名函数 %s 有 %d 个入口(%s), 取最小那个 —— 打的是哪一个要看地址' % (name, len(addrs), ', '.join(('0x%X' % a for a in addrs))), channel='A')
     return m
 
 

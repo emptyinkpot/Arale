@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """lostpower —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.gdbvalue import gdb_ints
 from common.gdbvalue import gdb_sym
 from swdbg import breakpoint
@@ -181,10 +182,10 @@ def read_lostpower_rows(ser, positions=(1, 2, 3), chip=None, wait=3.0, quiet=Fal
             #   · ud 非空但解不出行         —— 列选/布局与固件对不上(协议侧问题)
             #   · ud 空                    —— 真·静默(总线/串口)
             if row is None:
-                print("   [读回] 掉电 pos%d: %s" % (p, _rec_none_reason(ud, "掉电")))
+                runlog.emit("text", "   [读回] 掉电 pos%d: %s" % (p, _rec_none_reason(ud, "掉电")), channel='A')
             else:
-                print("   [读回] 掉电 pos%d: 序号=%s 发生=%s 结束=%s"
-                      % (p, row["seq"], row["t_start"] or "-", row["t_end"] or "(未结束)"))
+                runlog.emit("text", "   [读回] 掉电 pos%d: 序号=%s 发生=%s 结束=%s"
+                      % (p, row["seq"], row["t_start"] or "-", row["t_end"] or "(未结束)"), channel='A')
     return out
 
 
@@ -202,9 +203,9 @@ def read_svd_isr(ser, wait=2.0, quiet=False):
     _cmd, seg, _note = decode_645_reply(rx)
     val = int.from_bytes(seg[4:8], "little") if len(seg) >= 8 else None
     if not quiet:
-        print("== SVD->ISR = %s ⇒ Is_PowerOff()=%s"
+        runlog.emit("text", "== SVD->ISR = %s ⇒ Is_PowerOff()=%s"
               % ("0x%08X" % val if val is not None else "读不回",
-                 ("假" if val & 0x100 else "真") if val is not None else "-"))
+                 ("假" if val & 0x100 else "真") if val is not None else "-"), channel='A')
     return val
 
 
@@ -249,7 +250,7 @@ def lostpower_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, sample_gap=5.0,
     故本函数**自己进厂内**(与 `_test_1_2_energy_mirror.py:84` 的既定写法一致), 且**不退** ——
     退厂内是 `_restore_all.py` 第 [5a] 步的事, 必须排在拨钟/合闸/复核之后。
     """
-    print("\n===== 5-3 掉电事件: 稳态对照 + 注入抬压(恢复) + 自然掉压(发生) + 上报标志 =====")
+    runlog.emit("text", "\n===== 5-3 掉电事件: 稳态对照 + 注入抬压(恢复) + 自然掉压(发生) + 上报标志 =====", channel='A')
     recs = []
 
     # 进厂内: **读记录同样受 Chk_SafeMode 管**(见 docstring) —— 这一步不是可选前提, 缺了整种观测读空。
@@ -258,17 +259,17 @@ def lostpower_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, sample_gap=5.0,
     def add(label, ok, why, crit=None, falsify=None, obs=judge.SERIAL):
         """`ok` 三态: True 达成 / False 观察到不对 / **None 没做成**(没命中、没读到) —— 见 judge 模块头。"""
         recs.append(rec(label, ok, why, crit=crit, obs=obs, falsify=falsify))
-        print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+        runlog.emit("text", "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='A')
 
     # 断点观测接线: 没有会话时三次全不做(注入没有可降级的黑盒替身), 但**要说全**。
     wb = wb or {}
     inj, hit, bp_of = wb.get("inj"), wb.get("hit"), wb.get("bp")
     have_wb = all(x is not None for x in (inj, hit, bp_of))
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
-              "(对外行为可判, 内部指令路径与上报标志未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒"
+              "(对外行为可判, 内部指令路径与上报标志未取证 —— 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做(J 列须记明本次范围)", channel='A')
 
     # ---- ① 前置: 基线 ----
     # ⚠ **空记录区是合规的起点, 不是故障** —— 见 `resolve_event_baseline` 与 5-2 同一处的注释。
@@ -278,15 +279,15 @@ def lostpower_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, sample_gap=5.0,
                                          chip=None, wait=wait) if t0 else (None, "表钟读不出")
     if not t0 or _bwhy is not None:
         why = "%s(表钟=%s)" % (_bwhy or "基线无对照", t0)
-        print("   !! %s" % why)
+        runlog.emit("text", "   !! %s" % why, channel='A')
         return [rec("基线读取 ⇒ 中止", None, why, obs=judge.SERIAL)], [why], None
     by_seq0 = lp_rows_by_seq(rows0)
     _b0 = rows0.get(1)
     if _b0 is None:
-        print("   基线: 表钟=%s | 掉电记录区**为空**(0 条)⇒ 干净起点(seq0=0, 真记录序号从 1 起)" % t0)
+        runlog.emit("text", "   基线: 表钟=%s | 掉电记录区**为空**(0 条)⇒ 干净起点(seq0=0, 真记录序号从 1 起)" % t0, channel='A')
     else:
-        print("   基线: 表钟=%s | 掉电 最新一条 序号=%s 发生=%s 结束=%s"
-              % (t0, seq0, _b0["t_start"], _b0["t_end"] or "(未结束)"))
+        runlog.emit("text", "   基线: 表钟=%s | 掉电 最新一条 序号=%s 发生=%s 结束=%s"
+              % (t0, seq0, _b0["t_start"], _b0["t_end"] or "(未结束)"), channel='A')
 
     # ---- ⑤ 稳态不误记: 判据与状态一致的这 %ds 里, 记录一条都不该多 ----
     time.sleep(sample_gap)
@@ -317,11 +318,11 @@ def lostpower_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, sample_gap=5.0,
         #   拿去定 `ok` 并折进 `detail` 了。2026-09-14 实踩: 这里原先读 `r_end.get("hit")`,
         #   恒为 None ⇒ 明明停在了 :4006(gdb 层自己打的横幅是 PASS), 判据② 却记成 **FAIL**,
         #   把一次成功的取证冤枉成固件有问题。判"命中没有"只认 `ok` 三态: True 命中 / None 没做成。
-        print("      断[C] 记录: ok=%s | %s" % (r_end.get("ok"), r_end.get("detail")))
-        print("      停时读到: %s" % (r_end.get("vars") or {}))
+        runlog.emit("text", "      断[C] 记录: ok=%s | %s" % (r_end.get("ok"), r_end.get("detail")), channel='A')
+        runlog.emit("text", "      停时读到: %s" % (r_end.get("vars") or {}), channel='A')
         for _ln in (r_end.get("injects") or []):
-            print("      注入账: %s" % _ln)
-        print("      注入前那一停读到: %s" % (r_end.get("at_vals") or {}))
+            runlog.emit("text", "      注入账: %s" % _ln, channel='A')
+        runlog.emit("text", "      注入前那一停读到: %s" % (r_end.get("at_vals") or {}), channel='A')
         add("断[C] 注入抬压后落到「记录结束」写库位置(:4006)",
             r_end.get("ok"), r_end.get("detail") or "没命中 —— 未证",
             crit="②", obs=judge.DEBUG,
@@ -418,9 +419,9 @@ def lostpower_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, sample_gap=5.0,
 
     # ---- 收尾: 再读一次, 把"两轮"的形状打成一行给人看 ----
     _n3 = sorted(s for s in lp_rows_by_seq(rows3) if s > seq0)
-    print("   收尾: 表钟=%s | 本次新增发生行序号=%s | 基线行结束时刻=%s"
+    runlog.emit("text", "   收尾: 表钟=%s | 本次新增发生行序号=%s | 基线行结束时刻=%s"
           % (t_last, _n3 or "无",
-             ((lp_rows_by_seq(rows3).get(seq0) or {}).get("t_end") or "(未结束)")))
+             ((lp_rows_by_seq(rows3).get(seq0) or {}).get("t_end") or "(未结束)")), channel='A')
     add("参考: 表钟在本次窗口内正常走时(记录时标可与之对拍)",
         clock_add(t0, 10) is not None and t_last is not None,
         "起=%s 末=%s" % (t0, t_last))
@@ -431,8 +432,8 @@ def lostpower_roundtrip(ser, wb=None, wb_waived=False, wait=3.0, sample_gap=5.0,
         scope = "黑盒+白盒"
     n_fail = sum(1 for r in recs if r["ok"] is False)
     n_tbd = sum(1 for r in recs if r["ok"] is None)
-    print("===== 5-3 掉电事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
-          % (len(recs), n_fail, n_tbd, scope))
+    runlog.emit("text", "===== 5-3 掉电事件: %d 条证据(FAIL=%d 没做成=%d)  [本次范围: %s] ====="
+          % (len(recs), n_fail, n_tbd, scope), channel='A')
     details = ["%s: %s" % (r["name"], r["detail"]) for r in recs]
     if not have_wb:
         details.append("未做: 断点观测(白盒) —— %s; 要证『记录开始/结束两条写库路径与置上报标志』"

@@ -17,6 +17,7 @@
       刻意不走 `breakpoint` 那套 `record()`/`wait_hit()` 记录层, 只用 `Session` 的低层原语并打到
       stdout —— 与 `probesel --doctor`、`restore --check` 同一类输出。
 """
+from common import runlog
 
 import argparse
 import sys
@@ -54,9 +55,9 @@ class Report(object):
     def step(self, no, name, ok, detail="", halt_on_fail=False):
         dt = time.time() - self._t0
         self.steps.append((no, name, ok, detail, dt))
-        print("[%d/3] %-22s %s  %6.2fs" % (no, name, "通过" if ok else "**不过**", dt))
+        runlog.emit("text", "[%d/3] %-22s %s  %6.2fs" % (no, name, "通过" if ok else "**不过**", dt), channel='A')
         for line in str(detail).splitlines():
-            print("      %s" % line)
+            runlog.emit("text", "      %s" % line, channel='A')
         sys.stdout.flush()
         return ok
 
@@ -236,9 +237,9 @@ def main(argv=None):
     P = profile.current()
     out = args.out or P.OUT_PATH
 
-    print("== 链路自检 ==")
-    print("   .out: %s" % out)
-    print("   断点钉在: %s 入口" % BP_FUNC)
+    runlog.emit("text", "== 链路自检 ==", channel='B')
+    runlog.emit("text", "   .out: %s" % out, channel='B')
+    runlog.emit("text", "   断点钉在: %s 入口" % BP_FUNC, channel='B')
     r = Report()
 
     # ---- 第 1 关: 探针 + SWD ----
@@ -251,16 +252,16 @@ def main(argv=None):
         g.open()
     except Exception as exc:
         r.step(1, "探针 + SWD", False, _short(exc), halt_on_fail=True)
-        print("\n   第一关就断了, 后面两关不做了 —— 它们必然也过不了。")
+        runlog.emit("text", "\n   第一关就断了, 后面两关不做了 —— 它们必然也过不了。", channel='B')
         # 这一关把两件不同的事并在一起了: "探针拾起来但连不上" 与 "端口被占/会话开不起来"。
         # 报错文字里已经写明是哪一件, 但提示不能一律叫去查线 —— 端口被占时查线是白查。
         _msg = "%s" % exc
         if "2331" in _msg or "占用" in _msg:
-            print("   2331 被占: 先确认没有别的实表脚本/VS Code 调试会话在跑; 确认没有之后")
-            print("   跑 `python -m swdbg.restore` 清残留 server, 再回来重跑本模块。")
+            runlog.emit("text", "   2331 被占: 先确认没有别的实表脚本/VS Code 调试会话在跑; 确认没有之后", channel='B')
+            runlog.emit("text", "   跑 `python -m swdbg.restore` 清残留 server, 再回来重跑本模块。", channel='B')
         else:
-            print("   探针这段线不通。先跑 `python -m swdbg.probesel --doctor`(它报逐条原因),")
-            print("   按它的提示查线: SWDIO / SWCLK 有没有压实、GND 有没有接、VTref 有没有接。")
+            runlog.emit("text", "   探针这段线不通。先跑 `python -m swdbg.probesel --doctor`(它报逐条原因),", channel='B')
+            runlog.emit("text", "   按它的提示查线: SWDIO / SWCLK 有没有压实、GND 有没有接、VTref 有没有接。", channel='B')
         return 2
     r.step(1, "探针 + SWD", True, "会话开起来了(%.2fs)。" % (time.time() - t))
 
@@ -273,7 +274,7 @@ def main(argv=None):
         r.step(2, "FPB 硬件断点", ok, why)
         if not ok:
             # 断点不通, 观察点也没必要试 —— 两者共用"停下/放行"这套动作, 前一个已经证明走不通。
-            print("\n   第 2 关断了, 第 3 关不做了 —— 它走的是同一套停下/放行动作。")
+            runlog.emit("text", "\n   第 2 关断了, 第 3 关不做了 —— 它走的是同一套停下/放行动作。", channel='B')
             return 2
 
         # ---- 第 3 关: DWT 观察点 ----
@@ -283,17 +284,17 @@ def main(argv=None):
             ok3, why3 = False, _short(exc)
         r.step(3, "DWT 数据观察点", ok3 is not False, why3)
         if ok3 is None:
-            print("\n   观察点**没验成**(不是不过): 换一个符号再跑一遍。")
+            runlog.emit("text", "\n   观察点**没验成**(不是不过): 换一个符号再跑一遍。", channel='B')
         elif not ok3:
             return 2
     finally:
         try:
             g.close()
         except Exception as exc:
-            print("   关会话时报错: %s" % _short(exc, 3))
+            runlog.emit("text", "   关会话时报错: %s" % _short(exc, 3), channel='B')
             return 2
 
-    print("\n链路通了: 探针 / 断点 / 观察点三样都在。")
+    runlog.emit("text", "\n链路通了: 探针 / 断点 / 观察点三样都在。", channel='B')
     return 0
 
 

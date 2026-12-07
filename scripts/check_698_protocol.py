@@ -14,10 +14,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
-import machine
+from common import runlog
 import project
 from application import operations as app_ops, meter as app_clocks, energy as app_energy, freezes as app_freezes, meter as app_rates, modules as app_modules, objects as app_objects
 from application import services as app_flows
+from application import bluetooth as bluetooth_constants
 from application import objects as _objects698
 from meterlib import ble as _ble_transport
 from meterlib import p698 as p
@@ -184,7 +185,7 @@ class SerialTransport(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(transport, '_LIVE', {}))
         self.stack.enter_context(patch.object(transport.time, 'sleep'))
-        self.stack.enter_context(patch.object(transport.faultlog, 'record'))
+        self.stack.enter_context(patch.object(transport.runlog, 'record'))
         self.stack.enter_context(patch.object(transport, '_bridge_fingerprint', return_value={}))
         self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
@@ -542,7 +543,7 @@ class APDU(unittest.TestCase):
                         counts[kind] += 1
         self.assertGreater(counts['serial.tx'], 0)
         self.assertGreater(counts['serial.rx'], 0)
-        print('历史串口回放：', len(captures), '份日志，', counts)
+        runlog.emit('text', '历史串口回放：', len(captures), '份日志，', counts, channel='B')
 
     def test_duplicate_oad_values_are_preserved(self):
         raw = bytes.fromhex('85020302001004010115000000000000000100100401011500000000000000020000')
@@ -624,6 +625,94 @@ class APDU(unittest.TestCase):
         raw += b'\x01\x01' + b''.join(b'\x15'+(i+1).to_bytes(8,'big') for i in range(12)) + b'\x00\x00'
         result = p.decode_response(raw)
         self.assertEqual([result['rows'][0][key] for key in columns], [(21,i+1) for i in range(12)])
+
+
+class NativeErrorResponse(unittest.TestCase):
+    def test_protocol_codes_and_historical_frame(self):
+        self.assertEqual(set(p.DAR), set(range(37)) | {255})
+        self.assertEqual(set(p.ERROR_RESPONSE_ERRORS), {1, 2, 255})
+        for code in (1, 2, 255):
+            with self.subTest(error=code):
+                wire = bytes([p.C_ErrorResponse, 0, code, 0, 0])
+                response = p.decode_response(wire)
+                self.assertEqual(response['error'], code)
+                self.assertNotIn('dar', response)
+                self.assertEqual(p.encode_response(response), wire)
+        frame = p.decode_frame(bytes.fromhex('681400C305111111111111A10CA8EE00010000F29C16'))
+        response = p.decode_response(frame['apdu'])
+        self.assertEqual(response['error'], 1)
+        self.assertNotIn('dar', response)
+
+    def meter(self, code):
+        def respond(_, frame):
+            request = p.decode_request(frame['apdu'])
+            return [response_frame(dict(service_code=p.C_ErrorResponse, piid=request['piid'], error=code))]
+        return session(respond)
+
+    def test_raw_exchange_and_convenience_calls_keep_native_error(self):
+        calls = [lambda meter: meter.read(OAD, quiet=True), lambda meter: meter.read_batch([OAD], quiet=True),
+                 lambda meter: meter.write(OAD, (17, 1), quiet=True), lambda meter: meter.action('F0010100', quiet=True),
+                 lambda meter: meter.read_md5(OAD, quiet=True), lambda meter: meter.read_records('50020200', quiet=True),
+                 lambda meter: meter.read_record_batch([('50020200', (9, 1), [])], quiet=True),
+                 lambda meter: meter.proxy('read', dict(timeout=10, servers=[dict(tsa=bytes.fromhex('0011'), timeout=5, items=[OAD])]), quiet=True),
+                 lambda meter: meter.connect(quiet=True), lambda meter: meter.release(quiet=True)]
+        for code in (1, 2, 255):
+            meter = self.meter(code)
+            response = meter.exchange(p.encode_request('read', 0, OAD), quiet=True)
+            self.assertEqual(response['error'], code)
+            self.assertNotIn('dar', response)
+            self.assertTrue(response['transaction']['rx_frames'])
+            for index, call in enumerate(calls):
+                with self.subTest(error=code, call=index):
+                    with self.assertRaises(p.ResponseError) as caught:
+                        call(meter)
+                    error = caught.exception
+                    self.assertEqual(error.error, code)
+                    self.assertNotIn('dar', error.response)
+                    self.assertFalse(hasattr(error, 'dar'))
+                    self.assertIs(error.transaction, error.response['transaction'])
+
+    def test_business_results_and_serialized_errors(self):
+        from application.result import capture, json_value
+        for code in (1, 2, 255):
+            meter = self.meter(code)
+            for service, value in [('read', None), ('write', (17, 1)), ('action', None)]:
+                with self.subTest(error=code, service=service):
+                    step = app_ops.operation(meter, service, OAD, value, quiet=True)
+                    self.assertEqual(step['response_choice'], 'ErrorResponse')
+                    self.assertEqual(step['error']['code'], code)
+                    self.assertIsNone(step['dar'])
+                    self.assertNotIn('dar', step['response'])
+                    self.assertTrue(app_ops.failed(step))
+                    for project_value in (app_ops.require, app_ops.dar_value):
+                        with self.assertRaises(p.ResponseError) as caught:
+                            project_value(step)
+                        self.assertEqual(json_value(caught.exception)['error_code'], code)
+                    self.assertEqual(capture(lambda: app_ops.require(step))['error_code'], code)
+            result = app_ops.read_raw_values(meter, [OAD], quiet=True)
+            self.assertIsInstance(result['data'][OAD], p.ResponseError)
+            self.assertEqual(result['data'][OAD].error, code)
+        response = p.decode_response(p.encode_response(normal(value=p.ReadError(p.dar_reason(255), 255))))
+        self.assertEqual(response['values'][OAD].dar, 255)
+        self.assertNotIn('error', response)
+
+    def test_error_on_continuation_preserves_all_frames(self):
+        def respond(_, frame):
+            request = p.decode_request(frame['apdu'])
+            if request['operation'] == 'read_next':
+                response = dict(service_code=p.C_ErrorResponse, piid=request['piid'], error=2)
+            else:
+                response = dict(service_code=0x85, kind=5, piid=request['piid'], last=False,
+                                block=1, choice=1, values={OAD: (21, 1)})
+            return [response_frame(response)]
+        meter = session(respond)
+        response = meter.exchange(p.encode_request('read', 0, OAD), quiet=True)
+        self.assertEqual(response['error'], 2)
+        self.assertNotIn('dar', response)
+        self.assertEqual(len(response['frames']), 2)
+        self.assertEqual(len(response['pages']), 2)
+        self.assertEqual(response['pages'][-1]['error'], 2)
+        json.dumps(response, default=lambda value: value.hex() if isinstance(value, bytes) else str(value))
 
 
 class Transactions(unittest.TestCase):
@@ -901,7 +990,9 @@ class Transactions(unittest.TestCase):
         with self.assertRaises(p.ReadError) as error:meter.read(OAD,quiet=True)
         self.assertEqual(error.exception.dar,3)
         meter=session(lambda ser,frame:[response_frame(dict(service_code=0xEE,piid=1,error=2))])
-        with self.assertRaises(p.ReadError):meter.read_record_batch([('50020200',(0,None),[])],quiet=True)
+        with self.assertRaises(p.ResponseError) as error:meter.read_record_batch([('50020200',(0,None),[])],quiet=True)
+        self.assertEqual(error.exception.error,2)
+        self.assertNotIn('dar',error.exception.response)
 
     def test_incoming_and_outgoing_fragments(self):
         reply=p.encode_response(normal())
@@ -2402,8 +2493,8 @@ with patch.object(transport,'open_com',side_effect=AssertionError('import opened
                         patch.object(app_flows, 'collect_clear_evidence', side_effect=collect), \
                         patch.object(app_flows, 'read_timetag', side_effect=tag), \
                         patch.object(app_clocks, 'clear_meter', side_effect=clear), \
-                        patch.object(script['runlog'], 'run', return_value=contextlib.nullcontext()), \
-                        patch.dict(main.__globals__, save_result=lambda path, data: saved.append(deepcopy(data))), \
+                        patch.object(script['runlog'], 'execute', return_value=contextlib.nullcontext()), \
+                        patch.object(script['runlog'], 'emit', side_effect=lambda kind, *args, **kwargs: saved.append(deepcopy(kwargs['data'])) if kind == 'result' else None), \
                         contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(main(['--after-power-cycle'] if power_cycle else []), 0)
                 self.assertEqual(calls, ['enter', 'collect', 'exit'] if power_cycle else
@@ -2754,42 +2845,38 @@ class BluetoothTools(unittest.TestCase):
                 self.assertEqual(inspect.signature(function).parameters['chip'].kind,
                                  inspect.Parameter.KEYWORD_ONLY)
                 meter = Mock()
-                meter.exchange.return_value = dict(service_code=p.C_ErrorResponse, dar=20)
+                meter.exchange.return_value = dict(service_code=p.C_ErrorResponse, error=2)
                 result = function(meter, *args, chip='计量芯', quiet=True)
                 self.assertEqual(result['chip'], '计量芯')
-                self.assertEqual(result['dar'], 20)
+                self.assertIsNone(result['dar'])
+                self.assertEqual(result['response_choice'], 'ErrorResponse')
+                self.assertEqual(result['error']['code'], 2)
                 meter.exchange.assert_called_once()
                 self.assertEqual(meter.exchange.call_args.kwargs['chip'], '计量芯')
 
-    def test_config_preflight_blocks_all_writes_if_later_original_is_missing(self):
-        import copy
-        import runpy
-        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'),
-                               run_name='_offline_script')
-        snapshot = self.bt.snapshot_config(self.meter, quiet=True)
-        self.assertEqual(snapshot['steps'], list(snapshot['data']['entries'].values()))
-        for plan in (None, dict(slaves=[], parameters=[])):
-            for bad in (dict(raw=(p.D_NULL, None), decoded=None),
-                        dict(response_choice='DAR', dar=6, decoded=None),
-                        dict(diagnostics=[dict(kind='range')])):
-                with self.subTest(plan=plan, bad=bad):
-                    saved = copy.deepcopy(snapshot)
-                    saved['data']['entries'][_objects698.OAD_BLE_PARAMETERS].update(bad)
-                    evidence = {}
-                    self.requests.clear()
-                    with patch.object(self.bt, 'snapshot_config', return_value=saved):
-                        with self.assertRaisesRegex(RuntimeError, '停止配置修改'):
-                            script['apply_configuration'](self.meter, evidence, plan, 1)
-                    self.assertEqual(self.requests, [])
-                    self.assertEqual(evidence['config_writes'], [])
-                    self.assertEqual(evidence['config_readbacks'], [])
-                    self.assertEqual(evidence['config_skips'][0]['address'],
-                                     _objects698.OAD_BLE_PARAMETERS)
+    def test_configuration_keeps_requested_values_and_writes_despite_missing_original(self):
+        from application.services import bluetooth as service
+        self.read_dar = 6
+        plan = dict(slaves=[], parameters=[dict(port=bluetooth_constants.OAD_BLE_PORT,
+                    power=4, advertising_ms=100, scanning_ms=100)], locks=[])
+        result = service.configure_bluetooth(self.meter, plan, quiet=True)
+        self.assertEqual([r['operation'] for r in self.requests],
+                         ['read'] * 3 + ['write', 'read'] * 3)
+        self.assertEqual([r['dar'] for r in result['data']['original'].values()], [6] * 3)
+        self.assertEqual(result['data']['requested'], plan)
+        self.assertEqual(result['data']['comparison'], dict(slaves=None, parameters=None, locks=None))
+        writes = [r for r in self.requests if r['operation'] == 'write']
+        self.assertEqual(writes[0]['value'], (p.D_Array, []))
+        self.assertEqual(writes[1]['value'][1][0][1][1], (p.D_Unsigned, 4))
+        self.assertEqual(len(result['steps']), 9)
+        self.read_dar = None
+        self.value = (p.D_Array, [])
         self.apply_writes = True
         self.requests.clear()
-        script['apply_configuration'](self.meter, evidence, dict(slaves=[]), 1)
-        self.assertEqual(evidence['config_skips'], [])
-        self.assertEqual([row['operation'] for row in self.requests], ['read'] * 3 + ['write', 'read'])
+        result = service.configure_bluetooth(self.meter, dict(slaves=[]), quiet=True)
+        self.assertEqual([r['operation'] for r in self.requests], ['read', 'write', 'read'])
+        self.assertEqual(result['data']['comparison'], dict(slaves=True))
+
 
     def setUp(self):
         from application import bluetooth
@@ -2823,15 +2910,15 @@ class BluetoothTools(unittest.TestCase):
         bt.set_enabled(self.meter, False)
         self.assertEqual(self.requests[-1]['value'], (2, [(17, 1), (17, 0)]))
         bt.reset_port(self.meter)
-        self.assertEqual(self.requests[-1]['value'], (81, int(_objects698.OAD_BLE_PORT, 16)))
+        self.assertEqual(self.requests[-1]['value'], (81, int(bluetooth_constants.OAD_BLE_PORT, 16)))
         bt.update_password(self.meter, '123456')
         self.assertEqual(self.requests[-1]['apdu'][3:].hex().upper(), 'F20B8100020251F20B02010A0631323334353600')
-        for pulse in (_objects698.BLE_PULSE_ACTIVE, _objects698.BLE_PULSE_EXIT):
+        for pulse in (bluetooth_constants.BLE_PULSE_ACTIVE, bluetooth_constants.BLE_PULSE_EXIT):
             bt.configure_calibration(self.meter, pulse, bytes.fromhex('123456789999'), [2402, 2426, 2480])
             value = self.requests[-1]['value']
             self.assertEqual(len(value[1]), 6)
-            self.assertEqual(value[1], [(81, int(_objects698.OAD_BLE_PORT, 16)), (22, pulse), (17, 2),
-                (17, _objects698.BLE_POWER_0_DBM), (9, bytes.fromhex('123456789999')),
+            self.assertEqual(value[1], [(81, int(bluetooth_constants.OAD_BLE_PORT, 16)), (22, pulse), (17, 2),
+                (17, bluetooth_constants.BLE_POWER_0_DBM), (9, bytes.fromhex('123456789999')),
                 (1, [(18, 2402), (18, 2426), (18, 2480)])])
 
     def test_configure_port_golden_payload_and_action_optional_data(self):
@@ -2945,7 +3032,7 @@ class BluetoothTools(unittest.TestCase):
     def test_utf8_repeated_names_and_unknown_ad_sections(self):
         name = '电表'.encode('utf-8')
         section = bytes([len(name)+1, 9])+name
-        result = self.bt.decode_advertisement(section+b'\x03\xEE\x01\x02'+section)
+        result = _ble_transport.decode_advertisement(section+b'\x03\xEE\x01\x02'+section)
         self.assertEqual([v['value'] for v in result['names']], ['电表', '电表'])
         self.assertEqual(result['names'][0]['raw'], name)
         self.assertEqual(result['sections'][1]['data'], b'\x01\x02')
@@ -2957,9 +3044,9 @@ class BluetoothTools(unittest.TestCase):
                                          dict(mac=self.bt.SLAVE_UNUSED, asset=b'B')])
         self.assertEqual(self.requests[-1]['value'], (1, [(2, [(9, b'\xFF'*6), (9, b'A')]),
             (2, [(9, self.bt.SLAVE_UNUSED), (9, b'B')])]))
-        self.bt.write_parameters(self.meter, [dict(port=_objects698.OAD_BLE_PORT, power=0,
+        self.bt.write_parameters(self.meter, [dict(port=bluetooth_constants.OAD_BLE_PORT, power=0,
                                                    advertising_ms=40, scanning_ms=100)])
-        self.assertEqual(self.requests[-1]['value'], (1, [(2, [(81, int(_objects698.OAD_BLE_PORT, 16)),
+        self.assertEqual(self.requests[-1]['value'], (1, [(2, [(81, int(bluetooth_constants.OAD_BLE_PORT, 16)),
             (17, 0), (18, 40), (18, 100)])]))
 
     def test_bad_parameters_never_send(self):
@@ -2969,7 +3056,7 @@ class BluetoothTools(unittest.TestCase):
             lambda: bt.set_enabled(self.meter, True, index=2),
             lambda: bt.update_password(self.meter, '12345'),
             lambda: bt.write_locks(self.meter, [dict(mac='010203040506', asset=b'a')]),
-            lambda: bt.write_parameters(self.meter, [dict(port=_objects698.OAD_BLE_PORT, power=1,
+            lambda: bt.write_parameters(self.meter, [dict(port=bluetooth_constants.OAD_BLE_PORT, power=1,
                                                           advertising_ms=41, scanning_ms=100)]),
             lambda: bt.configure_calibration(self.meter, 7, bytes(6), [2402]),
             lambda: bt.configure_calibration(self.meter, 6, bytes(6), []),
@@ -3063,7 +3150,7 @@ class BluetoothTools(unittest.TestCase):
         self.assertEqual(len(self.requests), 3)
         self.value = (1, [])
         snapshot = self.bt.snapshot_config(self.meter)
-        snapshot['data']['entries'][_objects698.OAD_BLE_PARAMETERS]['raw'] = (0, None)
+        snapshot['data']['entries'][bluetooth_constants.OAD_BLE_PARAMETERS]['raw'] = (0, None)
         self.dar = 20
         rows = self.bt.restore_config(self.meter, snapshot)['data']
         self.assertEqual(len(self.requests), 8)
@@ -3072,32 +3159,32 @@ class BluetoothTools(unittest.TestCase):
         self.assertIn('skip_reason', rows[1])
 
     def test_mac_example_bounds_and_no_inferred_address_type(self):
-        self.assertEqual(self.bt.mac_from_meter_address('123456789999'), 'C1:1C:BE:99:1D:EF')
-        parsed = self.bt.decode_mac('C1:1C:BE:99:1D:EF')
+        self.assertEqual(_ble_transport.mac_from_meter_address('123456789999'), 'C1:1C:BE:99:1D:EF')
+        parsed = _ble_transport.decode_mac('C1:1C:BE:99:1D:EF')
         self.assertEqual(parsed['meter_address'], '123456789999')
-        self.assertEqual(parsed['device_type'], self.bt.DEVICE_METER)
+        self.assertEqual(parsed['device_type'], _ble_transport.DEVICE_METER)
         self.assertIsNone(parsed['address_type'])
-        self.assertFalse(self.bt.decode_mac('FFFFFFFFFFFF')['static_bits_valid'])
+        self.assertFalse(_ble_transport.decode_mac('FFFFFFFFFFFF')['static_bits_valid'])
         for address in ('ABC', '１２３', '1000000000000', -1, True):
             with self.subTest(address=address), self.assertRaises(ValueError):
-                self.bt.mac_from_meter_address(address)
+                _ble_transport.mac_from_meter_address(address)
 
     def test_advertisement_byte_order_pin_and_scan_response(self):
         from uuid import UUID
         from meterlib import ble
         for pin, mode in ((b'\xFF'*16, 'disabled'), (b'123456'+b'\xFF'*10, 'plaintext_fallback'),
                           (bytes(range(16)), 'ciphertext_unspecified')):
-            parsed = self.bt.decode_advertisement(bytes.fromhex('02010616FF01010212E2') + pin)
+            parsed = _ble_transport.decode_advertisement(bytes.fromhex('02010616FF01010212E2') + pin)
             self.assertFalse(parsed['errors'])
             self.assertEqual(parsed['manufacturers'][0]['feature_code'], 0xE212)
             self.assertEqual(parsed['manufacturers'][0]['pin_mode'], mode)
         scan = bytes([17, 7]) + UUID(ble.SERVICE_UUID).bytes[::-1] + bytes.fromhex('09FF0102C11CBE991DEF')
-        parsed = self.bt.decode_advertisement(scan, scan_response=True)
+        parsed = _ble_transport.decode_advertisement(scan, scan_response=True)
         self.assertEqual(parsed['service_uuids'], [ble.SERVICE_UUID])
         self.assertEqual(parsed['manufacturers'][0]['mac_bytes'], bytes.fromhex('C11CBE991DEF'))
         self.assertFalse(parsed['errors'])
-        self.assertTrue(self.bt.decode_advertisement(scan)['errors'])
-        self.assertTrue(self.bt.decode_advertisement(bytes.fromhex('16FF0102'))['errors'])
+        self.assertTrue(_ble_transport.decode_advertisement(scan)['errors'])
+        self.assertTrue(_ble_transport.decode_advertisement(bytes.fromhex('16FF0102'))['errors'])
 
     def test_scan_keeps_each_event_and_os_reconstruction_source(self):
         from types import SimpleNamespace as N
@@ -3122,7 +3209,7 @@ class BluetoothTools(unittest.TestCase):
         self.assertEqual(len(row['observations']), 2)
         self.assertIsNone(row['observations'][0]['raw_ad'])
         self.assertIn('重组', row['observations'][0]['sections'][0]['source'])
-        parsed = self.bt.decode_advertisement(row['observations'][0]['ad_bytes'])
+        parsed = _ble_transport.decode_advertisement(row['observations'][0]['ad_bytes'])
         self.assertEqual(parsed['manufacturers'][0]['company_bytes'], b'\x01\x02')
         advertisement.platform_data = ()
         ble._scan_row(rows, device, advertisement)
@@ -3361,97 +3448,108 @@ class BluetoothTools(unittest.TestCase):
         pairing.unpair_async.assert_not_awaited()
 
 
-    def test_formal_script_keeps_null_empty_unexpected_data_and_restore_evidence(self):
-        import contextlib
-        import io
-        import runpy
-        from types import SimpleNamespace as N
+    def test_bluetooth_communication_keeps_null_empty_and_transport_errors(self):
         from unittest.mock import Mock
-        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
+        from application.services import bluetooth as service
         meter = Mock()
+        oads = [_objects698.OAD_CLOCK, '20000200', _objects698.OAD_CURRENT,
+                _objects698.OAD_ENERGY_FORWARD_ALL_2, _objects698.OAD_ENERGY_FORWARD_ALL_4]
         values = [(p.D_NULL, None), (p.D_Array, []), (p.D_Array, [(p.D_Long64Un, 1)]),
                   (p.D_Array, [(p.D_DoubleLong, 0)]), (p.D_NULL, None)]
+        module_rows = (p.D_Array, [(p.D_Struct, [
+            (p.D_VisibleString, 'type=bluetooth'), (p.D_Unsigned, 2),
+            (p.D_BitString, (16, b'\x80\x00')), (p.D_OctetString, b'12345678'),
+            (p.D_OAD, 'F20B0201')])])
+        module_objects = (p.D_Array, [])
+        meter.link.return_value = dict(service_code=p.C_LinkResponse, result=0)
+        meter.connect.return_value = dict(service_code=p.C_ConnectResponse, result=0,
+                                          connection=dict(receive_max=1024, apdu_max=1024))
         def exchange(request, **options):
-            index = meter.exchange.call_count - 1
-            return dict(values={p.decode_request(request)['oad']: values[index]})
+            decoded = p.decode_request(request)
+            oad = decoded['oad']
+            if oad == _objects698.OAD_MODULES:
+                raw = module_rows
+            elif oad == _objects698.OAD_MODULE_OBJECTS:
+                raw = module_objects
+            elif meter.exchange.call_count > 8:
+                raise ConnectionError('disconnected')
+            else:
+                read_index = meter.exchange.call_count - 3
+                raw = values[(read_index - 1) % len(values)]
+            return dict(service_code=p.C_GetResponse, kind=p.C_GetResponseNormal,
+                        values={oad: raw})
         meter.exchange.side_effect = exchange
-        evidence = dict(reads=[])
-        with contextlib.redirect_stdout(io.StringIO()):
-            script['collect_reads'](meter, N(is_connected=False), evidence, '首次连接', 1, 1)
-        self.assertEqual([row['response'] for row in evidence['reads']], values)
-        self.assertTrue(all('error' not in row and 'ok' not in row and 'status' not in row
-                            for row in evidence['reads']))
-        meter.exchange.side_effect = ConnectionError('disconnected')
-        with contextlib.redirect_stdout(io.StringIO()):
-            script['collect_reads'](meter, N(is_connected=False), evidence, '重新连接', 2, 1)
-        self.assertEqual(len(evidence['reads']), 15)
-        self.assertTrue(all(row['error_type'] == 'ConnectionError' for row in evidence['reads'][5:]))
-        evidence = {}
+        meter.logical_address.side_effect = lambda logic, base=None: p.encode_address(
+            p.default_address() if base is None else base, logic=logic)
+        meter.release.return_value = dict(service_code=p.C_ReleaseResponse, result=0)
+        target = dict(address='C1:00:00:00:00:01', device=object(), observations=[])
+        links = [Mock(is_connected=True) for _ in range(3)]
+        for link in links:
+            link.services.return_value = []
+            link.state.return_value = dict(encrypted=None)
+            link.records.return_value = [dict(event='disconnected')]
+        with patch.object(service.ble, 'scan', return_value=[target]), \
+             patch.object(service.ble, 'open_link', side_effect=links), \
+             patch.object(Meter, 'attach', return_value=meter):
+            result = service.collect_bluetooth_communication(self.meter, target['address'], oads,
+                rounds=1, idle_seconds=0, quiet=True)
+        data = result['data']
+        self.assertEqual([r['operation']['raw'] for r in data['first_connection']['data']['reads']], values)
+        self.assertTrue(all(r['operation']['error']['type'] == 'ConnectionError'
+                            for r in data['reconnection']['data']['reads']))
+        self.assertEqual(data['idle']['data']['clock_read']['error']['type'], 'ConnectionError')
+        self.assertIn('idle', data['idle']['data'])
+        self.assertEqual(len(data['transport_records']), 3)
+        for link in links:
+            link.close.assert_called_once()
         self.apply_writes = True
-        script['apply_configuration'](self.meter, evidence, dict(slaves=[dict(mac=self.bt.SLAVE_UNUSED, asset=b'a')]), 1)
-        self.assertEqual(evidence['config_writes'][0]['dar'],0)
-        self.assertEqual(evidence['config_readbacks'][0]['response_choice'],'Data')
-        restored = self.bt.restore_config(self.meter, evidence['config_snapshot'])
-        self.assertTrue(all(row['response']['dar']==0 for row in restored['data']))
-        self.dar = 6
-        self.requests.clear()
-        with self.assertRaisesRegex(RuntimeError, '停止配置修改'):
-            script['apply_configuration'](self.meter, {}, dict(slaves=[]), 1)
-        self.assertTrue(all(row['operation'] == 'read' for row in self.requests))
+        configured = service.configure_bluetooth(self.meter,
+            dict(slaves=[dict(mac=self.bt.SLAVE_UNUSED, asset=b'a')]), quiet=True)
+        restored = service.restore_bluetooth_config(self.meter, configured['data']['original'], quiet=True)
+        self.assertEqual(restored['data']['comparison'], dict(slaves=True))
+        self.assertEqual([r['operation'] for r in restored['steps']], ['write', 'read'])
 
-    def test_formal_script_records_clock_raw_data_and_report_without_verdicts(self):
-        import contextlib
-        import io
+
+    def test_bluetooth_state_and_report_preserve_raw_data_without_verdicts(self):
         import runpy
         import tempfile
-        from unittest.mock import Mock
+        from application.services import bluetooth as service
         script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
-        evidence = dict(reads=[], transport=[], clock_reads=[])
-        meter = Mock()
-        meter.exchange.return_value = dict(values={_objects698.OAD_CLOCK: (p.D_NULL, None)})
-        with contextlib.redirect_stdout(io.StringIO()):
-            script['record_clock'](meter, evidence, '首次连接', 1)
-        self.assertEqual(evidence['clock_reads'][0]['response'], (p.D_NULL, None))
-        self.assertNotIn('error', evidence['clock_reads'][0])
-        meter.exchange.side_effect = TimeoutError('clock timeout')
-        clock = script['collect_clock'](meter, '重新连接', 1)
-        self.assertEqual(clock['error_type'], 'TimeoutError')
-        self.assertNotIn('ok', clock)
-        self.assertNotIn('status', clock)
+        self.value = (p.D_NULL, None)
+        state = service.read_bluetooth_state(self.meter, quiet=True)
+        self.assertEqual(len(state['steps']), 7)
+        self.assertEqual(state['data']['clock']['raw'], (p.D_NULL, None))
         data = dict(password='654321', pin='654321', raw=b'654321', frame='FE36353433323116')
         redacted = script['evidence_json'](data, '654321')
         self.assertNotIn('654321', redacted)
         self.assertNotIn('363534333231', redacted)
         self.assertIn('PIN已隐藏', redacted)
-        evidence['secrets'] = data
+        evidence = dict(state=state, secrets=data)
         with tempfile.TemporaryDirectory() as folder:
             stem = Path(folder) / 'bluetooth'
             script['save_report'](evidence, stem, '654321')
             saved = json.loads(stem.with_suffix('.json').read_text(encoding='utf-8'))
             self.assertEqual(saved['secrets']['password'], '[PIN已隐藏]')
-            self.assertEqual(saved['clock_reads'][0]['response'], [p.D_NULL, None])
-            self.assertNotIn('results', saved)
-            self.assertNotIn('items', saved)
+            self.assertEqual(saved['state']['data']['clock']['raw'], [p.D_NULL, None])
             page = stem.with_suffix('.html').read_text(encoding='utf-8')
             self.assertIn('完整收发记录', page)
             self.assertNotIn('654321', page)
             for word in ('结论', '通过', '失败', '未验证'):
                 self.assertNotIn(word, page)
 
-    def test_script_reports_actual_assigned_request_piid_on_success_and_timeout(self):
-        import runpy
-        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
+
+    def test_bluetooth_service_keeps_actual_request_piid_on_success_and_timeout(self):
+        from application.services import bluetooth as service
         for received in (True, False):
             meter = session(lambda serial, frame: [response_frame(normal(_objects698.OAD_CLOCK,
                 (p.D_NULL, None), p.decode_request(frame['apdu'])['piid']), frame['address'])] if received else [])
-            row = {}
-            if received:
-                script['read_value'](meter, _objects698.OAD_CLOCK, 0.03, row)
-            else:
-                with self.assertRaises(p.CommunicationError):
-                    script['read_value'](meter, _objects698.OAD_CLOCK, 0.03, row)
-            self.assertEqual(row['request_apdu'], meter.ser.tx[0]['apdu'])
-            self.assertNotEqual(row['request_apdu'][2], 0)
+            result = service.read_bluetooth_state(meter, timeout=0.01, quiet=True)
+            clock = result['data']['clock']
+            self.assertEqual(clock['request_apdu'], meter.ser.tx[-1]['apdu'])
+            self.assertNotEqual(clock['request_apdu'][2], 0)
+            if not received:
+                self.assertIsNotNone(clock['error'])
+
 
     def test_transport_schema_range_and_selected_restore_are_independent(self):
         from unittest.mock import Mock
@@ -3462,9 +3560,12 @@ class BluetoothTools(unittest.TestCase):
         self.assertEqual(result['error']['type'],'TimeoutError')
         self.assertIsNone(result['response_choice'])
         meter.exchange.side_effect=None
-        meter.exchange.return_value=dict(service_code=p.C_ErrorResponse,dar=20)
-        self.assertEqual(self.bt.read_modules(meter)['response_choice'],'DAR')
-        self.value=(1,[(2,[(81,int(_objects698.OAD_BLE_PORT,16)),(17,9),(18,41),(18,1)])])
+        meter.exchange.return_value=dict(service_code=p.C_ErrorResponse,error=2)
+        result=self.bt.read_modules(meter)
+        self.assertEqual(result['response_choice'],'ErrorResponse')
+        self.assertEqual(result['error']['code'],2)
+        self.assertIsNone(result['dar'])
+        self.value=(1,[(2,[(81,int(bluetooth_constants.OAD_BLE_PORT,16)),(17,9),(18,41),(18,1)])])
         result=self.bt.read_parameters(self.meter,quiet=True)
         self.assertEqual(result['decoded'][0]['power'],9)
         self.assertEqual(result['decoded'][0]['advertising_ms'],41)
@@ -3472,183 +3573,204 @@ class BluetoothTools(unittest.TestCase):
         self.value=(1,[])
         saved=self.bt.snapshot_config(self.meter,quiet=True)
         self.requests.clear()
-        rows=self.bt.restore_config(self.meter,app_ops.collection(dict(entries={_objects698.OAD_BLE_SLAVES:saved['data']['entries'][_objects698.OAD_BLE_SLAVES]})),quiet=True)['data']
+        rows=self.bt.restore_config(self.meter,app_ops.collection(dict(entries={bluetooth_constants.OAD_BLE_SLAVES:saved['data']['entries'][bluetooth_constants.OAD_BLE_SLAVES]})),quiet=True)['data']
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]['response']['dar'],0)
-        self.assertEqual([v['oad'] for v in self.requests],[_objects698.OAD_BLE_SLAVES])
+        self.assertEqual([v['oad'] for v in self.requests],[bluetooth_constants.OAD_BLE_SLAVES])
 
 
     def test_complete_ad_name_unknown_bytes_and_truncation_are_preserved(self):
-        result = self.bt.decode_advertisement(bytes.fromhex('0409454C4D03EE0102'))
+        result = _ble_transport.decode_advertisement(bytes.fromhex('0409454C4D03EE0102'))
         self.assertEqual(result['names'][0]['raw'], b'ELM')
         self.assertEqual(result['complete_name'], 'ELM')
         self.assertFalse(result['errors'])
         self.assertEqual(result['sections'][-1]['data'], b'\x01\x02')
-        bad = self.bt.decode_advertisement(bytes.fromhex('09FF0102'))
+        bad = _ble_transport.decode_advertisement(bytes.fromhex('09FF0102'))
         self.assertTrue(bad['errors'])
         self.assertEqual(bad['unparsed'], bytes.fromhex('09FF0102'))
 
-    def test_script_records_rejected_switch_commands_and_exits_calibration(self):
-        import runpy
-        from types import SimpleNamespace as N
-        from meterlib import ble
-        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
-        args = N(finish_enable_minutes=255, timeout=1, scan_time=1)
-        evidence = dict(errors=[], transport=[])
-        target = dict(address='C1:00:00:00:00:01', device=object())
-        with patch.object(self.bt, 'set_enabled', side_effect=[dict(dar=None), dict(dar=6), dict(dar=0)]) as send, \
-             patch.object(ble, 'scan', return_value=[]), \
-             patch.object(ble, 'open_link', side_effect=ConnectionError('no connection')):
-            self.assertIsNone(script['switch_cycle'](self.meter, target, {}, args, evidence))
-            self.assertEqual([call.args[1] for call in send.call_args_list], [False, True, True])
-        self.assertEqual(len(evidence['switch']['observations']), 2)
-        self.assertEqual([row['result']['dar'] for row in evidence['switch']['commands']], [None, 6])
+    def test_bluetooth_switch_records_rejection_and_pulse_waits_before_exit(self):
+        from application.services import bluetooth as service
+        with patch.object(self.bt, 'set_enabled', side_effect=[dict(dar=None), dict(dar=6)]) as send, \
+             patch.object(service.ble, 'scan', return_value=[]):
+            result = service.collect_bluetooth_switch(self.meter, 'C1:00:00:00:00:01', enable_minutes=1)
+        self.assertEqual([call.args[1] for call in send.call_args_list], [False, True])
+        self.assertIsNone(result['data']['disable']['command']['dar'])
+        self.assertEqual(result['data']['enable']['command']['dar'], 6)
+        self.assertTrue(result['stopped'])
+        self.assertTrue(result['data']['disable']['connection']['data']['expected_invisible'])
         with patch.object(self.bt, 'configure_calibration') as configure:
             with self.assertRaises(ValueError):
-                script['calibration_request'](self.meter, dict(pulse=6, meter_address='00', channels=[2402]), 1, {})
+                service.collect_bluetooth_pulse(self.meter,
+                    dict(pulse=6, meter_address='00', channels=[2402]), observe_seconds=3)
             configure.assert_not_called()
         plan = dict(pulse=6, meter_address='123456789999', channels=[2402])
-        data = {}
-        with patch.object(self.bt, 'configure_calibration', side_effect=[dict(dar=None), dict(dar=0)]) as configure:
-            self.assertIsNone(script['calibration_request'](self.meter, plan, 1, data))
-            self.assertEqual([call.args[1] for call in configure.call_args_list], [6, _objects698.BLE_PULSE_EXIT])
-        self.assertIsNone(data['calibration']['command']['dar'])
-        self.assertEqual(data['calibration']['exit']['dar'], 0)
+        sequence = []
+        def configure(meter, pulse, **kwargs):
+            sequence.append(pulse)
+            return dict(dar=0)
+        with patch.object(self.bt, 'configure_calibration', side_effect=configure), \
+             patch.object(service.time, 'sleep', side_effect=lambda seconds: sequence.append(('wait', seconds))):
+            result = service.collect_bluetooth_pulse(self.meter, plan, observe_seconds=3)
+        self.assertEqual(sequence, [6, ('wait', 3), bluetooth_constants.BLE_PULSE_EXIT])
+        self.assertIsNone(result['data']['waveform'])
+        sequence.clear()
+        with patch.object(self.bt, 'configure_calibration', side_effect=configure), \
+             patch.object(service.time, 'sleep', side_effect=RuntimeError('observation interrupted')):
+            with self.assertRaisesRegex(RuntimeError, 'observation interrupted'):
+                service.collect_bluetooth_pulse(self.meter, plan, observe_seconds=3)
+        self.assertEqual(sequence, [6, bluetooth_constants.BLE_PULSE_EXIT])
 
-    def test_script_switch_preserves_finish_dar_and_clock_data_without_verdict(self):
-        import runpy
-        from types import SimpleNamespace as N
-        from meterlib import ble
-        script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
+
+    def test_bluetooth_switch_reads_clock_after_enable_and_closes_link(self):
+        from unittest.mock import Mock
+        from application.services import bluetooth as service
+        meter = Mock()
+        meter.link.return_value = dict(service_code=p.C_LinkResponse, result=0)
+        meter.connect.return_value = dict(service_code=p.C_ConnectResponse, result=0,
+                                          connection=dict(receive_max=1024, apdu_max=1024))
+        meter.release.return_value = dict(service_code=p.C_ReleaseResponse, result=0)
+        meter.logical_address.side_effect = lambda logic, base=None: p.encode_address(
+            p.default_address() if base is None else base, logic=logic)
+        module_rows = (p.D_Array, [(p.D_Struct, [
+            (p.D_VisibleString, 'type=bluetooth'), (p.D_Unsigned, 2),
+            (p.D_BitString, (16, b'\x80\x00')), (p.D_OctetString, b'12345678'),
+            (p.D_OAD, 'F20B0201')])])
+        def exchange(request, **options):
+            oad = p.decode_request(request)['oad']
+            raw = {_objects698.OAD_MODULES: module_rows,
+                   _objects698.OAD_MODULE_OBJECTS: (p.D_Array, []),
+                   _objects698.OAD_CLOCK: (p.D_DateTimeS, '2026-10-22 12:00:00')}[oad]
+            return dict(service_code=p.C_GetResponse, kind=p.C_GetResponseNormal,
+                        values={oad: raw})
+        meter.exchange.side_effect = exchange
         target = dict(address='C1:00:00:00:00:01', device=object())
-        args = N(finish_enable_minutes=255, timeout=1, scan_time=1)
-        evidence = dict(errors=[], transport=[])
-        link = N(records=lambda:[], close=lambda: None)
-        with patch.object(self.bt, 'set_enabled', side_effect=[dict(dar=0), dict(dar=0), dict(dar=6)]), \
-             patch.object(ble, 'scan', side_effect=[[], [target]]), \
-             patch.object(ble, 'open_link', return_value=link), \
-             patch.object(Meter, 'attach', return_value=self.meter):
-            self.assertIsNone(script['switch_cycle'](self.meter, target, {}, args, evidence))
-        self.assertEqual(evidence['switch']['finish']['dar'], 6)
-        self.assertIn('clock_read', evidence['switch']['observations'][1])
-        self.assertNotIn('status', evidence['switch'])
+        link = Mock(is_connected=True)
+        link.services.return_value = []
+        link.state.return_value = dict(encrypted=None)
+        link.records.return_value = []
+        with patch.object(self.bt, 'set_enabled', side_effect=[dict(dar=0), dict(dar=6)]), \
+             patch.object(service.ble, 'scan', side_effect=[[], [target]]), \
+             patch.object(service.ble, 'open_link', return_value=link), \
+             patch.object(Meter, 'attach', return_value=meter):
+            result = service.collect_bluetooth_switch(self.meter, target['address'], enable_minutes=1)
+        self.assertEqual(result['data']['enable']['command']['dar'], 6)
+        self.assertIn('clock_read', result['data']['enable']['connection']['data'])
+        link.close.assert_called_once()
+        self.assertNotIn('status', result['data'])
 
-    def test_formal_main_keeps_running_after_clock_timeout_and_reports_each_phase(self):
-        import contextlib
-        import io
+
+    def test_formal_main_delegates_six_actions_and_restores_on_interruption(self):
         import runpy
         import tempfile
-        from meterlib import ble
-        from common import runlog
+        from unittest.mock import Mock
+        from application.services import bluetooth as service
         script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
         g = script['main'].__globals__
-        links, exchanges, saved = [], [], []
-        class Link:
-            def __init__(self):
-                self.is_connected, self._records = True, []
-                self.index = len(links)
-                self.health_attempted = False
-                links.append(self)
-            def records(self):
-                return list(self._records)
-            def services(self):
-                return []
-            def state(self):
-                return dict(encrypted=None)
-            def close(self):
-                self.is_connected = False
-                self._records.append(dict(event='disconnected', initiator='local', local_request='close'))
-            def exchange(self, request, **options):
-                oad = p.decode_request(request)['oad']
-                exchanges.append((self.index, oad))
-                if oad == _objects698.OAD_CLOCK:
-                    if self.index in (0, 2) and not self.health_attempted:
-                        self.health_attempted = True
-                        raise TimeoutError('first health check')
-                    value = (p.D_DateTimeS, STAMP)
-                elif oad == _objects698.OAD_CURRENT:
-                    value = (p.D_Array, [(p.D_DoubleLong, 0)])
-                elif oad == p.compose_oad(0x2000, 2):
-                    value = (p.D_Array, [(p.D_LongUnsigned, 2300)])
-                elif oad == _objects698.OAD_ENERGY_FORWARD_ALL_2:
-                    value = (p.D_Array, [(p.D_DoubleLongUn, 1)])
-                elif oad == _objects698.OAD_ENERGY_FORWARD_ALL_4:
-                    value = (p.D_Array, [(p.D_Long64Un, 100)])
+        names = ['read_bluetooth_state', 'configure_bluetooth', 'collect_bluetooth_communication',
+                 'collect_bluetooth_switch', 'collect_bluetooth_pulse', 'restore_bluetooth_config']
+        for interrupted in (False, True):
+            called, saved = [], []
+            control = Mock()
+            def action(name):
+                def call(*args, **kwargs):
+                    called.append(name)
+                    if interrupted and name == 'collect_bluetooth_pulse':
+                        raise RuntimeError('interrupted')
+                    data = dict(slaves={}, parameters={}, locks={}) if name == names[0] else {}
+                    if name == names[1]:
+                        data = dict(original=dict(slaves={}, parameters={}, locks={}))
+                    if name == names[2]:
+                        data = dict(target='C1:00:00:00:00:01')
+                    return app_ops.collection(data)
+                return call
+            with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+                for name in names:
+                    stack.enter_context(patch.object(service, name, side_effect=action(name)))
+                stack.enter_context(patch.object(Meter, 'open', return_value=control))
+                stack.enter_context(patch.object(runlog, 'execute', return_value=contextlib.nullcontext(Path(folder) / 'run.log')))
+                stack.enter_context(patch.dict(g, save_report=lambda evidence, *a: saved.append(evidence)))
+                stack.enter_context(patch.object(sys, 'argv', ['7-1', '--rounds', '1', '--idle-seconds', '0']))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                if interrupted:
+                    with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                        script['main']()
                 else:
-                    value = (p.D_NULL, None)
-                return dict(values={oad: value})
-        target = dict(address='C1:00:00:00:00:01', device=object(), service_uuids=[ble.SERVICE_UUID], observations=[])
-        with tempfile.TemporaryDirectory() as folder:
-            def save(evidence, stem, pin=None):
-                saved.append(evidence)
-                script['save_report'](evidence, Path(folder) / 'offline', pin)
-            with patch.object(ble, 'scan', return_value=[target]), \
-                 patch.object(ble, 'open_link', side_effect=lambda *args, **kwargs: Link()), \
-                 patch.object(Meter, 'attach', side_effect=lambda link: link), \
-                 patch.object(runlog, 'run', return_value=contextlib.nullcontext(Path(folder) / 'run.log')), \
-                 patch.dict(g, save_report=save), \
-                 patch.object(sys, 'argv', ['7-1', '--rounds', '1', '--idle-seconds', '0.01']), \
-                 contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(script['main'](), 0)
-            self.assertEqual(len(links), 3)
-            self.assertTrue(all(not link.is_connected for link in links))
-            evidence = saved[0]
-            self.assertEqual(len(evidence['reads']), 10)
-            self.assertEqual(len(evidence['configuration_reads']), 10)
-            self.assertEqual({r['phase'] for r in evidence['configuration_reads']}, {'首次连接', '重新连接'})
-            self.assertEqual(evidence['clock_reads'][0]['error_type'], 'TimeoutError')
-            self.assertEqual(evidence['clock_reads'][1]['response'], (p.D_DateTimeS, STAMP))
-            self.assertTrue(any(index == 0 and oad == _objects698.OAD_CURRENT for index, oad in exchanges))
-            stages = {r['name']: r for r in evidence['stages']}
-            self.assertTrue(stages['首次连接']['completed'])
-            self.assertTrue(stages['重新连接']['completed'])
-            self.assertTrue(stages['空闲观察前']['executed'])
-            self.assertTrue(stages['空闲观察前']['completed'])
-            self.assertEqual(evidence['clock_reads'][2]['error_type'], 'TimeoutError')
-            self.assertTrue(evidence['idle']['started_connected'])
-            self.assertFalse(evidence['idle']['disconnected'])
-            self.assertGreaterEqual(evidence['idle']['observed_seconds'], 0.01)
-            self.assertNotIn('valid_communication', evidence['idle'])
-            self.assertNotIn('results', evidence)
-            self.assertNotIn('items', evidence)
-            self.assertTrue(all('status' not in row for row in evidence['stages']))
-            self.assertFalse(stages['蓝牙启停']['executed'])
-            page = (Path(folder) / 'offline.html').read_text(encoding='utf-8')
-            self.assertIn('阶段执行记录', page)
-            self.assertIn('first health check', page)
-            self.assertIn('null', page)
+                    self.assertEqual(script['main'](), 0)
+                self.assertEqual(called, names)
+                control.close.assert_called_once()
+                self.assertIn('restore', saved[0])
 
-    def test_formal_script_addresses_and_broadcast_preserve_actual_fields(self):
+    def test_bluetooth_default_plan_and_explicit_mac_select_scan_target(self):
         import runpy
-        from uuid import UUID
-        from meterlib import ble
+        from unittest.mock import Mock
+        from application.services import bluetooth as service
         script = runpy.run_path(str(ROOT / 'project/tests_com/_test_7_1_bluetooth.py'), run_name='_offline_script')
-        row = dict(address='C1:1C:BE:99:1D:EE', observations=[dict(address_type=dict(value=1, name='Random'))])
+        self.assertEqual(set(script['DEFAULT_CONFIG_PLAN']), {'parameters'})
+        self.assertEqual(_ble_transport.mac_from_meter_address(bytes.fromhex('123456789012')),
+                         _ble_transport.mac_from_meter_address('123456789012'))
+        with self.assertRaisesRegex(ValueError, 'BCD'):
+            _ble_transport.mac_from_meter_address(bytes.fromhex('12345678901A'))
+        state = dict(stopped=False, reason=None, steps=[], data=dict(
+            communication_address=dict(raw=(p.D_OctetString, bytes.fromhex('123456789012')))))
+        calls = {}
+        def read_state(*args, **kwargs):
+            return state
+        def configure(meter, plan, **kwargs):
+            calls['plan'] = plan
+            return app_ops.collection(dict(original={}))
+        def communicate(meter, target_mac, *args, **kwargs):
+            calls['target_mac'] = target_mac
+            return app_ops.collection(dict(target=target_mac))
+        with patch.object(service, 'read_bluetooth_state', side_effect=read_state), \
+             patch.object(service, 'configure_bluetooth', side_effect=configure), \
+             patch.object(service, 'collect_bluetooth_communication', side_effect=communicate), \
+             patch.object(service, 'collect_bluetooth_switch', return_value=app_ops.collection({})), \
+             patch.object(service, 'collect_bluetooth_pulse', return_value=app_ops.collection({})), \
+             patch.object(service, 'restore_bluetooth_config', return_value=app_ops.collection({})), \
+             patch.object(Meter, 'open', return_value=Mock()), \
+             patch.object(runlog, 'execute', return_value=contextlib.nullcontext(Path('run.log'))), \
+             patch.dict(script['main'].__globals__, save_report=lambda *args: None), \
+             patch.object(sys, 'argv', ['7-1', '--rounds', '1', '--idle-seconds', '0']), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(script['main'](), 0)
+        self.assertEqual(set(calls['plan']), {'parameters'})
+        self.assertEqual(calls['target_mac'], script['DEFAULT_TARGET_MAC'])
+
+
+    def test_bluetooth_advertisements_and_connection_failures_keep_partial_evidence(self):
+        from uuid import UUID
+        from application.services import bluetooth as service
+        from meterlib import ble
         self.value = (9, bytes.fromhex('123456789999'))
-        result = script['collect_addresses'](row, self.meter, 1)
-        self.assertEqual(result['scan_address'], row['address'])
-        self.assertEqual(result['response'], self.value)
-        self.assertNotIn('status', result)
-        self.assertNotIn('expected_mac', result)
-        row['observations'] = []
-        self.value = (0, None)
-        result = script['collect_addresses'](row, self.meter, 1)
-        self.assertEqual(result['response'], (0, None))
-        self.assertEqual(result['address_types'], [])
-        adv = bytes.fromhex('0201060408454C4D16FFC0010212E2') + b'\xFF'*16
+        state = service.read_bluetooth_state(self.meter, quiet=True)
+        self.assertEqual(state['data']['communication_address']['raw'], self.value)
+        adv = bytes.fromhex('0201060408454C4D16FFC0010212E2') + b'\xFF' * 16
         scan = bytes([17, 7]) + UUID(ble.SERVICE_UUID).bytes[::-1] + bytes.fromhex('09FF0102C11CBE991DEF')
         observations = [dict(ad_bytes=raw, raw_ad=raw, scan_response=is_scan, flags=None,
             os_timestamp=str(number), address_type=None, sections=[dict(source='WinRT data_sections')])
             for number, (raw, is_scan) in enumerate(((adv, False), (scan, True)))]
-        row['observations'] = observations
-        result = script['collect_advertisements'](row)
-        self.assertEqual(result['observations'][0]['manufacturers'][0]['device_type'], 192)
-        self.assertNotIn('status', result)
-        self.assertNotIn('checks', result)
         observations[1]['raw_ad'] = None
-        self.assertFalse(script['collect_advertisements'](row)['observations'][1]['raw_ad_available'])
-        observations[0]['ad_bytes'] = bytes.fromhex('16FF0102')
-        self.assertTrue(script['collect_advertisements'](row)['observations'][0]['errors'])
+        target = dict(address='C1:00:00:00:00:01', device=object(), observations=observations,
+                      service_uuids=[ble.SERVICE_UUID])
+        error = ConnectionError('connect failed')
+        error.ble_records = [dict(event='connect_attempt')]
+        error.ble_stage = 'connect'
+        with patch.object(ble, 'scan', return_value=[target]), \
+             patch.object(ble, 'open_link', side_effect=error) as connect:
+            result = service.collect_bluetooth_communication(self.meter, None, [], idle_seconds=0)
+        self.assertTrue(result['stopped'])
+        self.assertEqual(connect.call_count, 3)
+        data = result['data']
+        self.assertEqual(data['advertisements'][0]['manufacturers'][0]['device_type'], 192)
+        self.assertFalse(data['advertisements'][1]['raw_ad_available'])
+        self.assertEqual(len(data['transport_records']), 3)
+        self.assertEqual(data['first_connection']['data']['error']['ble_stage'], 'connect')
+        with patch.object(ble, 'scan', return_value=[]), patch.object(ble, 'open_link') as connect:
+            result = service.collect_bluetooth_communication(self.meter, target['address'], [])
+        self.assertTrue(result['stopped'])
+        connect.assert_not_called()
+
 
 
 class CommunicationTools(unittest.TestCase):
@@ -3734,7 +3856,7 @@ class CommunicationTools(unittest.TestCase):
     def test_result_null_refusal_timeout_and_json_evidence(self):
         import tempfile
         from application.operations import operation
-        from application.result import save
+        from common import runlog
         result = operation(self.meter, 'read', OAD, quiet=True)
         self.assertEqual(result['raw'], (p.D_NULL, None))
         self.assertEqual(result['response_choice'], 'Data')
@@ -3749,8 +3871,8 @@ class CommunicationTools(unittest.TestCase):
         self.assertEqual(len(self.requests), 3)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'evidence.json'
-            save(path, dict(read=result, refusal=refusal, timeout=timeout,
-                            number=Decimal('0.0013'), error=ValueError('bad')))
+            runlog.emit('result', data=dict(read=result, refusal=refusal, timeout=timeout,
+                                  number=Decimal('0.0013'), error=ValueError('bad')), path=path, channel='B')
             data = json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(data['read']['raw'], [0, None])
             self.assertEqual(data['number'], '0.0013')
@@ -4118,8 +4240,7 @@ class RS485Script(unittest.TestCase):
             return code, json.loads(path.read_text(encoding='utf-8')), console.getvalue()
 
     def test_five_rates_keep_fields_restore_and_wait_before_reverse(self):
-        def resume(prompt):
-            self.assertIn('等待切换为反接', prompt)
+        def resume():
             self.assertEqual(self.config, self.initial)
             self.assertEqual(self.line.baudrate, 9600)
             self.assertTrue(self.factory_active)
@@ -4127,6 +4248,7 @@ class RS485Script(unittest.TestCase):
             return ''
         code, data, console = self.run_script(on_input=resume)
         self.assertEqual(code, 0)
+        self.assertIn('等待切换为反接', console)
         fields = [request['value'][1] for request in self.actions]
         self.assertEqual([row[1][1][0] for row in fields], [2, 3, 4, 6, 7, 6])
         self.assertTrue(all(bytes(row[1][1])[1:] == self.initial[1:] for row in fields))
@@ -4231,6 +4353,6 @@ if __name__ == '__main__':
     path=logdir/f'698_protocol_{datetime.now():%Y%m%d_%H%M%S}.log'
     with path.open('w',encoding='utf-8') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         result=unittest.TextTestRunner(stream=log,verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
-    print(path.read_text(encoding='utf-8'))
-    print('日志：',path)
+    runlog.emit('text', path.read_text(encoding='utf-8'), channel='B')
+    runlog.emit('text', '日志：',path, channel='B')
     raise SystemExit(0 if result.wasSuccessful() else 1)

@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """混测帧目录与电表调试业务。协议编解码调用 meterlib，串口设备操作调用 application.meter。"""
 
+from meterlib import frame as frame_types
 import meterlib.p645 as _defs_p645
 
 # 本模块使用的混测布局、样例、等待参数；从旧工程画像迁入，数值保留。
 CMP_075UN_IDX = 2
 
-from meterlib.p698 import dar_reason, decode_data, decode_frame, decode_response, encode_data, encode_frame, encode_request, extract_frame, record_req_oad
+from meterlib.p698 import dar_reason, decode_data, decode_frame, decode_response, encode_data, encode_frame, encode_request, error_response_reason, extract_frame, record_req_oad
 from application import operations as app_ops, meter as app_clocks
 from application.objects import FREEZE_RECORD_COLUMNS
 from meterlib.transport import exchange_bytes
@@ -23,10 +24,9 @@ from application.services import parameters as _parameters
 # Meter 注册读钟探活函数，open_com 据此确认串口对端。
 from meterlib.transport import open_com
 # ---- 日志那一行的字形: 协议词表 + 帧行/判定行的唯一渲法(2026-09-18) ----
-# 为什么要有、以及"为什么协议由发帧函数注入而不是调用点传"见 common/loglabel 模块头。
-# 上面 exchange_bytes 的 proto/peer/what 三格与下面 _opout 的判定行都走它 —— 别处**不许**自己拼这两种行。
-from common import loglabel
-from common.loglabel import opout    # 判定行的出口(字形仍只在 loglabel 一处定义)
+# 为什么要有、以及"为什么协议由发帧函数注入而不是调用点传"见 common/runlog 模块头。
+# 收发帧和操作结果统一通过 runlog.emit 输出，格式由 runlog 提供。
+from common import runlog
 # ---- 协议层: 一个协议一个文件。本层是它们的**调用方**, 不反过来 ----
 from meterlib.p698 import DAR, dar_from_ud, ud_record_count
 from application.objects import EVENT_CODE_NAME
@@ -34,8 +34,8 @@ from application.objects import EVENT_RECORD_COLUMN_SELECTOR, FREEZE_RECORD_SEQ_
 from meterlib.p645 import frame_645, decode_645_reply, read_time645_dt, read_elect645_total, read_temp645_e0, read_aa80_645, BROADCAST_ADDR, BILLDAY_DI_HEX, BILLDAY_READ_DI
 # ---- 白盒观察簇(AA80 直读管理芯 RAM): 一条独立通路, 一个文件 ----
 # 它只依赖 common.* 与 meterlib.p645, **不依赖本文件** —— 所以本文件对它是使用者, 不是中转:
-# 下面调用点写 `W.xxx(...)`, 脚本也直接 `from meterlib import watch as W` 调同一个面。
-from meterlib import watch
+# 下面调用点写 `W.xxx(...)`, 脚本也直接 `from application.services_debug import watch as W` 调同一个面。
+from application.services_debug import watch
 # 画像经**中立层**取, 不 import project(2026-09-10 阶段二)。原先是 `from project import
 # CURRENT as P` —— 共享引擎(换表不变)依赖了每表环境包(换表就换)。现在只有 common.profile
 # 这一条路, 画像由组合根 project/__init__.py(卡带自己)装上, 由 common.profile 管理。
@@ -448,8 +448,8 @@ def _hex(s, param=None):
     b = _frame(s, param)
     if not isinstance(b, (bytes, bytearray)):
         b = bytes(b)
-    if not loglabel.proto_of(b):
-        b = loglabel.Frame(bytes(b), _spec_proto(s["id"]))
+    if not runlog.proto_of(b):
+        b = frame_types.Frame(bytes(b), _spec_proto(s["id"]))
     return b
 
 
@@ -482,9 +482,9 @@ def _one(token, verb):
         return m[0]
     if not m:
         raise KeyError("找不到帧/用例 %r, 试试: search %s" % (token, token))
-    print("'%s %s' 有歧义, 匹配 %d 条:" % (verb, token, len(m)))
+    runlog.emit("text", "'%s %s' 有歧义, 匹配 %d 条:" % (verb, token, len(m)), channel='A')
     for x in m:
-        print("  %s | %s" % (x["id"], x["name"]))
+        runlog.emit("text", "  %s | %s" % (x["id"], x["name"]), channel='A')
     raise SystemExit(2)
 
 
@@ -552,6 +552,8 @@ def machine_verdict(s, rx, response=None):
             d = response
         except ValueError as exc:
             return ('FAIL', f'698应答解析失败: {exc}')
+        if d.get('service') == 'ErrorResponse':
+            return ('FAIL', f"ErrorResponse error={d['error']}({error_response_reason(d['error'])})")
         if d.get('dar'):
             return ('FAIL', f"DAR={d['dar']}({dar_reason(d['dar'])})")
         rejected = [(oad, value.dar) for oad, value in d.get('values', {}).items()
@@ -561,8 +563,6 @@ def machine_verdict(s, rx, response=None):
     if exp == "dar0":
         if d and d.get("service") == "ActionResponse" and d.get("dar") == 0:
             return ("PASS", "ActionResponse DAR=0 成功")
-        if d and d.get("service") == "ErrorResponse":
-            return ("FAIL", "ErrorResponse DAR=%d(%s)" % (d["dar"], DAR.get(d["dar"], "?")))
         return ("FAIL", "非预期动作应答")
     if exp == "get_resp":
         if d['service'].startswith('GetResponse'):
@@ -630,16 +630,16 @@ def _print_kind_decode(s, rx, response):
         if response is None:
             raw = extract_frame(bytearray(rx))
             if raw is None:
-                print('应答: 未收到合法698帧')
+                runlog.emit("text", '应答: 未收到合法698帧', channel='A')
                 return
             response = decode_response(decode_frame(raw)['apdu'])
         d = response
     except ValueError as exc:
-        print(f'应答: 解析失败: {exc}')
+        runlog.emit("text", f'应答: 解析失败: {exc}', channel='A')
         return
     if d:
-        print("应答: 服务=%s DAR=%s(%s)" % (d.get("service"), d.get("dar"),
-                                          DAR.get(d.get("dar"), hex(d.get("dar", -1)))))
+        runlog.emit("text", "应答: 服务=%s DAR=%s(%s)" % (d.get("service"), d.get("dar"),
+                                          DAR.get(d.get("dar"), hex(d.get("dar", -1)))), channel='A')
 
 
 def send(spec_id, wait=3.0, _json=False, ser_shared=None, param=None, chip=None):
@@ -658,7 +658,7 @@ def send(spec_id, wait=3.0, _json=False, ser_shared=None, param=None, chip=None)
     if ser is None:
         ser = open_com()
         own = True
-    what = s["name"]           # 只给功能名 —— 协议格/方向格由 loglabel 出, 帧 id 不进功能名
+    what = s["name"]           # 只给功能名 —— 协议格/方向格由 runlog 出, 帧 id 不进功能名
     try:
         frame, rx, response = _catalog_exchange(ser,frame,wait,s)
     finally:
@@ -674,10 +674,10 @@ def send(spec_id, wait=3.0, _json=False, ser_shared=None, param=None, chip=None)
     if chipnote:
         res["chip"] = chip_of(frame)
     if not _json:
-        print("\n== send %s | %s%s" % (s["id"], s["name"], chipnote))
+        runlog.emit("text", "\n== send %s | %s%s" % (s["id"], s["name"], chipnote), channel='A')
         _print_kind_decode(s, rx, response)
-        print("期望:", s.get("expect", ""))
-        print("VERDICT: %s   理由: %s" % (verdict, reason))
+        runlog.emit("text", "期望:", s.get("expect", ""), channel='A')
+        runlog.emit("text", "VERDICT: %s   理由: %s" % (verdict, reason), channel='A')
     return res
 
 
@@ -824,9 +824,18 @@ def read_param_di(ser, di_hex, wait=2.0, head=None, quiet=False):
     label = head or ('读 DI %s' % di_hex.upper())
     if value is None:
         detail = result['diagnostics'][-1]['message'] if result['diagnostics'] else '无有效读应答'
-        opout(label, result['request_apdu'], detail, ok=False, quiet=quiet)
+        runlog.emit('operation',
+            name=label,
+            frame=result['request_apdu'],
+            detail=detail,
+            ok=False,
+            quiet=quiet, channel='A')
         return None
-    opout(label, result['request_apdu'], '值[%dB]=%s' % (len(value), value.hex(' ').upper()), quiet=quiet)
+    runlog.emit('operation',
+        name=label,
+        frame=result['request_apdu'],
+        detail='值[%dB]=%s' % (len(value), value.hex(' ').upper()),
+        quiet=quiet, channel='A')
     return value
 
 
@@ -846,14 +855,28 @@ def write_param_di(ser, di_hex, value_hex, wait=2.0, tag="wr", head=None, quiet=
     label = head or ('0x14 写 DI %s 值=%s%s' % (
         di_hex.upper(), value_hex[:8].upper(), '…' if len(value_hex) > 8 else ''))
     if command == 0x94:
-        opout(label, result['request_apdu'], "0x14 写成功(94=14|0x80)", quiet=quiet)
+        runlog.emit('operation',
+            name=label,
+            frame=result['request_apdu'],
+            detail='0x14 写成功(94=14|0x80)',
+            quiet=quiet, channel='A')
         return "PASS", "0x14 写成功"
     if command == 0xD4:
         detail = '0x14 被拒 D4 ' + reason
-        opout(label, result['request_apdu'], detail, ok=False, quiet=quiet)
+        runlog.emit('operation',
+            name=label,
+            frame=result['request_apdu'],
+            detail=detail,
+            ok=False,
+            quiet=quiet, channel='A')
         return "FAIL", detail
     detail = '写无 0x94 应答' + (('(命令 0x%02X)' % command) if command is not None else '')
-    opout(label, result['request_apdu'], detail, ok=False, quiet=quiet)
+    runlog.emit('operation',
+        name=label,
+        frame=result['request_apdu'],
+        detail=detail,
+        ok=False,
+        quiet=quiet, channel='A')
     return "FAIL", detail
 
 
@@ -863,10 +886,17 @@ def read_billday(ser, wait=2.0):
     value = result['decoded']
     if value is None:
         detail = result['diagnostics'][-1]['message'] if result['diagnostics'] else '无有效读应答'
-        opout('读第1结算日', result['request_apdu'], detail, ok=False)
+        runlog.emit('operation',
+            name='读第1结算日',
+            frame=result['request_apdu'],
+            detail=detail,
+            ok=False, channel='A')
         return None
     hour, day = value
-    opout('读第1结算日', result['request_apdu'], '时=%d 日=%d → 每月%d号0点' % (hour, day, day))
+    runlog.emit('operation',
+        name='读第1结算日',
+        frame=result['request_apdu'],
+        detail='时=%d 日=%d → 每月%d号0点' % (hour, day, day), channel='A')
     return value
 
 
@@ -877,14 +907,25 @@ def write_billday(ser, day, wait=2.0):
     reason = (result.get('response') or {}).get('reason') or ''
     frame = result['request_apdu']
     if result['decoded'] is True:
-        opout('写第1结算日=每月%d号0点' % day, frame, '0x14 写成功(94=14|0x80)')
+        runlog.emit('operation',
+            name='写第1结算日=每月%d号0点' % day,
+            frame=frame,
+            detail='0x14 写成功(94=14|0x80)', channel='A')
         return 'PASS', '0x14 写成功'
     if result['decoded'] is False:
         detail = '0x14 被拒 D4 ' + reason
-        opout('写第1结算日=每月%d号0点' % day, frame, detail, ok=False)
+        runlog.emit('operation',
+            name='写第1结算日=每月%d号0点' % day,
+            frame=frame,
+            detail=detail,
+            ok=False, channel='A')
         return 'FAIL', detail
     detail = '写无 0x94 应答' + (('(命令 0x%02X)' % command) if command is not None else '')
-    opout('写第1结算日=每月%d号0点' % day, frame, detail, ok=False)
+    runlog.emit('operation',
+        name='写第1结算日=每月%d号0点' % day,
+        frame=frame,
+        detail=detail,
+        ok=False, channel='A')
     return 'FAIL', detail
 
 
@@ -925,23 +966,23 @@ def billday_rw_roundtrip(ser, settle=1.0, wait=2.0):
     """
     bd = read_billday(ser, wait=wait)
     if not bd:
-        print("   !! 读结算日无应答(d0 不可得), 中止")
+        runlog.emit("text", "   !! 读结算日无应答(d0 不可得), 中止", channel='A')
         return (False, None)
     d0 = bd[1]
     alt = d0 + 1 if d0 < 31 else d0 - 1
     res, back_ok = True, False      # back_ok = "写回 d0 那次确认成功了吗" = 兜底是否该启动
     try:
-        print("\n== 结算日读写闭环: 现值 d0=%d → alt=%d → 恢复 d0=%d (判过全在库) ==" % (d0, alt, d0))
+        runlog.emit("text", "\n== 结算日读写闭环: 现值 d0=%d → alt=%d → 恢复 d0=%d (判过全在库) ==" % (d0, alt, d0), channel='A')
         for step, day, want in (("写 alt=%d" % alt, alt, alt), ("写回恢复 d0=%d" % d0, d0, d0)):
             v, note = write_billday(ser, day, wait=wait)      # 0x14(库内打印 0x94/0xD4)
             time.sleep(settle)                                # 等 EEPROM 回落
             rb = read_param_di(ser, BILLDAY_DI_HEX, wait=wait)   # 0x11 读回(库内打印值)
             got = rb[-1] if rb and len(rb) >= 2 else None
             okk = (v == "PASS" and got == want)
-            print("   %s → 读回=%s(应=%d)  %s" % (step, got if got is not None else "-", want, "PASS" if okk else "FAIL"))
+            runlog.emit("text", "   %s → 读回=%s(应=%d)  %s" % (step, got if got is not None else "-", want, "PASS" if okk else "FAIL"), channel='A')
             res = res and okk
             back_ok = okk          # 循环末次 = 写回 d0 那次
-        print("== 结算日读写闭环: %s   (净停在 d0=%d, 表无净变) ==" % ("PASS" if res else "FAIL", d0))
+        runlog.emit("text", "== 结算日读写闭环: %s   (净停在 d0=%d, 表无净变) ==" % ("PASS" if res else "FAIL", d0), channel='A')
         return (res, d0)
     finally:
         if not back_ok:
@@ -949,16 +990,16 @@ def billday_rw_roundtrip(ser, settle=1.0, wait=2.0):
             # ⚠ 这里**只恢复、不改判**: 走到这儿时 res 必为 False(或本就是异常退出), 失败信号已经在了;
             #   若在此把 res 抹成 True, 就正是"兜底把错误藏起来"。故本块不碰 res, 只打印。
             try:
-                print("\n   !! 结算日兜底: 写回 d0 那次没确认成功, 表可能停在 %d 号 —— 再写一次每月%d号" % (alt, d0))
+                runlog.emit("text", "\n   !! 结算日兜底: 写回 d0 那次没确认成功, 表可能停在 %d 号 —— 再写一次每月%d号" % (alt, d0), channel='A')
                 write_billday(ser, d0, wait=wait)
                 rb = read_param_di(ser, BILLDAY_DI_HEX, wait=wait)
                 got = rb[-1] if rb and len(rb) >= 2 else None
                 if got == d0:
-                    print("   兜底结果: 表已恢复每月%d号(状态 OK, 但本轮判过不受影响)" % d0)
+                    runlog.emit("text", "   兜底结果: 表已恢复每月%d号(状态 OK, 但本轮判过不受影响)" % d0, channel='A')
                 else:
-                    print("   !! 兜底回读未命中(实为 %s) —— 表结算日可能仍非 %d 号, 请人工核" % (got, d0))
+                    runlog.emit("text", "   !! 兜底回读未命中(实为 %s) —— 表结算日可能仍非 %d 号, 请人工核" % (got, d0), channel='A')
             except Exception as exc:
-                print("   !! 结算日兜底失败: %s —— 表结算日可能已非 %d 号, 请人工处理" % (exc, d0))
+                runlog.emit("text", "   !! 结算日兜底失败: %s —— 表结算日可能已非 %d 号, 请人工处理" % (exc, d0), channel='A')
 
 
 def rate_no_decode(raw):
@@ -969,9 +1010,9 @@ def rate_no_decode(raw):
     固件 g_RateNo=INT8U[1+2]: [0]=当前费率号值、[1][2]=CRC(TaskRate.c); 合法 1..C_RateNum(C_RateNum=4)。
     ⚠ 画像 g_RateNo size 已按固件数组 3B 核对; 只取 [0] 当费率号, 不把 CRC/邻居当值。"""
     if not raw or len(raw) < 1 or raw[0] == 0 or raw[0] > 4:
-        print("   → 当前费率号读不出/g_RateNo[0] 非法(%r)" % (raw.hex(" ") if raw else None))
+        runlog.emit("text", "   → 当前费率号读不出/g_RateNo[0] 非法(%r)" % (raw.hex(" ") if raw else None), channel='A')
         return None
-    print("   → 当前费率号 = 费率%d (g_RateNo[0], 合法 1..4)" % raw[0])
+    runlog.emit("text", "   → 当前费率号 = 费率%d (g_RateNo[0], 合法 1..4)" % raw[0], channel='A')
     return raw[0]
 
 
@@ -1062,14 +1103,14 @@ def read_zone_slot_switch(ser, kind, wait=2.0):
         return None
     bcd = val[:5]
     if bcd == b"\x00" * 5:
-        print("   → 设定为空(未设定 / 已切后被固件清零) —— 看切换冻结记录区分")
+        runlog.emit("text", "   → 设定为空(未设定 / 已切后被固件清零) —— 看切换冻结记录区分", channel='A')
     else:
         try:
             t = tuple(((int(b) >> 4) & 0xF) * 10 + (int(b) & 0xF) for b in bcd)
-            print("   → 待切设定 = %02d-%02d-%02d %02d:%02d(分时日月年 BCE 解码)" % (t[4], t[3], t[2], t[1], t[0]))
+            runlog.emit("text", "   → 待切设定 = %02d-%02d-%02d %02d:%02d(分时日月年 BCE 解码)" % (t[4], t[3], t[2], t[1], t[0]), channel='A')
         except Exception:
             t = None
-            print("   → 设定 %s 非 BCD, 不猜解码" % bcd.hex(" ").upper())
+            runlog.emit("text", "   → 设定 %s 非 BCD, 不猜解码" % bcd.hex(" ").upper(), channel='A')
         return t
     return (0, 0, 0, 0, 0)
 
@@ -1099,10 +1140,17 @@ def read_switch_frez(ser, kind, pos=1, chip=None, wait=3.0):
         dar = response.get('dar')
         reason = _rec_none_reason(response['apdu'], name) if dar is None \
             else "记录读回被拒 DAR=%d(%s)" % (dar, DAR.get(dar, "?"))
-        opout(head, frame, reason, ok=False)
+        runlog.emit('operation',
+            name=head,
+            frame=frame,
+            detail=reason,
+            ok=False, channel='A')
         return {"verdict": "FAIL", "reason": reason, "seq": None, "ts": None, "dar": dar}
     line = "序号=%s 切换时标=%s" % (r[0], r[1] if r[1] else "无1C时标")
-    opout(head, frame, line)
+    runlog.emit('operation',
+        name=head,
+        frame=frame,
+        detail=line, channel='A')
     return {"verdict": "PASS", "reason": line, "seq": r[0], "ts": r[1]}
 
 
@@ -1219,10 +1267,10 @@ def read_zone_tab_item(ser, set_="cur", item=1, chip=None, wait=2.0):
     oad = _TAB_SET_OAD[kind][set_] + "%02X" % int(item)
     d = oad_ud_data(Meter.attach(ser).exchange(encode_request('read', 0, oad), chip=chip, timeout=wait)['apdu'])
     got = zone_tab_item_parse(d)
-    # 方向/对象/协议三格**不在这里写** —— 上面那两行帧行由 loglabel 出(见其模块头)。
-    print("== 读%s时区表第%d项 OAD=%s → %s" % (
+    # 方向/对象/协议三格**不在这里写** —— 上面那两行帧行由 runlog 出(见其模块头)。
+    runlog.emit("text", "== 读%s时区表第%d项 OAD=%s → %s" % (
         name, item, oad,
-        ("月=%d 日=%d 时段表号=%d" % got) if got else "读回形态不符(%s)" % d.hex(" ")))
+        ("月=%d 日=%d 时段表号=%d" % got) if got else "读回形态不符(%s)" % d.hex(" ")), channel='A')
     return got
 
 
@@ -1241,10 +1289,10 @@ def read_slot_tab(ser, set_="cur", which=1, chip=None, wait=3.0):
     kind, name = "slot", ("当前套" if set_ == "cur" else "备用套")
     oad = _TAB_SET_OAD[kind][set_] + "%02X" % int(which)
     got = slot_tab_parse(oad_ud_data(Meter.attach(ser).exchange(encode_request('read', 0, oad), chip=chip, timeout=wait)['apdu']))
-    print("== 读%s第%d张时段表 OAD=%s → %s" % (
+    runlog.emit("text", "== 读%s第%d张时段表 OAD=%s → %s" % (
         name, which, oad,
         ("%d 段: %s" % (len(got), " ".join("%02d:%02d=费率%d" % e for e in got))) if got
-        else "读回形态不符"))
+        else "读回形态不符"), channel='A')
     return got
 
 
@@ -1379,7 +1427,10 @@ def read_freeze_row(ser, subclass=0x05, pos=1, chip=None, wait=3.0, empty_ok=Fal
         frame = operation.get('request_apdu')
     if row.get('seq') is not None:
         line = "序号=%s 冻结时标=%s" % (row['seq'], row.get('ts') or "无1C时标")
-        opout(head, frame, line)
+        runlog.emit('operation',
+            name=head,
+            frame=frame,
+            detail=line, channel='A')
         return {"verdict": "PASS", "reason": line, "seq": row['seq'], "ts": row.get('ts'),
                 "dar": row.get('dar'), "empty": False, "answered": row['answered']}
     reason = row.get('reason')
@@ -1392,10 +1443,17 @@ def read_freeze_row(ser, subclass=0x05, pos=1, chip=None, wait=3.0, empty_ok=Fal
     else:
         reason = str(reason or "记录应答无法解码")
     if row.get('empty') and empty_ok:
-        opout(head, frame, reason + " —— 本次按『不该产生』口径收, 是否为达成由调用方定")
+        runlog.emit('operation',
+            name=head,
+            frame=frame,
+            detail=reason + ' —— 本次按『不该产生』口径收, 是否为达成由调用方定', channel='A')
         verdict = "TBD"
     else:
-        opout(head, frame, reason, ok=False if row.get('answered') else None)
+        runlog.emit('operation',
+            name=head,
+            frame=frame,
+            detail=reason,
+            ok=False if row.get('answered') else None, channel='A')
         verdict = "TBD" if not row.get('answered') else "FAIL"
     return {"verdict": verdict, "reason": reason, "seq": None, "ts": None,
             "dar": row.get('dar'), "empty": row.get('empty', False),
@@ -1414,7 +1472,7 @@ def frez_area_count(ser, subclass=0x05, chip=None, wait=3.0):
     """
     ud = Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{subclass:02X}0200', pos=1, rcsd=rcsd(FREEZE_RECORD_SEQ_OAD, FREEZE_RECORD_TIME_OAD)), chip=chip, timeout=wait)['apdu']
     n = ud_record_count(ud)
-    print("   记录区条数(子类 0x%02X): %s" % (int(subclass), n if n is not None else "**读不出**"))
+    runlog.emit("text", "   记录区条数(子类 0x%02X): %s" % (int(subclass), n if n is not None else "**读不出**"), channel='A')
     return n
 
 
@@ -1431,7 +1489,10 @@ def read_event_row(ser, code, pos=1, chip=None, wait=3.0, col=None):
     if row.get('seq') is not None:
         line = '序号=%s %s=%s' % (row['seq'], col or '发生时刻',
                                   row.get('ts') or '空(固件按设计未写该列)')
-        opout('读%s事件 pos%d' % (name, pos), frame, line)
+        runlog.emit('operation',
+            name='读%s事件 pos%d' % (name, pos),
+            frame=frame,
+            detail=line, channel='A')
         return dict(verdict='PASS', reason=line, seq=row['seq'], ts=row.get('ts'),
                     dar=row.get('dar'), rx=rx)
     if row.get('dar') is not None:
@@ -1443,8 +1504,11 @@ def read_event_row(ser, code, pos=1, chip=None, wait=3.0, col=None):
         reason, verdict = '无应答: 没读到', 'TBD'
     else:
         reason, verdict = str(row.get('reason') or '记录应答无法解码'), 'TBD'
-    opout('读%s事件 pos%d' % (name, pos), frame, reason,
-          ok=False if verdict == 'FAIL' else None)
+    runlog.emit('operation',
+        name='读%s事件 pos%d' % (name, pos),
+        frame=frame,
+        detail=reason,
+        ok=False if verdict == 'FAIL' else None, channel='A')
     return dict(verdict=verdict, reason=reason, seq=None, ts=None, dar=row.get('dar'),
                 empty=row.get('empty', False), answered=row.get('answered', False), rx=rx)
 
@@ -1874,13 +1938,21 @@ def relay_precheck(ser, wait=2.0):
     head = "继电器动作许可(AA80 g_CompFlg[%d]=75%%Un)" % CMP_075UN_IDX
     rec = watch._pvar_addr("g_CompFlg")
     if not rec:
-        opout(head, None, "画像未登记 g_CompFlg, 无法判前置", ok=False)
+        runlog.emit('operation',
+            name=head,
+            frame=None,
+            detail='画像未登记 g_CompFlg, 无法判前置',
+            ok=False, channel='A')
         return False, "画像未登记 g_CompFlg"
     verdict, data = watch.read_mem_aa80(ser, 1, rec[0] - watch.RAM_BASE, rec[1], wait=wait)
     if verdict != "PASS":
         return False, "AA80 读 g_CompFlg 失败"
     ok, note = relay_gate_decode(bytes.fromhex(data.replace(" ", "")))
-    opout(head, None, note, ok=ok)
+    runlog.emit('operation',
+        name=head,
+        frame=None,
+        detail=note,
+        ok=ok, channel='A')
     return ok, note
 
 
@@ -1920,7 +1992,11 @@ def ctrl_relay_reply(ser, op="拉", delay=0, at=None, wait=3.0):
     if at is None:
         at = _relay_at_now(ser)
         if at is None:
-            opout(head, None, "读不到表钟, 无法定执行时间", ok=False)
+            runlog.emit('operation',
+                name=head,
+                frame=None,
+                detail='读不到表钟, 无法定执行时间',
+                ok=False, channel='A')
             return (op if isinstance(op, int) else RELAY_OP_CODE.get(op, 0x1A)), None, b"", None
     code = op if isinstance(op, int) else RELAY_OP_CODE.get(op, 0x1A)
     frame = _relay_frame(op, delay, at)
@@ -1940,13 +2016,20 @@ def ctrl_relay(ser, op="拉", delay=0, at=None, wait=3.0):
     if frame is None:
         return "TBD"
     if cmd == 0x9C:
-        opout(head, frame, "0x1C 已受理(9C=1C|0x80); 动作→TaskRelay.c:278 Upd_RelayCmd→:335 Recd_CtrlRelay")
+        runlog.emit('operation',
+            name=head,
+            frame=frame,
+            detail='0x1C 已受理(9C=1C|0x80); 动作→TaskRelay.c:278 Upd_RelayCmd→:335 Recd_CtrlRelay', channel='A')
         return "PASS"
     if cmd == 0xDC:
         note = "0x1C 被拒 DC " + (seg.hex(" ").upper() or "无数据域")
     else:
         note = "无 0x9C 应答" + (("(命令 0x%02X)" % cmd) if cmd is not None else "")
-    opout(head, frame, note, ok=False)
+    runlog.emit('operation',
+        name=head,
+        frame=frame,
+        detail=note,
+        ok=False, channel='A')
     return "FAIL"
 
 
@@ -2010,16 +2093,16 @@ def check_freeze_snapshot(ser, tag="", subclass=0x05, chip=None, pos=1,
           普通 GET 同 OAD 当前整列 → 各自截 47B(_norm47) 逐字节比. 字节同构由 probe(2026-09-09) 坐实。
     ⚠ 0 负载台面「真0」与「空快照(全0写坏)」不可分——判定=字节一致+列存在+lead 对象位对, 见返回说明。"""
     cls = FREEZE_SUBCLASS_NAME.get(subclass, "sub%02X" % subclass)
-    print("\n   数值判据(%s冻结 pos%d 记录电量快照 == 当前) [%s] ..." % (cls, pos, tag or "untagged"))
+    runlog.emit("text", "\n   数值判据(%s冻结 pos%d 记录电量快照 == 当前) [%s] ..." % (cls, pos, tag or "untagged"), channel='A')
     rec = Meter.attach(ser).exchange(encode_request('read_record', 0, f'50{subclass:02X}0200', pos=pos, rcsd=rcsd(FREEZE_RECORD_SEQ_OAD, FREEZE_RECORD_TIME_OAD, comb_oad, fwd_oad)), chip=chip, timeout=wait)['apdu']
     pair = record_energy_cols(rec, 2) if rec else None
     cc = energy_ele_of(Meter.attach(ser).exchange(encode_request('read', 0, comb_oad), chip=chip, timeout=wait)['apdu'])
     cf = energy_ele_of(Meter.attach(ser).exchange(encode_request('read', 0, fwd_oad), chip=chip, timeout=wait)['apdu'])
     if not pair:
-        print("   !! 记录%d列读回无行(ud空/无1C/无 01 05 双列界), 无法对拍" % pos)
+        runlog.emit("text", "   !! 记录%d列读回无行(ud空/无1C/无 01 05 双列界), 无法对拍" % pos, channel='A')
         return None, "记录读回无行"
     if cc is None or cf is None:
-        print("   !! 当前整列电能 GET 无元素")
+        runlog.emit("text", "   !! 当前整列电能 GET 无元素", channel='A')
         return None, "当前整列GET无元素"
     ok_c = (pair[0] == cc and pair[0][2] == 0x14)
     ok_f = (pair[1] == cf and pair[1][2] == 0x15)
@@ -2027,20 +2110,20 @@ def check_freeze_snapshot(ser, tag="", subclass=0x05, chip=None, pos=1,
                 and pair[0][0:2] == b"\x01\x05" and pair[1][0:2] == b"\x01\x05")
     zc, zf = energy_slot_zero(pair[0]), energy_slot_zero(pair[1])
     zero_payload = (zc is True and zf is True)
-    print("   记录组合整列[%dB]=%s.. | 当前=%s..  -> %s" % (
+    runlog.emit("text", "   记录组合整列[%dB]=%s.. | 当前=%s..  -> %s" % (
         len(pair[0]), pair[0][:6].hex(" ").upper(), cc[:6].hex(" ").upper() if cc else "(无)",
-        "一致" if ok_c else "不一致"))
-    print("   记录正向整列[%dB]=%s.. | 当前=%s..  -> %s" % (
+        "一致" if ok_c else "不一致"), channel='A')
+    runlog.emit("text", "   记录正向整列[%dB]=%s.. | 当前=%s..  -> %s" % (
         len(pair[1]), pair[1][:6].hex(" ").upper(), cf[:6].hex(" ").upper() if cf else "(无)",
-        "一致" if ok_f else "不一致"))
-    print("   判定: %s (字节一致=%s, lead位=%s; 载荷=%s -> 4位小数对象 %s)" % (
+        "一致" if ok_f else "不一致"), channel='A')
+    runlog.emit("text", "   判定: %s (字节一致=%s, lead位=%s; 载荷=%s -> 4位小数对象 %s)" % (
         "PASS" if (ok_c and ok_f and shape_ok) else "FAIL/TBD",
         ok_c and ok_f,
         "组合14/正向15" if (shape_ok and pair[0][2] == 0x14 and pair[1][2] == 0x15) else "异常",
         "全0" if zero_payload else ("非0" if shape_ok else "形态异常"),
-        "0.0000kWh" if zero_payload else "见上"))
+        "0.0000kWh" if zero_payload else "见上"), channel='A')
     if not shape_ok:
-        print("   ⚠ 记录电能整列形态不符(非47B/无01 05)——可能列错位, 对上面原始字节人工核")
+        runlog.emit("text", "   ⚠ 记录电能整列形态不符(非47B/无01 05)——可能列错位, 对上面原始字节人工核", channel='A')
         return False, "记录电能整列形态不符"
     return (ok_c and ok_f), ("组合/正向快照==当前%s" % ("(0.0000)" if ok_c and ok_f else "不一致"))
 
@@ -2097,20 +2180,20 @@ def clock_add_months(clock_str, months, day, tod="12:00:00"):
 
 
 def _spec_proto(frame_id):
-    """目录帧 id → `common.loglabel` 里那个协议常量。id 一律写成 `<协议>.<名>`。
+    """目录帧 id → `meterlib.frame` 里那个协议常量。id 一律写成 `<协议>.<名>`。
 
     ⚠ 没登记过的前缀**当场抛** —— 这条是钉子, 不是防御: 加了一条新前缀的目录项, 就该停下来想一下
       "这一族在日志上该标什么", 而不是让它悄悄出一行没有协议格的日志。
     """
     pre = frame_id.split(".", 1)[0]
     if pre not in _SPEC_PROTO:
-        raise ValueError("帧目录 id 前缀 %r 未登记协议 —— 请在 _SPEC_PROTO 里补一条(见 common/loglabel)"
+        raise ValueError("帧目录 id 前缀 %r 未登记协议 —— 请在 _SPEC_PROTO 里补一条(见 common/runlog)"
                          % pre)
     return _SPEC_PROTO[pre]
 
 
 # 目录 id 前缀 → 协议。全 18 条目录项只有这两种前缀; 加新一族时**必须**在这儿加一行(见 _spec_proto)。
-_SPEC_PROTO = {"645": loglabel.PROTO_645, "698": loglabel.PROTO_698}
+_SPEC_PROTO = {"645": frame_types.PROTO_645, "698": frame_types.PROTO_698}
 
 
 def send_frame_id(ser, token, wait=3.0, quiet=False):
@@ -2133,7 +2216,11 @@ def send_frame_id(ser, token, wait=3.0, quiet=False):
     frame, rx, response = _catalog_exchange(ser,frame,wait,s,quiet)
     v, reason = machine_verdict(s, rx, response)
     if not quiet:
-        opout(what, frame, "%s: %s" % (v, reason), ok=(v != "FAIL"))
+        runlog.emit('operation',
+            name=what,
+            frame=frame,
+            detail='%s: %s' % (v, reason),
+            ok=v != 'FAIL', channel='A')
     return {"verdict": v, "reason": reason, "tx": frame, "rx": rx, "id": s["id"], "response": response}
 
 
@@ -2182,19 +2269,19 @@ def next_billday_eve(clock_str, billday, force=None):
 _ENUM_NUM = {"TRUE": 170, "FALSE": 85}
 
 
-# ============================ 白盒观察簇已搬到 meterlib/watch.py ============================
+# ============================ 白盒观察簇已搬到 application/services_debug/watch.py ============================
 # 判据: "只往表发只读帧、拿回内存字节"这一簇不再与语义动词同住 —— 它是一条**独立的观察通路**
 #   (AA80 直读管理芯 RAM, CPU 全程不停), 与 SWD 直读、gdb 断点并列。一条通道一个文件。
 #
-# AA80原始收发由meterlib.transport.exchange_bytes承担，判定行由common.loglabel.opout输出。
+# AA80原始收发由meterlib.transport.exchange_bytes承担，判定行由common.runlog.emit输出。
 #   于是本文件对那一簇是**使用者**不是中转: 上面三十来处调用点写 `W.xxx(...)`, 脚本直接
-#   `from meterlib import watch as W` —— `CB.watch_vars` / `CB.WatchBank` 这些名字**不再存在**。
+#   `from application.services_debug import watch as W` —— `CB.watch_vars` / `CB.WatchBank` 这些名字**不再存在**。
 
 def verbs(keyword=None):
     """【活查询】列当下语义动词积木(拼脚本用, 不写死清单): 返回首参为 `ser` 的函数
     (即"发操作给表、可在脚本 main 里一行调用一个"的积木) → [(name, sig, doc首行)].
     积木增删/改名/加参都不用改这里 —— 它现查函数表, 随库长大自动变多.
-    查两处: 本模块(语义动作)与 `meterlib.watch`(AA80 只读观察)—— 两处都发帧给表, 都算积木.
+    查两处: 本模块(语义动作)与 `application.services_debug.watch`(AA80 只读观察)—— 两处都发帧给表, 都算积木.
     keyword: 在 名字+文档 里做子串过滤(可给 域/功能中文词), None=全列."""
     import inspect
     rows = {}

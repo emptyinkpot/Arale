@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 from application import execution
-from meterlib import watch
+from application.services_debug import watch
 from project import CURRENT
 from swdbg import breakpoint
 from swdbg import gdbinit

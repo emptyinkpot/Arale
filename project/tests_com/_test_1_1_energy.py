@@ -5,7 +5,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
 from common import runlog
-from common.console import ensure_utf8_stdout
 from application import operations as app_ops
 from application import services as app_flows
 from application.meter import Meter
@@ -23,35 +22,39 @@ def main():
         state = None
         try:
             entered = app_ops.decoded(app_flows.observe(meter.enter_factory())) is True
-            print('进入厂内：', entered, flush=True)
+            runlog.emit("text", '进入厂内：', entered, flush=True, channel='B')
             if not entered:
                 raise RuntimeError('未确认进入厂内模式，停止后续修改')
             state = app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=(), parameters=tuple(('管理芯', item[1]) for item in combinations))))["data"]
-            print('原组合规则：', state['parameters'], flush=True)
-            print('当前电量原始类型和值：', app_flows.observe(app_ops.read_raw_values(meter, [oi + '0401' for oi in base]))['data'], flush=True)
-            print('当前电量：', app_ops.value_map(app_flows.observe(app_ops.read_values(meter, [oi + '0401' for oi in base]))), flush=True)
+            runlog.emit("text", '原组合规则：', state['parameters'], flush=True, channel='B')
+            runlog.emit("text", '当前电量原始类型和值：', app_flows.observe(app_ops.read_raw_values(meter, [oi + '0401' for oi in base]))['data'], flush=True, channel='B')
+            runlog.emit("text", '当前电量：', app_ops.value_map(app_flows.observe(app_ops.read_values(meter, [oi + '0401' for oi in base]))), flush=True, channel='B')
             for name, parameter, oi, sources, modes in combinations:
                 for mode in modes:
                     try:
                         target = (4, (8, bytes([int(f'{mode:08b}'[::-1], 2)])))
-                        print(name, parameter, '写入=', target, 'DAR=', app_ops.require(app_flows.observe(app_ops.operation(meter, 'write', parameter, target)))['dar'], flush=True)
-                        print(name, parameter, '回读=', app_ops.require(app_flows.observe(app_ops.operation(meter, 'read', parameter)))['raw'], flush=True)
+                        runlog.emit("text", name, parameter, '写入=', target, 'DAR=', app_ops.require(app_flows.observe(app_ops.operation(meter, 'write', parameter, target)))['dar'], flush=True, channel='B')
+                        runlog.emit("text", name, parameter, '回读=', app_ops.require(app_flows.observe(app_ops.operation(meter, 'read', parameter)))['raw'], flush=True, channel='B')
                         oads = [src + attr for src in sources + (oi,) for attr in ('0401', '0601')]
-                        print(name, '基础及组合电量原始类型和值：', app_flows.observe(app_ops.read_raw_values(meter, oads))['data'], flush=True)
-                        print(name, '基础及组合电量：', app_ops.value_map(app_flows.observe(app_ops.read_values(meter, oads))), flush=True)
+                        runlog.emit("text", name, '基础及组合电量原始类型和值：', app_flows.observe(app_ops.read_raw_values(meter, oads))['data'], flush=True, channel='B')
+                        runlog.emit("text", name, '基础及组合电量：', app_ops.value_map(app_flows.observe(app_ops.read_values(meter, oads))), flush=True, channel='B')
                     except (ValueError, TimeoutError, RuntimeError) as exc:
-                        print(name, '读取异常：', type(exc).__name__, str(exc), flush=True)
+                        runlog.emit("text", name, '读取异常：', type(exc).__name__, str(exc), flush=True, channel='B')
         finally:
             try:
                 if state is not None:
                     for row in app_flows.observe(app_flows.restore_state(meter, state))["data"]:
-                        print('恢复回读：', row, flush=True)
+                        runlog.emit("text", '恢复回读：', row, flush=True, channel='B')
             finally:
-                print('退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True)
+                runlog.emit("text", '退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True, channel='B')
+
+
+def _run(log):
+    runlog.emit("text", '详细日志：', log, channel='B')
+    return main()
 
 
 if __name__ == '__main__':
-    ensure_utf8_stdout()
-    with runlog.run('1_1_energy_com', logdir=str(Path(__file__).resolve().parent / 'log')) as log:
-        print('详细日志：', log)
-        main()
+    raise SystemExit(runlog.execute(
+        '1_1_energy_com', _run,
+        logdir=str(Path(__file__).resolve().parent / 'log')) or 0)

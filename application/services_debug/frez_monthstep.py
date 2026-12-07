@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """frez_monthstep —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 
 
 # 本模块使用的混测布局、样例、等待参数；从旧工程画像迁入，数值保留。
@@ -126,13 +127,13 @@ def month_step_criteria():
 
 def month_step_intro(have_wb, wb_waived=False):
     """第一步 · 开场: 本段在造什么、走哪条支 —— 只打印, 不判。"""
-    print("\n===== 11-2 月阶梯: 自然分钟步进(否定期望) + 注入月形态造跨月边界 =====")
+    runlog.emit("text", "\n===== 11-2 月阶梯: 自然分钟步进(否定期望) + 注入月形态造跨月边界 =====", channel='A')
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒 (②③④ 都答不了"
-              "『走的是哪一支』, 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+        runlog.emit("text", "   !! 本次无调试会话 → 断点观测(白盒)整体**未做**; 本次范围 = 仅黑盒 (②③④ 都答不了"
+              "『走的是哪一支』, 见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
-              "(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ 断点观测(白盒)按指定不做"
+              "(J 列须记明本次范围)", channel='A')
 
 
 
@@ -144,7 +145,7 @@ def month_step_read_row(ser, tag, *, subclass=FREEZE_SUBCLASS_LADDER_SETTLEMENT,
     读数才比得明白)。
     """
     row = read_freeze_row(ser, subclass, 1, wait=wait, empty_ok=True)
-    print("   %s: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (tag, subclass, rec_row_txt(row)))
+    runlog.emit("text", "   %s: 阶梯结算冻结(子类 0x%02X) 最新一条 = %s" % (tag, subclass, rec_row_txt(row)), channel='A')
     return row
 
 
@@ -194,7 +195,7 @@ def month_step_neg(wb, *, bp_month=("TaskFreeze.c", 1041), write_vars=(), neg_wi
                   crit="②", falsify=_MST_FALSIFY["②"])
     if r is not None:
         recs.append(r)              # ② 的白盒半边并进账本
-        print("      ②(普通趟): %s" % (r.get("detail") or ""))
+        runlog.emit("text", "      ②(普通趟): %s" % (r.get("detail") or ""), channel='A')
     return _rec_close(recs, why)
 
 
@@ -217,7 +218,7 @@ def month_step_leg_month(wb, *, bp_inj, bp_month, at_vars=(), write_vars=(),
                        timeout=inj_timeout, crit="②", falsify=_MST_FALSIFY["②"])
         if r2 is not None:
             recs.append(r2)
-            print("      ②: %s" % (r2.get("detail") or ""))
+            runlog.emit("text", "      ②: %s" % (r2.get("detail") or ""), channel='A')
     else:
         add("② 月形态走月支: 写点 TaskFreeze.c:1041 被走到", None,
             "本次无调试会话(或用户指定只做黑盒)或注入点没配齐 ⇒ 跨月边界**造不出来**, 这一半不做 —— "
@@ -270,7 +271,7 @@ def month_step_leg_year(wb, *, bp_inj, bp_year, at_vars=(), write_vars=(),
                         crit="④", falsify=_MST_FALSIFY["④"])
         if r4 is not None:
             recs.append(r4)
-            print("      ④: %s" % (r4.get("detail") or ""))
+            runlog.emit("text", "      ④: %s" % (r4.get("detail") or ""), channel='A')
     else:
         add("④ 与年阶梯不混: 同一趟里年支写点 TaskFreeze.c:1075 不被走到", None,
             "本次无调试会话(或用户指定只做黑盒)或断点没配齐 ⇒ 这一半不做(`inject_miss` 是它的唯一通道)",

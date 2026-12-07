@@ -8,6 +8,8 @@
 跑法: `python project/tests/_test_7_3_rs485_dispatch.py`(真串口 + 真探针)。
 结论怎么读: 账本末行「判据: 满足 n/N」, N=6; 退 0 = 通过 / 1 = 失败 / 2 = 未定论。
 """
+from common import runlog
+
 from meterlib.p698 import encode_frame, encode_request
 
 from common import judge
@@ -36,7 +38,7 @@ JUNK_WAIT = 2.0     # 乱帧那一帧的发送等待; 它同时是**留给固件
 def _add(J, label, ok, why, crit, obs=judge.DEBUG):
     """记一条判据(`falsify` 按 `crit` 从库里的单点取)+ 打一行三态。"""
     J.add(label, ok, why, crit=crit, falsify=application.services_debug.rs485.RS485_FALSIFY[crit], obs=obs)
-    print("   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why))
+    runlog.emit('text', "   [%s] %s —— %s" % ({True: "PASS", False: "FAIL", None: "TBD"}[ok], label, why), channel='B')
 
 
 def _no_session(J):
@@ -62,7 +64,7 @@ def part_dispatch(ctx):
     四帧的顺序**就是判据本身**: 每一步读的是**上一帧**留在固件里的状态。
     """
     J, ser = ctx.J, ctx.ser
-    print("\n===== 7-3 RS485 帧进出与派发 (485 口注入 645/698/乱帧) =====")
+    runlog.emit('text', "\n===== 7-3 RS485 帧进出与派发 (485 口注入 645/698/乱帧) =====", channel='B')
 
     # ---- 前置: 进厂内 —— 645/698 读在厂内态下才稳 ----
     ctx.enter_factory()
@@ -84,9 +86,9 @@ def part_dispatch(ctx):
     raw645 = bytes(f645).lstrip(b"\xfe")                  # 收帧层从第一个 0x68 起才往缓冲里存, 前导 FE 不算帧体
     f698 = encode_frame(encode_request('read', 3, application.services_debug.frame_dispatch.DISP_OAD))   # 698 读表钟
     fjunk = application.services_debug.rs485.corrupt_cs(f645)                     # 第 3 帧乱帧 = 第 1 帧的同一条, 只把 CS 改坏
-    print("   第 1 帧 645 %d 字节(含 4 个前导 FE): %s" % (len(f645), bytes(f645).hex(" ").upper()))
-    print("   第 2/4 帧 698 %d 字节: %s" % (len(f698), bytes(f698).hex(" ").upper()))
-    print("   第 3 帧乱帧(CS 改坏) %d 字节: %s" % (len(fjunk), bytes(fjunk).hex(" ").upper()))
+    runlog.emit('text', "   第 1 帧 645 %d 字节(含 4 个前导 FE): %s" % (len(f645), bytes(f645).hex(" ").upper()), channel='B')
+    runlog.emit('text', "   第 2/4 帧 698 %d 字节: %s" % (len(f698), bytes(f698).hex(" ").upper()), channel='B')
+    runlog.emit('text', "   第 3 帧乱帧(CS 改坏) %d 字节: %s" % (len(fjunk), bytes(fjunk).hex(" ").upper()), channel='B')
 
     # 停住时要读的量。**逐字节列 key 而不是读整数组** —— `kwh_num` 吃的就是
     # `-data-evaluate-expression` 的单值文本, 整数组的文本形态是另一回事。
@@ -104,17 +106,17 @@ def part_dispatch(ctx):
                         _pair_name="7-3 第 1 帧 645 收帧缓冲(解析入口)")
     h0, v0 = r0.get("hit"), r0.get("vars") or {}
     if r0.get("error") is not None:
-        print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r0.get("error"))
+        runlog.emit('text', "   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r0.get("error"), channel='B')
     if h0 is None:
         _add(J, "断[C] ② 645 帧取数正确", None,
              "645 帧发出后 %.1fs 内没等到 %s 命中 ⇒ 本次没做成(收帧缓冲无从读起)"
              % (application.services_debug.lamp.HIT_WAIT, breakpoint.text(("prev", "Comm_Service", "Analyse_645Prot", 1))), crit="②")
     else:
-        print("   断[D] 收帧停在 %s | port=%s | g_ComAdr[port]=%s"
-              % (h0.where(), v0.get("port"), v0.get("g_ComAdr[port]")))
+        runlog.emit('text', "   断[D] 收帧停在 %s | port=%s | g_ComAdr[port]=%s"
+              % (h0.where(), v0.get("port"), v0.get("g_ComAdr[port]")), channel='B')
         got645 = application.services_debug.spi_link.vars_bytes(v0, keys645)
-        print("   645 收帧缓冲起 %d 字节 = %s"
-              % (len(raw645), got645.hex(" ").upper() if got645 else "(读不全)"))
+        runlog.emit('text', "   645 收帧缓冲起 %d 字节 = %s"
+              % (len(raw645), got645.hex(" ").upper() if got645 else "(读不全)"), channel='B')
         if application.services_debug.energy.kwh_num(v0.get("port")) != application.services_debug.frame_dispatch.DISP_PORT_485:
             _add(J, "断[C] ② 645 帧取数正确", None,
                  "停住的那一帧不归 485 口(port=%s) ⇒ 本次不据此判固件" % (v0.get("port"),), crit="②")
@@ -136,7 +138,7 @@ def part_dispatch(ctx):
                         _pair_name="7-3 第 1 帧 645 读日期时间")
     h1, v1 = r1.get("hit"), r1.get("vars") or {}
     if r1.get("error") is not None:
-        print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r1.get("error"))
+        runlog.emit('text', "   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r1.get("error"), channel='B')
     if h1 is None:
         # 半途中止: 已经拿到读数的那一条(②)不许被覆盖成"没做成" —— 那是拿"没做成"盖住"做成了"。
         for crit, what in (("①", "645 帧认下"),
@@ -148,7 +150,7 @@ def part_dispatch(ctx):
                  "半途中止: 645 帧发出后 %.1fs 内没等到 %s 命中"
                  % (application.services_debug.lamp.HIT_WAIT, breakpoint.text(("Communicate.c", 338))), crit=crit)
         return
-    print("   断[C] 第 1 帧停在 %s | port=%s" % (h1.where(), v1.get("port")))
+    runlog.emit('text', "   断[C] 第 1 帧停在 %s | port=%s" % (h1.where(), v1.get("port")), channel='B')
     _add(J, "断[C] ① 645 帧认下", True,
          "%s 在 %.1fs 内命中(停在 %s); 注入帧 %d 字节(去 FE 后 %d 字节)"
          % (breakpoint.text(("Communicate.c", 338)), application.services_debug.lamp.HIT_WAIT, h1.where(), len(f645), len(raw645)), crit="①")
@@ -160,17 +162,17 @@ def part_dispatch(ctx):
                         _pair_name="7-3 第 2 帧 698 读表钟")
     h2, v2 = r2.get("hit"), r2.get("vars") or {}
     if r2.get("error") is not None:
-        print("   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r2.get("error"))
+        runlog.emit('text', "   !! 触发那一侧抛了异常(帧可能没发出去): %s" % r2.get("error"), channel='B')
     if h2 is None:
-        print("   第 2 帧发出后 %.1fs 内没等到 %s 命中" % (application.services_debug.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))))
+        runlog.emit('text', "   第 2 帧发出后 %.1fs 内没等到 %s 命中" % (application.services_debug.lamp.HIT_WAIT, breakpoint.text(("DLT698Link.c", 283))), channel='B')
         for crit, what in (("③", "派发认对协议(645 支)"),
                            ("④", "698 帧原样进出与端口归属")):
             _add(J, "断[B] %s %s" % (crit, what), None,
                  "第 2 帧 698 发出后没等到 %s 命中 ⇒ 本次没做成(第 1 帧的派发结果无从读起)"
                  % breakpoint.text(("DLT698Link.c", 283)), crit=crit)
     else:
-        print("   断[B] 第 2 帧 停在 %s | port=%s | len=%s | g_ProtSt[port]=%s"
-              % (h2.where(), v2.get("port"), v2.get("len"), v2.get("g_ProtSt[port]")))
+        runlog.emit('text', "   断[B] 第 2 帧 停在 %s | port=%s | len=%s | g_ProtSt[port]=%s"
+              % (h2.where(), v2.get("port"), v2.get("len"), v2.get("g_ProtSt[port]")), channel='B')
         proto2 = application.services_debug.energy.kwh_num(v2.get("g_ProtSt[port]"))
         _add(J, "断[B] ③ 派发认对协议(645 支)", proto2 == application.services_debug.rs485.DISP_PROTO_645,
              "第 2 次停住时 g_ProtSt[%s]=%s(装的是第 1 帧 645 跑完时固件写下的派发结果); "

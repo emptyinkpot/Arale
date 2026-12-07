@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """auto_off —— 应用层。判据/取数/渲染在这儿; 协议机制仍在 application.services_debug.commands。"""
+from common import runlog
 from common.gdbvalue import gdb_ints
 from swdbg import breakpoint
 
@@ -119,13 +120,13 @@ def auto_off_criteria():
 
 def auto_off_intro(have_wb, wb_waived=False):
     """第一步 · 开场: 本次走哪两种观测 —— 只打印, 不判。"""
-    print("\n===== 12-3 解除保电后的本地续拉: 645 0x3B/0x3A × 注入造透支 × 断点看裁决 =====")
+    runlog.emit("text", "\n===== 12-3 解除保电后的本地续拉: 645 0x3B/0x3A × 注入造透支 × 断点看裁决 =====", channel='A')
     if not have_wb and not wb_waived:
-        print("   !! 本次无调试会话 → ①③ **不做**: 透支态(ST_OvrCash2)过 Read_Esam MAC, 帧造不出,"
+        runlog.emit("text", "   !! 本次无调试会话 → ①③ **不做**: 透支态(ST_OvrCash2)过 Read_Esam MAC, 帧造不出,"
               " 本项没有可降级的黑盒替身; 本次范围 = 仅黑盒的 ② 一条"
-              "(见 CLAUDE.md「凭什么算「真实测试」·两种观测」)")
+              "(见 CLAUDE.md「凭什么算「真实测试」·两种观测」)", channel='A')
     elif not have_wb:
-        print("   -- 本次**用户指定**只做黑盒(串口观测) ⇒ ①③ 按指定不做(J 列须记明本次范围)")
+        runlog.emit("text", "   -- 本次**用户指定**只做黑盒(串口观测) ⇒ ①③ 按指定不做(J 列须记明本次范围)", channel='A')
 
 
 
@@ -153,7 +154,7 @@ def auto_off_neg_decode(cash, resp, got):
       "不透支"这个前提不成立, 阴性对照不成立。
     """
     exp = kp_expect(KP_CMD_KEEPOFF, KP_ST_RELAYONKP)
-    print("\n[② 阴性对照] 先读费控状态字, 再发 0x3B(解除保电) —— 现态 9, 期望落 %s" % kp_state_txt(exp))
+    runlog.emit("text", "\n[② 阴性对照] 先读费控状态字, 再发 0x3B(解除保电) —— 现态 9, 期望落 %s" % kp_state_txt(exp), channel='A')
     return {"cash": cash, "resp": resp, "got": got, "exp": exp}
 
 
@@ -171,9 +172,9 @@ def auto_off_inject_intro(st, bp_inj, bp_decide):
     ⚠ 断点按**元组**递进去(`bp_inj` / `bp_decide`), 由 `inject_hit` 当场挂、用完必撤 ——
       传 bpno 则撤不撤只由 `drop=` 管, 没命中就留在槽里; 本核只有 4 个 FPB 槽。
     """
-    print("\n[注入] 现态 %s; 停在 %s 把 g_CashStatus[0] 写成 ST_OvrCash2(%d)%s"
+    runlog.emit("text", "\n[注入] 现态 %s; 停在 %s 把 g_CashStatus[0] 写成 ST_OvrCash2(%d)%s"
           % (kp_state_txt(st), breakpoint.text(bp_inj), AO_CASH_OVR,
-             ", 停 %s 读 newSta" % (breakpoint.text(bp_decide)) if bp_decide else ""))
+             ", 停 %s 读 newSta" % (breakpoint.text(bp_decide)) if bp_decide else ""), channel='A')
 
 
 
@@ -260,12 +261,12 @@ def auto_off_judge_keep(step, ovr_ns):
 def auto_off_end_notes(have_wb, wb_waived=False, bp_inj=None, bp_decide=None):
     """收尾: 本次够不到的那两块讲明白 —— 只打印, 不记条目(它们不是判据, 是本次范围)。"""
     if not have_wb:
-        print("   · 未做: ①③(需注入造透支) —— %s; 透支态(ST_OvrCash2)过 Read_Esam 的 MAC 校验,"
+        runlog.emit("text", "   · 未做: ①③(需注入造透支) —— %s; 透支态(ST_OvrCash2)过 Read_Esam 的 MAC 校验,"
               " 帧通道造不出, 本项**没有可降级的黑盒替身**; 要证须接 J-Link 重跑"
               "(停 %s 写 g_CashStatus[0], 停 %s 读 newSta)"
               % ("用户本次指定只做黑盒" if wb_waived else "本次无调试会话",
-                 breakpoint.text(bp_inj), breakpoint.text(bp_decide)))
-    print("   · 未证: ④『远程费控表: 解除保电后续用电, 需主站再发拉闸(不自动续拉)』—— "
+                 breakpoint.text(bp_inj), breakpoint.text(bp_decide)), channel='A')
+    runlog.emit("text", "   · 未证: ④『远程费控表: 解除保电后续用电, 需主站再发拉闸(不自动续拉)』—— "
           "`TAB_MeterSty.style == TP_Local` 是编译期常量(UserCfg.c:26; `Local_Meter` 在 "
           "UserCfg.h:102 已 define), 本台固件烘成本地表, 没有任何帧或注入能把它改成远程表。"
-          "要证须烧一版 Local_Meter 未定义的固件重跑。")
+          "要证须烧一版 Local_Meter 未定义的固件重跑。", channel='A')
