@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mengxi-bench"
+name = "arale"
 version = "0.1.0"
 description = "蒙西表计白盒/黑盒测试台：串口协议收发、蓝牙通信与 SWD/GDB 调试"
 readme = "README.md"

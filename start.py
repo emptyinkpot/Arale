@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""帧收发基础全屏 TUI 控制台：查看引擎、下属业务层与多型号测试方案并一键启动。"""
+"""Arale 全屏 TUI 控制台：查看引擎、下属业务层与多型号测试方案并一键启动。"""
 import argparse
 import ast
 from dataclasses import dataclass, field
@@ -513,7 +513,7 @@ class StartApp:
             else:
                 tabs.append(f" [{key}] {label} ", style="dim white")
             tabs.append(" ")
-        left = Text("⚡ 帧收发基础 · start 控制台   ", style="bold bright_cyan")
+        left = Text("⚡ Arale · start 控制台   ", style="bold bright_cyan")
         left.append("型号: ", style="dim")
         left.append(m_txt, style="bold bright_green")
         left.append("   日志: ", style="dim")
@@ -871,7 +871,7 @@ def _print_once(console: Console, catalog: WorkspaceCatalog) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="帧收发基础全屏 TUI 控制台 (start)")
+    parser = argparse.ArgumentParser(description="Arale 全屏 TUI 控制台 (start)")
     parser.add_argument("--once", action="store_true", help="单次打印引擎、业务层与方案总览后退出")
     parser.add_argument("--no-log", action="store_true", help="启动时默认关闭测试方案日志落盘（默认开启）")
     args = parser.parse_args(argv)
