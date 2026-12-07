@@ -117,12 +117,20 @@ def _decode_list(oad, raw, diagnostics):
     for i, item in enumerate(rows):
         path = f'$[{i}]'
         if oad == OAD_BLE_MODULES:
-            index, module, password, mode, serial = _structure(item, 5, path)
-            row = dict(index=field(index, p.D_Unsigned, path+'.index', low=1, high=255),
-                info=info(module, path+'.info'),
-                password=field(password, p.D_VisibleString, path+'.password', size=6),
-                pairing_mode=field(mode, p.D_Enum, path+'.pairing_mode', low=0, high=3),
-                serial=field(serial, p.D_OctetString, path+'.serial', size=20))
+            children = _field(item, p.D_Struct, path)
+            if len(children) == 2:  # 兼容实表 2 字段精简返回并保留结构偏差诊断
+                diagnostics.append(dict(kind='structure', path=path, expected=dict(fields=5), actual=dict(fields=2)))
+                desc = children[0][1] if isinstance(children[0], (tuple, list)) and len(children[0]) == 2 else str(children[0])
+                extra = children[1][1] if isinstance(children[1], (tuple, list)) and len(children[1]) == 2 else children[1]
+                row = dict(index=i + 1, info=dict(description=str(desc), mac=b''),
+                           password='', pairing_mode=None, serial=b'', compat_raw=extra)
+            else:
+                index, module, password, mode, serial = _structure(item, 5, path)
+                row = dict(index=field(index, p.D_Unsigned, path+'.index', low=1, high=255),
+                    info=info(module, path+'.info'),
+                    password=field(password, p.D_VisibleString, path+'.password', size=6),
+                    pairing_mode=field(mode, p.D_Enum, path+'.pairing_mode', low=0, high=3),
+                    serial=field(serial, p.D_OctetString, path+'.serial', size=20))
         elif oad in (OAD_BLE_SLAVES, OAD_BLE_LOCKS):
             mac, asset = _structure(item, 2, path)
             row = dict(mac=field(mac, p.D_OctetString, path+'.mac', size=6),

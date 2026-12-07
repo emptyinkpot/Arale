@@ -4,6 +4,7 @@ import concurrent.futures
 import copy
 import datetime
 import json
+import os
 import sys
 import threading
 import time
@@ -311,7 +312,7 @@ def scan(timeout=8.0):
 def open_link(device, *, service_uuid=SERVICE_UUID, write_uuid=WRITE_UUID,
               notify_uuid=NOTIFY_UUID, pair_policy=PAIR_IF_NEEDED,
               pairing_mode=BLE_PAIR_JUST_WORKS, pin=None,
-              connect_timeout=10.0, pair_timeout=20.0, write_timeout=3.0,
+              connect_timeout=18.0, pair_timeout=20.0, write_timeout=3.0,
               use_cached_services=False):
     return BleLink(device, service_uuid=service_uuid, write_uuid=write_uuid,
         notify_uuid=notify_uuid, pair_policy=pair_policy, pairing_mode=pairing_mode,
@@ -325,7 +326,7 @@ class BleLink:
     def __init__(self, device, *, service_uuid=SERVICE_UUID, write_uuid=WRITE_UUID,
                  notify_uuid=NOTIFY_UUID, pair_policy=PAIR_IF_NEEDED,
                  pairing_mode=BLE_PAIR_JUST_WORKS, pin=None,
-                 connect_timeout=10.0, pair_timeout=20.0, write_timeout=3.0,
+                 connect_timeout=18.0, pair_timeout=20.0, write_timeout=3.0,
                  use_cached_services=False):
         if isinstance(device, str) or not getattr(device, 'address', None):
             raise TypeError('device使用scan返回的BLEDevice，连接函数不隐式扫描')
@@ -388,7 +389,7 @@ class BleLink:
                 stage=fields.pop('stage', self._stage),
                 elapsed=fields.pop('elapsed', round(time.monotonic() - self._connect_started, 6)), **fields)
             self._records.append(record)
-        if common.runlog.enabled():
+        if common.runlog.enabled() or os.environ.get('ARALE_TUI_FEED'):
             # 内存记录保留原值；事件文件将字节编码为HEX，沿用实际观测时刻。
             def encode(value):
                 if isinstance(value, (bytes, bytearray)):

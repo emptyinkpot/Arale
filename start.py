@@ -304,7 +304,42 @@ OAD_LABELS = {
     "8000": "远程控制",
     "F201": "RS485端口",
     "F209": "载波端口",
+    "F20B": "蓝牙端口",
 }
+
+OAD_EXACT_LABELS = {
+    "F20B0200": "蓝牙模块列表",
+    "F20B0400": "蓝牙从机列表",
+    "F20B0500": "蓝牙连接信息",
+    "F20B0600": "蓝牙工作参数",
+    "F20B0700": "蓝牙锁具列表",
+    "F20B0100": "蓝牙端口复位",
+    "F20B0300": "蓝牙授权启停",
+    "F20B8000": "蓝牙检定脉冲",
+    "F20B8100": "蓝牙配对密码",
+}
+
+DAR_LABELS = {
+    0: "成功",
+    1: "硬件失效",
+    2: "暂时失效",
+    3: "拒绝读写",
+    4: "对象未定义",
+    5: "接口类不符",
+    6: "对象不存在",
+    7: "类型不匹配",
+    8: "越界",
+    9: "数据块不可用",
+    33: "安全认证错",
+    255: "其他错误",
+}
+
+
+def _fmt_dar(dar: Any) -> str:
+    if dar is None:
+        return "-"
+    label = DAR_LABELS.get(dar)
+    return f"DAR={dar}({label})" if label else f"DAR={dar}"
 
 UNIT_LABELS = {
     27: "W",
@@ -320,6 +355,8 @@ UNIT_LABELS = {
 
 def _oad_label(oad: str) -> str:
     code = str(oad or "").upper()
+    if code in OAD_EXACT_LABELS:
+        return OAD_EXACT_LABELS[code]
     if len(code) < 4:
         return code or "-"
     oi = code[:4]
@@ -343,7 +380,9 @@ def _short_val(val: Any, limit: int = 44) -> str:
         text = "0x" + str(val["hex"])
     elif isinstance(val, (list, tuple)) and len(val) == 2 and isinstance(val[0], int):
         inner = val[1]
-        if isinstance(inner, (list, tuple)) and len(inner) == 2 and isinstance(inner[1], dict) and "hex" in inner[1]:
+        if isinstance(inner, dict) and "hex" in inner and len(inner) == 1:
+            text = str(inner["hex"])
+        elif isinstance(inner, (list, tuple)) and len(inner) == 2 and isinstance(inner[1], dict) and "hex" in inner[1]:
             text = f"bits({inner[0]}) 0x{inner[1]['hex']}"
         else:
             text = str(inner)
@@ -608,8 +647,9 @@ class LiveRunSession:
             cur.title = title
             if detail:
                 cur.detail = detail
+            if not (cur.status == "running" and status in ("ok", "fail")):
+                cur.count += 1
             cur.status = status
-            cur.count += 1
             cur.elapsed = elapsed if elapsed is not None else round(now - cur.started, 2)
             return
         for st in self.steps:
@@ -677,7 +717,11 @@ class LiveRunSession:
                     str(evt.get("detail") or ""),
                     status=str(evt.get("status") or "running"),
                 )
-                self._append_event_locked(clk, "STEP", f"{evt.get('title')} {evt.get('detail') or ''}".strip(), "bright_cyan")
+                st_s = str(evt.get("status") or "running")
+                self._append_event_locked(clk, "STEP", f"{evt.get('title')} — {evt.get('detail') or ''}".strip(" —"),
+                                          "green" if st_s == "ok" else ("bold red" if st_s == "fail" else "bright_cyan"))
+            elif kind.startswith("ble."):
+                self._handle_ble_locked(clk, kind[4:], evt)
             elif kind == "exception":
                 err = f"{evt.get('error', 'Exception')}: {evt.get('message', '')}"
                 self.error_msg = err
@@ -737,10 +781,32 @@ class LiveRunSession:
                 m_oad = re.search(r"'oad':\s*'([0-9A-Fa-f]{8})'", text)
                 detail = f"已恢复 {m_oad.group(1)} ({_oad_label(m_oad.group(1))})" if m_oad else "已回读确认"
                 self._step_locked("restore", "恢复电表原态", detail, status="ok")
-            elif "异常" in text or "超时" in text or "失败" in text:
+            elif ("异常" in text or "超时" in text or "失败" in text) and not text.startswith(("[阶段", "[7-1 ")):
                 self._append_data_locked(DataRow(clk, "-", "提示", "运行告警", text[:56], "-", "bold yellow"))
         elif text.startswith(("!!", "[调试]")):
             self._append_event_locked(clk, "DBG", text[:110], "yellow" if text.startswith("[调试]") else "bold red")
+
+    def _handle_ble_locked(self, clk: str, sub: str, evt: Dict[str, Any]) -> None:
+        obs = evt.get("observation") if isinstance(evt.get("observation"), dict) else {}
+        port = str(evt.get("port") or obs.get("address") or "BLE")
+        if sub == "tx":
+            hx = str(obs.get("hex") or "")
+            self.tx_count += 1
+            self._append_frame_locked(FrameRow(clk, "发→BLE", "BLE", port[-8:], f"{len(hx)//2}B", hx, "bright_cyan"))
+        elif sub == "notify":
+            hx = str(obs.get("hex") or "")
+            self.rx_count += 1
+            self._append_frame_locked(FrameRow(clk, "收←BLE", "BLE", port[-8:], f"{len(hx)//2}B", hx, "bright_green"))
+        elif sub == "connect_completed":
+            el = obs.get("elapsed")
+            mtu = obs.get("mtu")
+            el_s = f"{float(el):.1f}s" if isinstance(el, (int, float)) else "-"
+            self._append_event_locked(clk, "BLE", f"已连接 {port} (MTU={mtu}, {el_s})", "bold green")
+        elif sub == "connect_failed":
+            err = str(obs.get("error") or "连接失败")
+            self._append_event_locked(clk, "BLE", f"连接失败 {port}: {err[:90]}", "bold red")
+        elif sub == "disconnected":
+            self._append_event_locked(clk, "BLE", f"已断开 {port} ({obs.get('local_request') or '远端断开'})", "dim")
 
     def _handle_frame_locked(self, clk: str, kind: str, evt: Dict[str, Any]) -> None:
         proto = str(evt.get("protocol") or "-").upper()
@@ -788,6 +854,10 @@ class LiveRunSession:
         data = res.get("data")
         steps_list = res.get("steps") if isinstance(res.get("steps"), list) else []
         sum_el = round(sum(float(st.get("elapsed") or 0.0) for st in steps_list if isinstance(st, dict)), 2) if steps_list else None
+        if name.startswith("application.services.bluetooth.") and isinstance(data, dict):
+            self._handle_ble_service_result_locked(clk, short_name, data)
+            return
+
         if isinstance(data, dict):
             # 1) read_values: data = {"items": {oad: {value, scale, unit, raw}}}
             if isinstance(data.get("items"), dict) and data["items"]:
@@ -863,6 +933,109 @@ class LiveRunSession:
             self._append_data_locked(DataRow(clk, chip or "管理芯", addr, _oad_label(addr), _short_val(res.get("decoded")), el_s, "white" if not err else "bold red"))
         elif isinstance(data, list) and "restore" in name:
             self._step_locked("restore", "恢复电表原态", f"已恢复 {len(data)} 项", "ok")
+        elif steps_list:  # 通用兜底：未特化的组合业务自动展开子步骤到数据表
+            for st in steps_list[:20]:
+                if not isinstance(st, dict) or not st.get("address"):
+                    continue
+                s_oad = str(st.get("address"))
+                s_dar = st.get("dar")
+                s_err = st.get("error")
+                val_s = _fmt_dar(s_dar) if s_dar not in (None, 0) else (_short_val(st.get("decoded")) if "decoded" in st else str(st.get("response_choice") or "OK"))
+                if s_err:
+                    val_s = _short_val(s_err)
+                st_style = "bold red" if (s_err or s_dar not in (None, 0)) else "white"
+                st_el = f"{float(st['elapsed']):.2f}s" if isinstance(st.get("elapsed"), (int, float)) else "-"
+                self._append_data_locked(DataRow(clk, str(st.get("chip") or "管理芯"), s_oad, _oad_label(s_oad), val_s, st_el, st_style))
+
+    def _handle_ble_service_result_locked(self, clk: str, short_name: str, data: Dict[str, Any]) -> None:
+        if short_name == "read_bluetooth_state":
+            labels = {
+                "modules": ("F20B0200", "蓝牙模块列表"),
+                "slaves": ("F20B0400", "蓝牙从机列表"),
+                "connections": ("F20B0500", "蓝牙连接信息"),
+                "parameters": ("F20B0600", "蓝牙工作参数"),
+                "locks": ("F20B0700", "蓝牙锁具列表"),
+                "communication_address": ("40010200", "电表通信地址"),
+                "clock": ("40000200", "控制串口表钟"),
+            }
+            for k, (oad, cn) in labels.items():
+                item = data.get(k)
+                if not isinstance(item, dict):
+                    continue
+                el = item.get("elapsed")
+                el_s = f"{float(el):.2f}s" if isinstance(el, (int, float)) else "-"
+                if item.get("response_choice") == "Data":
+                    dec = item.get("decoded")
+                    if k == "modules" and isinstance(dec, list) and dec and isinstance(dec[0], dict):
+                        info0 = dec[0].get("info") if isinstance(dec[0].get("info"), dict) else {}
+                        val = f"共{len(dec)}个 ({info0.get('description') or '-'})"
+                        if item.get("diagnostics"):
+                            val += " [2字段兼容]"
+                    else:
+                        val = _short_val(dec)
+                    self._append_data_locked(DataRow(clk, "管理芯", oad, cn, val, el_s, "bright_green"))
+                else:
+                    self._append_data_locked(DataRow(clk, "管理芯", oad, cn, _fmt_dar(item.get("dar")), el_s, "bold yellow"))
+        elif short_name == "configure_bluetooth":
+            writes = data.get("writes") or {}
+            comp = data.get("comparison") or {}
+            oad_map = {"slaves": "F20B0400", "parameters": "F20B0600", "locks": "F20B0700"}
+            for k, w in writes.items():
+                if not isinstance(w, dict):
+                    continue
+                eq = comp.get(k)
+                val = "写入且回读一致" if eq is True else _fmt_dar(w.get("dar"))
+                self._append_data_locked(DataRow(clk, "管理芯", oad_map.get(k, k), f"配置 {_oad_label(oad_map.get(k, k))}", val, "回读比对", "bold green" if eq is True else "bold yellow"))
+        elif short_name == "collect_bluetooth_communication":
+            scan = data.get("scan") or []
+            tgt = str(data.get("target") or "-")
+            hit = next((d for d in scan if isinstance(d, dict) and str(d.get("address", "")).lower() == tgt.lower()), None)
+            if hit:
+                self._append_data_locked(DataRow(clk, "BLE", tgt[-8:], "蓝牙广播扫描", f"命中 {hit.get('name') or '-'} (RSSI={hit.get('rssi')}dBm)", f"共扫{len(scan)}台", "bold bright_green"))
+            else:
+                self._append_data_locked(DataRow(clk, "BLE", tgt[-8:], "蓝牙广播扫描", f"未命中目标 (共扫{len(scan)}台)", "-", "bold red"))
+            for ph, ph_cn in (("first_connection", "BLE首次通信"), ("reconnection", "BLE重连通信"), ("idle", "BLE空闲观察")):
+                pv = data.get(ph)
+                if not isinstance(pv, dict):
+                    continue
+                pd = pv.get("data") or {}
+                connected = pd.get("connected")
+                mtu = (pd.get("state") or {}).get("mtu") if isinstance(pd.get("state"), dict) else None
+                if pv.get("stopped"):
+                    self._append_data_locked(DataRow(clk, "BLE", ph[:10], ph_cn, str(pv.get("reason") or "中断")[:46], f"{'已连' if connected else '未连'} MTU={mtu or '-'}", "bold red"))
+                else:
+                    extra = f"观察{pd['idle']['observed_seconds']}s 断开={pd['idle']['disconnected']}" if isinstance(pd.get("idle"), dict) else f"读{len(pd.get('reads') or [])}项 MTU={mtu or '-'}"
+                    clk_r = pd.get("clock_read") if isinstance(pd.get("clock_read"), dict) else {}
+                    val = f"表钟={_short_val(clk_r.get('decoded'))}" if clk_r.get("decoded") else "链路正常"
+                    self._append_data_locked(DataRow(clk, "BLE", ph[:10], ph_cn, val, extra, "bold bright_green"))
+                for r in (pd.get("reads") or [])[:15]:
+                    op = r.get("operation") if isinstance(r, dict) else None
+                    if isinstance(op, dict) and op.get("response_choice") == "Data":
+                        r_oad = str(r.get("oad") or op.get("address") or "-")
+                        self._append_data_locked(DataRow(clk, "BLE", r_oad, f"R{r.get('round', '')} {_oad_label(r_oad)}", _short_val(op.get("decoded")), f"{float(op.get('elapsed') or 0):.2f}s", "bright_white"))
+        elif short_name == "collect_bluetooth_switch":
+            for ph, cn in (("disable", "关闭蓝牙验证"), ("enable", "开启蓝牙验证")):
+                pv = data.get(ph)
+                if not isinstance(pv, dict):
+                    continue
+                cmd = pv.get("command") or {}
+                conn = pv.get("connection") or {}
+                ok = (cmd.get("dar") in (0, None)) and not conn.get("stopped")
+                val = f"{_fmt_dar(cmd.get('dar'))} · 广播可见={pv.get('visible')}"
+                self._append_data_locked(DataRow(clk, "管理芯", "F20B0300", cn, val, str(conn.get("reason") or "OK")[:18], "bold green" if ok else "bold yellow"))
+        elif short_name == "collect_bluetooth_pulse":
+            cmd = data.get("command") or {}
+            ex = data.get("exit") or {}
+            ok = cmd.get("dar") in (0, None) and ex.get("dar") in (0, None)
+            self._append_data_locked(DataRow(clk, "管理芯", "F20B8000", "蓝牙检定脉冲", f"启动{_fmt_dar(cmd.get('dar'))} / 退出{_fmt_dar(ex.get('dar'))}", f"保持{data.get('observed_seconds', '-')}s", "bold green" if ok else "bold yellow"))
+        elif short_name == "restore_bluetooth_config":
+            skipped = data.get("skipped") or {}
+            comp = data.get("comparison") or {}
+            for k in set(list(skipped.keys()) + list(comp.keys())):
+                if k in skipped:
+                    self._append_data_locked(DataRow(clk, "管理芯", k, "恢复蓝牙配置", f"跳过: {skipped[k]}", "-", "yellow"))
+                else:
+                    self._append_data_locked(DataRow(clk, "管理芯", k, "恢复蓝牙配置", "恢复一致" if comp.get(k) else "未确认", "-", "green" if comp.get(k) else "yellow"))
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:

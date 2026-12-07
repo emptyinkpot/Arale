@@ -161,17 +161,41 @@ def _tui_compact_step(step_item):
     return out
 
 
+_TUI_DROP_KEYS = frozenset({
+    "rx_chunks", "tx_attempts", "tx_frames", "rx_frames", "frames", "request_frames",
+    "transaction", "response", "transport_records", "advertisements", "callbacks",
+    "observations", "services", "manufacturer_data", "service_data",
+})
+
+
+def _tui_prune(obj, depth=0):
+    if depth >= 5:
+        return str(obj)[:120]
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k in _TUI_DROP_KEYS:
+                continue
+            out[k] = _tui_prune(v, depth + 1)
+        return out
+    if isinstance(obj, (list, tuple)):
+        return [_tui_prune(x, depth + 1) for x in obj[:30]]
+    return obj
+
+
 def _tui_compact_result(res):
     if not isinstance(res, dict):
         return res
-    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error", "stopped", "reason", "data")
+    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error", "stopped", "reason")
     out = {k: res[k] for k in keep if k in res}
+    if "data" in res:
+        out["data"] = _tui_prune(res["data"], 0)
     if "decoded" in res and "data" not in res:
         dec = res["decoded"]
         if isinstance(dec, dict) and "values" in dec:
-            out["decoded"] = dec["values"]
+            out["decoded"] = _tui_prune(dec["values"], 1)
         elif not isinstance(dec, dict) or len(dec) <= 12:
-            out["decoded"] = dec
+            out["decoded"] = _tui_prune(dec, 1)
     if isinstance(res.get("steps"), list):
         out["steps"] = [_tui_compact_step(st) for st in res["steps"][:40]]
     return out
@@ -209,6 +233,13 @@ def _tui_feed_send(kind, channel=None, fields=None):
         for k in ("protocol", "peer", "objects", "elapsed", "error", "stage", "transaction_id", "service"):
             if k in data:
                 payload[k] = data[k]
+    elif kind.startswith("ble."):
+        for k in ("port", "stage", "generation"):
+            if k in data:
+                payload[k] = data[k]
+        obs = data.get("observation")
+        if isinstance(obs, dict):
+            payload["observation"] = {k: obs[k] for k in ("event", "elapsed", "mtu", "hex", "size", "error", "address", "local_request") if k in obs}
     else:
         for k, v in data.items():
             if k != "display":

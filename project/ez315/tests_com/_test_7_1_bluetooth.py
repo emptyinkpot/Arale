@@ -20,6 +20,8 @@ from meterlib import ble, p698
 # 7-1默认执行参数。脚本可用--config-file和--calibration-file覆盖，
 # 未提供文件时直接使用这些规范字段，不再靠手动开关决定是否执行阶段。
 DEFAULT_CONFIG_PLAN = dict(
+    slaves=[],
+    locks=[],
     parameters=[dict(port=bluetooth.OAD_BLE_PORT, power=bluetooth.BLE_POWER_4_DBM,
                       advertising_ms=100, scanning_ms=100)],
 )
@@ -126,11 +128,12 @@ def main():
     parser.add_argument('--scan-time', type=float, default=8)
     parser.add_argument('--timeout', type=float, default=3)
     parser.add_argument('--rounds', type=int, default=3)
-    parser.add_argument('--idle-seconds', type=float, default=120)
+    parser.add_argument('--idle-seconds', type=float, default=15)  # 默认15s便于日常验证，长测可传120
     parser.add_argument('--pin-env', help='从环境变量读取6位PIN；输出脱敏')
     parser.add_argument('--pair-timeout', type=float, default=20)
-    parser.add_argument('--connect-timeout', type=float, default=10)
+    parser.add_argument('--connect-timeout', type=float, default=18)  # 预留Windows冷连与GATT发现耗时
     parser.add_argument('--write-timeout', type=float, default=3)
+    parser.add_argument('--use-module-routing', action='store_true', help='经40310200扩展模组路由访问（默认直连管理芯0x43）')
     parser.add_argument('--pair-policy', type=int, choices=(ble.PAIR_NONE,ble.PAIR_IF_NEEDED,ble.PAIR_REQUIRE_EXISTING), default=ble.PAIR_IF_NEEDED, help='0不配对，1需要时配对，2要求已有配对')
     parser.add_argument('--pairing-mode',type=int,choices=(ble.BLE_PAIR_JUST_WORKS, ble.BLE_PAIR_PASSKEY_ENTRY),default=MENGXI_EZ315_8611_DEFAULT_PAIRING_MODE)
     parser.add_argument('--cached-services', action='store_true')
@@ -178,32 +181,75 @@ def main():
             _objects698.OAD_CURRENT, _objects698.OAD_ENERGY_FORWARD_ALL_2,
             _objects698.OAD_ENERGY_FORWARD_ALL_4]
     control = None
+    original = {}
+    issues = []
     with runlog.execute('7_1_bluetooth', logdir=str(folder), result_json=True) as log_path:
-        stem = Path(log_path).with_suffix('')
+        stem = Path(log_path).with_suffix('') if log_path and log_path != '(未落盘)' else folder / '7_1_bluetooth_nolog'
         try:
             control = Meter(port=args.control_port).open()
             evidence['state'] = bluetooth_service.read_bluetooth_state(
                 control, timeout=args.timeout, quiet=True)
+            st_data = evidence['state']['data']
+            st_summary = ', '.join(
+                f"{k}=Data" if v.get('response_choice') == 'Data' else f"{k}=DAR={v.get('dar')}"
+                for k, v in st_data.items() if isinstance(v, dict)
+            )
+            runlog.emit('text', f'[阶段1·状态] {st_summary}', channel='B')
+            for k, v in st_data.items():
+                if isinstance(v, dict) and v.get('response_choice') != 'Data':
+                    issues.append(f"读{k}失败(DAR={v.get('dar')})")
+
             target_mac = args.address or MENGXI_EZ315_8611_DEFAULT_MAC
             evidence['address_input'].update(target_mac=target_mac,
                 source='显式MAC参数' if args.address else '脚本层蒙西EZ315-8611默认MAC常量')
             evidence['configuration'] = bluetooth_service.configure_bluetooth(
                 control, plan, timeout=args.timeout, quiet=True)
-            original = evidence['configuration']['data']['original']
+            cfg_data = evidence['configuration']['data']
+            original = cfg_data['original']
+            cfg_summary = ', '.join(
+                f"{k}=一致" if cfg_data['comparison'].get(k) is True else f"{k}=写DAR={cfg_data['writes'][k].get('dar')}"
+                for k in cfg_data['writes']
+            )
+            runlog.emit('text', f'[阶段2·配置] {cfg_summary}', channel='B')
+            for k, eq in cfg_data['comparison'].items():
+                if eq is not True:
+                    issues.append(f"配置{k}未生效(DAR={cfg_data['writes'][k].get('dar')})")
+
             evidence['communication'] = bluetooth_service.collect_bluetooth_communication(
                 control, target_mac, oads, rounds=args.rounds,
                 idle_seconds=args.idle_seconds, scan_seconds=args.scan_time,
                 link_options=link_options, timeout=args.timeout, quiet=True,
                 connection_samples=args.connection_samples,
-                connection_interval=args.connection_interval)
+                connection_interval=args.connection_interval,
+                use_module_routing=args.use_module_routing)
             communication = evidence['communication']['data']
+            runlog.emit('text',
+                f"[阶段3~4·BLE通信] 扫描{len(communication.get('scan', []))}台 · 目标 {communication.get('target')} · "
+                f"{'全部正常' if not evidence['communication']['stopped'] else evidence['communication']['reason']}",
+                channel='B')
+            if evidence['communication']['stopped']:
+                issues.append(f"BLE通信: {evidence['communication']['reason']}")
+
             evidence['switch'] = bluetooth_service.collect_bluetooth_switch(
                 control, communication['target'], enable_minutes=DEFAULT_ENABLE_MINUTES,
                 scan_seconds=args.scan_time, link_options=link_options,
-                timeout=args.timeout, quiet=True)
+                timeout=args.timeout, quiet=True,
+                use_module_routing=args.use_module_routing)
+            runlog.emit('text',
+                f"[阶段5·启停] {'正常' if not evidence['switch']['stopped'] else evidence['switch']['reason']}",
+                channel='B')
+            if evidence['switch']['stopped']:
+                issues.append(f"蓝牙启停: {evidence['switch']['reason']}")
+
             evidence['calibration'] = bluetooth_service.collect_bluetooth_pulse(
                 control, calibration, observe_seconds=DEFAULT_PULSE_OBSERVE_SECONDS,
                 timeout=args.timeout, quiet=True)
+            cal_data = evidence['calibration']['data']
+            runlog.emit('text',
+                f"[阶段6·检定脉冲] 启动DAR={cal_data['command'].get('dar')} · 退出DAR={cal_data['exit'].get('dar')}",
+                channel='B')
+            if evidence['calibration']['stopped']:
+                issues.append(f"检定脉冲: {evidence['calibration']['reason']}")
         finally:
             try:
                 if control is not None:
@@ -211,12 +257,20 @@ def main():
                         if original:
                             evidence['restore'] = bluetooth_service.restore_bluetooth_config(
                                 control, original, timeout=args.timeout, quiet=True)
+                            runlog.emit('text',
+                                f"[阶段7·恢复] {'全部已恢复' if not evidence['restore']['stopped'] else evidence['restore']['reason']}",
+                                channel='B')
                     finally:
                         control.close()
             finally:
                 save_report(evidence, stem, pin)
-                runlog.emit('text', f'数据文件：{stem.with_suffix(".json")}', channel='B')
-    return 0
+                if log_path != '(未落盘)':
+                    runlog.emit('text', f'数据文件：{stem.with_suffix(".json")}', channel='B')
+                if issues:
+                    runlog.emit('text', f'[7-1 汇总] 存在 {len(issues)} 项未通过/固件不支持：' + '；'.join(issues[:4]), channel='B')
+                else:
+                    runlog.emit('text', '[7-1 汇总] 全部阶段通信与采集正常', channel='B')
+    return 2 if issues else 0
 
 
 if __name__ == '__main__':
