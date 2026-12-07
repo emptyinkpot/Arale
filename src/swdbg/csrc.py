@@ -19,7 +19,7 @@
 import io
 import re
 
-from common import ctext
+from swdbg import ctext
 
 __all__ = ["load", "functions", "enclosing", "params", "name_base", "occurrences",
            "passed_out_re", "decl_info"]

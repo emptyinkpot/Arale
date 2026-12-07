@@ -135,7 +135,7 @@ from common import judge       # 记录形状/观测常量的唯一定义处(中
 #   前面积累的四趟结论也一并丢掉。字形**只在 runlog 定义一次**, 故这里也去那儿取。
 # 断点源码侧事实那一段的依赖: C 文本原语(抠注释/认读写)与 C 源码结构索引(函数范围/行归属)。
 # 两者都**不认表**、不碰 .out, 故一个住中立层、一个住本包 —— 见 `csrc.py` 头。
-from common import ctext
+from swdbg import ctext
 from swdbg import csrc
 from swdbg import gdbinit      # 整片 .out 地图 + 唯一的反汇编出口(见该文件头)。方向: 本模块 → 它
 # `GdbError` / `addr_tok` 的家在下层(`gdbinit`) —— 两层都要用, 而它是下层。这里只取进来用,
@@ -157,7 +157,7 @@ from swdbg import probesel     # 「该用哪支探针」的唯一定义处(两�
 #    —— 这不构成降级: `import swdbg.breakpoint` 照旧能 import(离线自检要的), 真去连表时
 #    `_machine_ready()` 会当场拦下并点名缺了哪几项。
 from common import machspec
-from common.probe_guard import acquire
+from swdbg.probe_guard import acquire
 
 GDB_SERVER = machspec.get("GDB_SERVER")
 # gdb —— 必须是**带 Python scripting 的多架构 gdb**(2026-09-11 换):
@@ -2187,7 +2187,7 @@ class Session(object):
     def wait_at(self, at, timeout=10.0, vars=(), label="断点", crit=None,
                 falsify=None, drop=True, fields=None, trigger=None,
                 trigger_args=(), trigger_kwargs=None, join=5.0):
-        from common.gdbvalue import gdb_bytes, gdb_ints
+        from swdbg.gdbvalue import gdb_bytes, gdb_ints
         fields = fields or {}
         expressions = list(vars)
         requested = {}

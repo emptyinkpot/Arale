@@ -151,7 +151,7 @@ def find(pattern, out=None):
 # 这边问"那些地址上的字节是什么")。
 #
 # ⚠ **本段不知道固件的累加口径是什么** —— `wordsum` 只实现"给定字节、按 32 位小端字相加"这个**纯函数**;
-#   "0xFF3002/03/04 用的是这个口径"是**调用方的知识**(住 application/services_debug/commands.py 的 16-2 段, 附离线依据)。
+#   "0xFF3002/03/04 用的是这个口径"是**调用方的知识**(住 project/ez315/whitebox/commands.py 的 16-2 段, 附离线依据)。
 #   放这儿的判据同 `elfsym` 其余部分: 零协议、零画像、零具体子项。
 
 

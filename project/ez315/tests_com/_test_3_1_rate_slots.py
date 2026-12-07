@@ -1,0 +1,121 @@
+"""3-1：12费率槽纯串口采集，输出配置及各槽电量增量。"""
+import csv
+import sys
+import time
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
+
+from application import operations as app_ops, meter as app_clocks, energy as app_energy, meter as app_rates
+from application import services as app_flows
+from application.meter import Meter
+from common import runlog
+
+MEASURE_SECONDS = 60
+BACKUP_PERIOD_COUNT = 14  # 本型号原脚本保存全部14个表项；与本项测试的12时段区分。
+ENERGY = '00100400'
+SLOT_KEYS = [f'001004{i:02X}' for i in range(1, 14)]
+SLOT_NAMES = ['总槽'] + [f'T{i}' for i in range(1, 13)]
+
+
+def capture(meter):
+    requested = datetime.now().isoformat(timespec='milliseconds')
+    values = app_ops.value_map(app_flows.observe(app_energy.read_slots(meter, (ENERGY,), chip='管理芯', slots='all')))
+    result = dict(requested=requested,
+        answered=datetime.now().isoformat(timespec='milliseconds'),
+        manage_clock=app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip='管理芯'))),
+        meter_clock=app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip='计量芯'))), values=values)
+    runlog.emit("text", '电量采集：', result, flush=True, channel='B')
+    return result
+
+
+def difference(before, after):
+    if isinstance(before, Exception) or isinstance(after, Exception):
+        return ''
+    if before is None or after is None:
+        return ''
+    try:
+        return Decimal(str(after)) - Decimal(str(before))
+    except (ValueError, ArithmeticError):
+        return ''
+
+
+def wait_measurement():
+    deadline = time.monotonic() + MEASURE_SECONDS
+    while (remaining := deadline - time.monotonic()) > 0:
+        runlog.emit("text", f'计量等待：剩余{remaining:.0f}秒', flush=True, channel='B')
+        time.sleep(min(10, remaining))
+
+
+def main():
+    logdir = Path(__file__).resolve().parent / 'log'
+    logdir.mkdir(parents=True, exist_ok=True)
+    with runlog.execute('3_1_rate_slots_com', logdir=str(logdir)) as log:
+        csvpath = Path(log).with_suffix('.csv')
+        runlog.emit("text", '详细日志：', log, '槽位数据表：', csvpath, flush=True, channel='B')
+        with csvpath.open('w', encoding='utf-8-sig', newline='') as file:
+            writer = csv.writer(file)
+            writer.writerow(['计划费率', '槽位', 'OAD', '起始电量_kWh',
+                '结束电量_kWh', '增量_kWh', '起始管理芯表钟', '结束管理芯表钟',
+                '起始计量芯表钟', '结束计量芯表钟', '起始采集时间', '结束采集时间'])
+            with Meter() as meter:
+                state, entered = None, False
+                try:
+                    entered = app_ops.decoded(app_flows.observe(meter.enter_factory())) is True
+                    runlog.emit("text", '进入厂内：', entered, flush=True, channel='B')
+                    if not entered:
+                        raise RuntimeError('未确认进入厂内模式，停止后续修改')
+                    snapshot = app_flows.observe(app_flows.snapshot_rate_config(
+                        meter, full_slots=True, full_period_count=BACKUP_PERIOD_COUNT))
+                    state = app_ops.require(snapshot)['data']
+                    runlog.emit("text", '原启用费率数：', app_ops.decoded(app_flows.observe(app_rates.read_rate_count(meter))), flush=True, channel='B')
+                    runlog.emit("text", '原正向有功及费率槽：', capture(meter), flush=True, channel='B')
+                    app_ops.require(app_flows.observe(app_flows.write_parameter(meter, '400C0204', (0x11, 12))))
+                    app_ops.require(app_flows.observe(app_flows.write_parameter(meter, '400C0203', (0x11, 12))))
+                    entries = [(2 * i, 0, i + 1) for i in range(12)]
+                    for number in range(1, 9):
+                        write = app_flows.observe(app_rates.write_day_table(meter, number, entries))
+                        app_ops.require(write)
+                        read = app_flows.observe(app_rates.read_day_table(meter, number, backup=True))
+                        app_ops.require(read)
+                        expected = (1, [(2, [(0x11, hour), (0x11, minute), (0x11, rate)])
+                                        for hour, minute, rate in entries])
+                        if read['raw'] != expected:
+                            raise RuntimeError(f'备用日时段表{number}回读与请求不一致，停止后续修改')
+                    clock = app_flows.observe(app_clocks.read_clock(meter, chip='管理芯'))
+                    boundary = datetime.strptime(app_ops.decoded(clock), '%Y-%m-%d %H:%M:%S').replace(second=0) + timedelta(minutes=2)
+                    activated = app_ops.require(app_flows.observe(app_flows.activate_day_tables(meter, boundary)))
+                    if any(row['raw'] != expected for row in activated['data']['current']['data'].values()):
+                        raise RuntimeError('生效后的日时段表与请求不一致，停止采集')
+                    now = datetime.strptime(app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip='管理芯'))), '%Y-%m-%d %H:%M:%S')
+                    day = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0)
+                    for rate in range(1, 13):
+                        runlog.emit("text", f'开始采集计划费率T{rate}', flush=True, channel='B')
+                        trace = app_ops.require(app_flows.observe(app_flows.cross_time(meter, day + timedelta(hours=2 * rate - 1), before=5, after=5, chip='计量芯', read_chips=('计量芯', '管理芯'))))["data"]
+                        runlog.emit("text", '本段拨钟及实际表钟：', trace, flush=True, channel='B')
+                        before = capture(meter)
+                        wait_measurement()
+                        after = capture(meter)
+                        for name, key in zip(SLOT_NAMES, SLOT_KEYS):
+                            first, last = before['values'].get(key), after['values'].get(key)
+                            row = [f'T{rate}', name, key, first, last, difference(first, last),
+                                before['manage_clock'], after['manage_clock'],
+                                before['meter_clock'], after['meter_clock'],
+                                before['requested'], after['requested']]
+                            writer.writerow(row)
+                            runlog.emit("text", '槽位数据：', row, flush=True, channel='B')
+                        file.flush()
+                finally:
+                    try:
+                        if state is not None:
+                            app_flows.observe(app_flows.restore_rate_config(meter, state))
+                    finally:
+                        if entered:
+                            runlog.emit("text", '退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True, channel='B')
+
+
+if __name__ == '__main__':
+    main()

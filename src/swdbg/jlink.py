@@ -29,7 +29,7 @@ swdbg/jlink.py —— 「该用哪支 J-Link」的**唯一解析器**(枚举 + �
 from common import runlog
 import argparse
 
-from common.probe_guard import acquire
+from swdbg.probe_guard import acquire
 
 
 # 机器条件(声明里那一支 SN)的取用入口。模块级读一次 —— 与 probe/breakpoint 同一形状:

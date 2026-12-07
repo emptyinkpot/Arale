@@ -39,7 +39,7 @@ from __future__ import print_function
 
 import atexit
 
-from common.probe_guard import acquire
+from swdbg.probe_guard import acquire
 
 # ---- 路径引导(全仓统一, 与 probe.py / jlink.py 同款) ----
 

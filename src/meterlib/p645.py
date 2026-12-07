@@ -15,7 +15,7 @@ AA80 为什么在这里(而不是独立成第三个协议文件)
 ----------------------------
   · 串口怎么开、怎么收发             -> `meterlib/transport.py`(传输层, 与协议无关)
   · "这个口后面是不是本表"           -> `meterlib/session.py`(注册读钟探活，transport调用)
-  · 读回怎么判过 / 用例怎么拼 / 记录怎么落库 -> `application/services_debug/commands.py`(语义层与用例层)
+  · 读回怎么判过 / 用例怎么拼 / 记录怎么落库 -> `project/ez315/whitebox/commands.py`(语义层与用例层)
   · 冻结/事件记录的对象号与记录 OAD  -> `meterlib/p698.py`(那些是 698 的对象模型)
 
 运行(在 帧收发基础/src 下, 与其他 `python -m` 同规矩):

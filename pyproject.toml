@@ -30,11 +30,12 @@ packages = [
     "meterlib",
     "swdbg",
     "project",
+    "project.ez315",
+    "project.ez315.whitebox",
     "application",
     "application.meter",
     "application.services",
     "application.debug",
-    "application.services_debug",
 ]
 
 [tool.setuptools.package-dir]
@@ -42,8 +43,9 @@ common = "src/common"
 meterlib = "src/meterlib"
 swdbg = "src/swdbg"
 project = "project"
+"project.ez315" = "project/ez315"
+"project.ez315.whitebox" = "project/ez315/whitebox"
 application = "application"
 "application.meter" = "application/meter"
 "application.services" = "application/services"
 "application.debug" = "application/debug"
-"application.services_debug" = "application/services_debug"

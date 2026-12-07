@@ -60,11 +60,11 @@ import time
 
 from common import runlog
 
-from application.services_debug import catalog
+from project.ez315.whitebox import catalog
 from meterlib.p698 import dar_reason
 from application import operations as app_ops, meter as app_clocks
 from application.meter import Meter
-from application.services_debug import commands            # 协议/动词层
+from project.ez315.whitebox import commands            # 协议/动词层
 from common.cli import guard_argv              # 入口参数守卫(机制, 不认表)
 from meterlib.transport import open_com         # 串口
 from swdbg import restore                # SWD 恢复(放行核心 + 清 FPB)

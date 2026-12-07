@@ -83,7 +83,7 @@ import tempfile
 # breakpoint.py / probe.py 各抄一份, 换一台电脑要满仓找。方向: swdbg → common.machspec。
 from common import runlog
 from common import machspec
-from common.probe_guard import ProbeBusyError, acquire
+from swdbg.probe_guard import ProbeBusyError, acquire
 from swdbg import probe_cmsis  # 只为 CMSIS-DAP 那一端的 backend 名
 from swdbg import probesel    # 「该用哪支探针」的唯一定义处(两端通吃)
 
@@ -637,7 +637,7 @@ def main(argv=None):
         return 1
     runlog.emit("text", channel='B')
     runlog.emit("text", "已恢复正常。建议接着跑一次串口冒烟确认:", channel='B')
-    runlog.emit("text", "    cd 帧收发基础 && python -m application.services_debug.catalog smoke", channel='B')
+    runlog.emit("text", "    cd 帧收发基础 && python -m project.ez315.whitebox.catalog smoke", channel='B')
     return 0
 
 

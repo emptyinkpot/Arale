@@ -39,7 +39,7 @@ Proxy 的属性每次访问现取。p698.default_address() 和 p645.table_addres
 没卡带时的分寸
 --------------
 没有装配环境时，`p698.default_address()` / `p645.table_address()` 明确抛出环境异常，
-**纯协议部分(CRC / 组帧 / 解析)照旧可用**; 而白盒监视(`application.services_debug.watch` 的 watch_vars / WatchBank)
+**纯协议部分(CRC / 组帧 / 解析)照旧可用**; 而白盒监视(`project.ez315.whitebox.watch` 的 watch_vars / WatchBank)
 无表即无意义, 就报清楚的 RuntimeError。**不静默降级**, 也不拿"没表"当借口把整层锁死。
 
 没装配时报什么

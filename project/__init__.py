@@ -1,7 +1,16 @@
 # -*- coding: utf-8 -*-
-"""工程环境从现有meta.json加载；协议定义和测试参数由各自库维护。"""
-from pathlib import Path
+"""多型号表项目入口，默认激活 ez315。"""
+import importlib
 from common import profile
+from project import ez315 as _default_model
 
-CURRENT = profile.load_json(Path(__file__).with_name('ez315_fm33a0610.meta.json'))
-profile.configure(CURRENT)
+CURRENT = _default_model.CURRENT  # 默认活动表配置
+
+
+def use(model_name):
+    """切换当前活动表型号并返回其 CURRENT 配置。"""
+    global CURRENT
+    mod = importlib.import_module(f'project.{model_name}')
+    CURRENT = mod.CURRENT
+    profile.configure(CURRENT)
+    return CURRENT

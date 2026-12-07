@@ -2,4 +2,4 @@
 
 __all__ = ["meter", "operations", "objects", "result", "energy", "freezes",
            "events", "rs485", "modules", "bluetooth", "plc", "services",
-           "debug", "services_debug"]
+           "debug"]

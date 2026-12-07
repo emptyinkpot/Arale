@@ -40,7 +40,7 @@ import sys
 from application import execution
 from project import CURRENT
 from swdbg.probe import Probe
-import application.services_debug.aa80_swd
+import project.ez315.whitebox.aa80_swd
 
 from common import runlog
 from swdbg import resolve as varresolve      # 变量名→地址: 全仓唯一那份解析器
@@ -64,7 +64,7 @@ def part_aa80_vs_swd(ctx):
         # ⚠ 字形不在这里拼 —— 与 `breakpoint.open_or_none` 的横幅同一件事(都是"这场会话什么样"),
         #   走同一个落笔处(2026-09-18 并)。
         runlog.emit('text', "   %s" % runlog.debug_line(runlog.DEBUG_SWD, pb.describe()), channel='B')
-        ctx.hold(*application.services_debug.aa80_swd.aa80_vs_swd_compare(
+        ctx.hold(*project.ez315.whitebox.aa80_swd.aa80_vs_swd_compare(
             ctx.ser, names, pb, stable=CURRENT.STABLE_VARS, resolve=varresolve.resolve),
             "AA80↔SWD 对照段")
 
@@ -72,7 +72,7 @@ def part_aa80_vs_swd(ctx):
 if __name__ == "__main__":
     raise SystemExit(execution.run_subitem(
         "AA80 ↔ SWD 两条观察通路逐字节对照",
-        application.services_debug.aa80_swd.aa80_vs_swd_criteria,
+        project.ez315.whitebox.aa80_swd.aa80_vs_swd_criteria,
         name="aa80_vs_swd",
         parts=[("AA80↔SWD 对照段", part_aa80_vs_swd)],
         allow=("--vars",), known=("--vars",),

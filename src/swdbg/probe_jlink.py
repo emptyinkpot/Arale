@@ -29,7 +29,7 @@ import atexit
 
 
 from common import runlog
-from common.probe_guard import acquire
+from swdbg.probe_guard import acquire
 from swdbg import jlink      # 探针解析(枚举+判据); 本模块不直接信卡带那个 SN 死值
 
 __all__ = ["JLinkProbeError", "BACKEND", "FROM_CARD", "list_probes", "diagnose_brief",

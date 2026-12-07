@@ -1,6 +1,6 @@
 """Application-facing GDB helpers.
 
-Parsing stays in ``common.gdbvalue`` because it is independent of a meter
+Parsing stays in ``swdbg.gdbvalue`` because it is independent of a meter
 service and can be reused by scripts and debug sessions.  Session lifecycle
 and target access stay in ``swdbg.breakpoint``.  This module gives application
 code one stable import path without reimplementing GDB/MI.
