@@ -27,7 +27,7 @@ while not os.path.isdir(os.path.join(_p, "src")) and os.path.dirname(_p) != _p:
 _ROOT = _p
 
 # 环境检查只读取配置和工具，不加载通信业务。
-_FORBIDDEN = ("meterlib", "swdbg", "discover", "project")
+_FORBIDDEN = ("meterlib", "swdbg", "project")
 
 
 from common import runlog

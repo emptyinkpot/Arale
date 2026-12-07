@@ -1,70 +1,49 @@
-# pyproject.toml —— 本仓的**项目声明**: 依赖清单 + 打包口径, 只有这一份。
-#
-# 为什么放在根、为什么用 TOML 而不是 .py:
-#   读它的**不是本仓的代码**, 是 pip / setuptools 这些外部工具。它们是别的语言写的, 不会 import
-#   你的 .py 去取值 —— 只会按固定格式解析这个文件。所以它必须是**声明式格式**(TOML), 位置必须是
-#   工具默认会找的那一处(仓根)。这也是各语言的通例: package.json / Cargo.toml / go.mod / pom.xml。
-#
-# 本文件声明软件依赖；白盒调试配置位于 application/debug/。
-# 项目依赖统一由本文件声明，白盒配置位于 application/debug/config.py。
-
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# 发行名(distribution name): pip list 里显示的那个, 与目录名无关, 也不参与 import。
 name = "mengxi-bench"
 version = "0.1.0"
-description = "蒙西表计白盒/黑盒测试台: 帧收发、调试器注入、交付册生成"
+description = "蒙西表计白盒/黑盒测试台：串口协议收发、蓝牙通信与 SWD/GDB 调试"
 readme = "README.md"
-# ≥3.11: `application/debug/environment.py` 用标准库 tomllib 读本文件。3.10 及以下没有 tomllib, 要读就得
-# 再引一个 tomli 并声明成条件依赖 —— 这台子跑 3.12, 不值当。要降版本时先看那条。
-requires-python = ">=3.11"
+requires-python = ">=3.11"  # application/debug/environment.py 使用标准库 tomllib
 
-# ---- 基础依赖: 不装就跑不起来的那几个 ----------------------------------------
 dependencies = [
-    "pyserial",       # 串口 —— meterlib/transport + meterlib 的 645/698 收发都走它
-    "pyelftools",     # 解 .out 的符号/DWARF —— 白盒断点的锚点全靠它
-    "openpyxl",       # 读写交付册 xlsx
-    "pyflakes",       # 静态检查工具(非运行时依赖)。2026-09-25 全仓搜索无引用点 —— 旧环境装过而
-                      # 声明里漏了, 按"装机时一并装上、别再漏"记在这里; 找到真正调用点后补注。
+    "pyserial",    # 串口收发（meterlib.transport）
+    "pyelftools",  # 解析 .out 符号与 DWARF（swdbg.elf）
 ]
 
-# ---- 可选依赖: 按"台上接了哪一端探针 / 要不要装工具链"挑着装 ------------------
-# 装法: pip install -e ".[jlink]"   /   pip install -e ".[jlink,cmsis-dap]"
 [project.optional-dependencies]
 bluetooth = [
-    "bleak==3.0.2",  # BLE扫描和GATT收发
-    "winrt-Windows.Devices.Bluetooth==3.2.1; sys_platform == 'win32'",  # 公开设备状态接口
-    "winrt-Windows.Devices.Enumeration==3.2.1; sys_platform == 'win32'",  # Just Works / PIN公开配对仪式
+    "bleak==3.0.2",  # BLE 扫描与 GATT 收发
+    "winrt-Windows.Devices.Bluetooth==3.2.1; sys_platform == 'win32'",    # Windows 蓝牙设备状态接口
+    "winrt-Windows.Devices.Enumeration==3.2.1; sys_platform == 'win32'",  # Windows 蓝牙配对接口
 ]
-jlink = ["pylink-square"]      # J-Link 端 SWD(经 SEGGER DLL); 没这支探针就不用装
-cmsis-dap = ["pyocd"]          # CMSIS-DAP 端 SWD(如 DAPLink); 没这支探针就不用装
-install = ["zstandard"]        # 只有 scripts/_install_gdb.py 解 MSYS2 包时才要
+jlink = ["pylink-square"]  # J-Link SWD 后端
+cmsis-dap = ["pyocd"]      # CMSIS-DAP SWD 后端
+install = ["zstandard"]    # scripts/_install_gdb.py 解压 MSYS2 包
 
-# ---- 源码布局: 七个顶层包, 四 src 三根 ---------------------------------------
-# 这台子的历史布局是"能 import 的顶层包分两处": src/ 下四个 + 仓根三个
-# (project/ application/)。
-# 下面的显式映射就是把这七个一起装出来 —— 装完以后满仓那七十多处
-# `while not os.path.isdir(os.path.join(_p, "src"))` 的路径引导样板就能删了。
 [tool.setuptools]
-packages = ["common", "discover", "meterlib", "swdbg", "project", "application", "application.meter", "application.services", "application.debug", "application.services_debug"]
+packages = [
+    "common",
+    "meterlib",
+    "swdbg",
+    "project",
+    "application",
+    "application.meter",
+    "application.services",
+    "application.debug",
+    "application.services_debug",
+]
 
 [tool.setuptools.package-dir]
-common      = "src/common"
-discover    = "src/discover"
-meterlib    = "src/meterlib"
-swdbg       = "src/swdbg"
-project     = "project"
+common = "src/common"
+meterlib = "src/meterlib"
+swdbg = "src/swdbg"
+project = "project"
 application = "application"
 "application.meter" = "application/meter"
 "application.services" = "application/services"
 "application.debug" = "application/debug"
 "application.services_debug" = "application/services_debug"
-
-# ⚠ scripts/ 有意**不装**: 那里全是"在仓里跑"的动作入口(_check_*.py / _init_meter.py /
-#   _probe_all.py / _restore_all.py / watch_runner.py), 不是库。装成包反而给了它一个
-#   稳定 API 的假象。(跑测试的 `_test_*.py` 住 `project/tests/` —— 那是普通目录不是包,
-#   由路径直接跑, 也不归这条管。)
-

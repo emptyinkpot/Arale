@@ -197,10 +197,6 @@
     "FRAMES_FILE": "ez315_fm33a0610.frames.json",
     "META_FILE": "ez315_fm33a0610.meta.json",
     "TESTS_DIR": "tests",
-    "KNOWLEDGE_DIR": "knowledge",
-    "MASTER_DOC": "knowledge/对表操作总纲.md",
-    "CASES_FILE": "knowledge/cases71.json",
-    "REPORTS_DIR": "knowledge/探测报告",
     "NOTES": [
       "结算日冻结记录写【外部存储】, 管理芯 RAM 无命名台账顶序号(经验总结 §15); 白盒证据看表钟变量.",
       "校时 Set 40000200 只认 →计量芯(AF=0x15); 管理芯同帧 Set 被拒 DAR=FF(负知识, 勿用).",
