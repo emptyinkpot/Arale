@@ -153,10 +153,11 @@ pip install -e ".[jlink,cmsis-dap,bluetooth]"
 ### 2. 实机运行命令
 
 ```powershell
-# 推荐：启动全屏交互控制台（默认停在 [3] 测试方案黑盒主力页，可切 [1] 引擎 / [2] 业务层）
+# 推荐：启动全屏交互控制台（默认停在 [3] 测试方案黑盒主力页，默认产生日志，按 l 开关日志）
 .\start.bat
 python start.py
-python start.py --once  # 单次打印引擎、业务层与方案总览
+python start.py --no-log  # 启动时默认关闭日志落盘（可在界面按 l 随时切回）
+python start.py --once    # 单次打印引擎、业务层与方案总览
 
 # 主力：纯串口 / BLE 黑盒采集（以 ez315 为例）
 python project/ez315/tests_com/_test_1_1_energy.py

@@ -399,6 +399,10 @@ def _base_dir():
     return p
 
 
+def _log_files_disabled():
+    return str(os.environ.get("RUNLOG_NO_FILE", "")).strip().lower() in ("1", "true", "yes", "on")
+
+
 def default_logdir():
     """日志夹 —— `log/<名>_<时刻>.log` 与同名的 `.jsonl` 都落这里。
 
@@ -530,19 +534,25 @@ def emit(kind, *values, channel, **fields):
             data = fields.pop("data")
             path = fields.pop("path", None)
             active = _ACTIVE_RUN.get()
-            if path is None and active is not None:
-                path = active.result_path
-            if not path:
-                raise ValueError("结果JSON需要path或在execute中启用result_json")
-            target = _write_json(data, path, default=fields.pop("default", None))
+            if _log_files_disabled() or (active is not None and active.no_file):
+                target = "(未落盘)"
+            else:
+                if path is None and active is not None:
+                    path = active.result_path
+                if not path:
+                    raise ValueError("结果JSON需要path或在execute中启用result_json")
+                target = _write_json(data, path, default=fields.pop("default", None))
             fields["path"] = target
         elif kind == "report":
             text = fields.pop("text")
             path = fields.pop("path", None)
             active = _ACTIVE_RUN.get()
-            if path is None and active is not None:
-                path = active.report_path
-            target = _write_text(text, path, encoding=fields.get("encoding", "utf-8"))
+            if _log_files_disabled() or (active is not None and active.no_file):
+                target = "(未落盘)"
+            else:
+                if path is None and active is not None:
+                    path = active.report_path
+                target = _write_text(text, path, encoding=fields.get("encoding", "utf-8"))
             fields["path"] = target
         _write_event(kind, channel=channel, **fields,
                      **({"rendered": rendered} if rendered is not None else {}))
@@ -657,13 +667,17 @@ class _RunLog:
                  event_json=True, event_jsonl=True, result_json=False, result_path=None,
                  report_path=None):
         self.name = name
+        self.no_file = _log_files_disabled()
         self.logdir = logdir or default_logdir()
         self.channels = {name: dict(route) for name, route in DEFAULT_CHANNELS.items()}
         for name, route in (channels or {}).items():
             self.channels[name].update(route)
-        self.text_log_enabled = any(route["text_log"] for route in self.channels.values())
-        self.event_json_enabled = bool(event_json)
-        self.event_jsonl_enabled = bool(event_jsonl)
+        if self.no_file:
+            for route in self.channels.values():
+                route["text_log"] = False
+        self.text_log_enabled = False if self.no_file else any(route["text_log"] for route in self.channels.values())
+        self.event_json_enabled = False if self.no_file else bool(event_json)
+        self.event_jsonl_enabled = False if self.no_file else bool(event_jsonl)
         self.report_path = report_path
         self.result_path = os.fspath(result_path) if result_path is not None else None
         if result_json and self.result_path is None:
@@ -706,34 +720,41 @@ class _RunLog:
         return format(str(self), spec)
 
     def __enter__(self):
-        os.makedirs(self.logdir, exist_ok=True)
-        now = datetime.datetime.now()
-        while True:
-            stem = os.path.join(self.logdir, "%s_%s_%s" % (
-                self.name, now.strftime("%Y%m%d_%H%M%S_%f"), uuid.uuid4().hex[:8]))
-            self.path = stem + ".log"
-            if any(os.path.exists(stem + suffix) for suffix, enabled in (
-                    (".log", self.text_log_enabled), (".jsonl", self.event_jsonl_enabled),
-                    (".log.json", self.event_json_enabled)) if enabled):
-                continue
-            try:
-                self._file = (open(self.path, "x", encoding="utf-8", errors="replace")
-                              if self.text_log_enabled else None)
-                break
-            except FileExistsError:
-                continue
-        if self._file is not None:
-            self._file.write("==== RUN %s @ %s | PID %d ====\n"
-                             % (self.name, now.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
-            self._file.flush()
-        self.event_path = os.path.splitext(self.path)[0] + ".jsonl"
-        self.event_json_path = os.path.splitext(self.path)[0] + ".log.json"
-        if self.event_json_enabled or self.event_jsonl_enabled:
-            self._ev = _bind_events(
-                self.event_path if self.event_jsonl_enabled else None, stamp=stamp,
-                json_path=self.event_json_path if self.event_json_enabled else None)
-        if self.result_path == "":
-            self.result_path = os.path.splitext(self.path)[0] + ".json"
+        if self.no_file:
+            self._file = None
+            self.path = "(未落盘)"
+            self.event_path = None
+            self.event_json_path = None
+            self.result_path = None
+        else:
+            os.makedirs(self.logdir, exist_ok=True)
+            now = datetime.datetime.now()
+            while True:
+                stem = os.path.join(self.logdir, "%s_%s_%s" % (
+                    self.name, now.strftime("%Y%m%d_%H%M%S_%f"), uuid.uuid4().hex[:8]))
+                self.path = stem + ".log"
+                if any(os.path.exists(stem + suffix) for suffix, enabled in (
+                        (".log", self.text_log_enabled), (".jsonl", self.event_jsonl_enabled),
+                        (".log.json", self.event_json_enabled)) if enabled):
+                    continue
+                try:
+                    self._file = (open(self.path, "x", encoding="utf-8", errors="replace")
+                                  if self.text_log_enabled else None)
+                    break
+                except FileExistsError:
+                    continue
+            if self._file is not None:
+                self._file.write("==== RUN %s @ %s | PID %d ====\n"
+                                 % (self.name, now.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
+                self._file.flush()
+            self.event_path = os.path.splitext(self.path)[0] + ".jsonl"
+            self.event_json_path = os.path.splitext(self.path)[0] + ".log.json"
+            if self.event_json_enabled or self.event_jsonl_enabled:
+                self._ev = _bind_events(
+                    self.event_path if self.event_jsonl_enabled else None, stamp=stamp,
+                    json_path=self.event_json_path if self.event_json_enabled else None)
+            if self.result_path == "":
+                self.result_path = os.path.splitext(self.path)[0] + ".json"
         self._active_token = _ACTIVE_RUN.set(self)
         ensure_utf8_stdout()
         self._real, self._real_err = sys.stdout, sys.stderr
@@ -1186,7 +1207,7 @@ def record(code=None, subsystem=None, exc=None, text=None, tried=None,
         if next_step:
             fields["next_step"] = str(next_step)
         emit("fault", **fields, channel='A')
-        if _event_session() is None:  # 规矩 ③
+        if _event_session() is None and not _log_files_disabled():  # 规矩 ③
             emit("text", message="!! 故障(未入账: 没有事件文件) %s" % _brief(code, fields.get("text")),
                         stream="stderr", channel='A')
         return _brief(code, fields.get("text"))

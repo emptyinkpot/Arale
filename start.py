@@ -419,9 +419,10 @@ def scan_workspace() -> WorkspaceCatalog:
 
 
 class StartApp:
-    def __init__(self, catalog: WorkspaceCatalog):
+    def __init__(self, catalog: WorkspaceCatalog, save_log: bool = True):
         self.catalog = catalog
         self.view = "plans"  # "engines" | "apps" | "plans"
+        self.save_log = save_log  # 默认产生日志，按 l 切换
         self.engine_rows: List[Tuple[str, Optional[ModuleInfo]]] = []
         self.engine_idx = 0
         self.app_filter_idx = 0
@@ -515,6 +516,8 @@ class StartApp:
         left = Text("⚡ 帧收发基础 · start 控制台   ", style="bold bright_cyan")
         left.append("型号: ", style="dim")
         left.append(m_txt, style="bold bright_green")
+        left.append("   日志: ", style="dim")
+        left.append("产生" if self.save_log else "不产生", style="bold bright_green" if self.save_log else "bold bright_yellow")
         left.append(f"   扫描: {self.catalog.scanned_at}", style="dim")
         grid = Table.grid(expand=True)
         grid.add_column(ratio=1)
@@ -557,6 +560,8 @@ class StartApp:
             hints.append(" 黑盒/白盒/运维 · ", style="dim")
             hints.append("m", style="bold yellow")
             hints.append(" 切型号 · ", style="dim")
+            hints.append("l", style="bold yellow")
+            hints.append(f" 日志:{'开' if self.save_log else '关'} · ", style="dim")
             hints.append("f", style="bold yellow")
             hints.append(" 筛选 · ", style="dim")
             hints.append("1/2/3", style="bold cyan")
@@ -717,10 +722,17 @@ class StartApp:
 
         chip_str = ", ".join(f"{k}=0x{v:02X}" for k, v in model.chips.items()) if model else "-"
         cmd_preview = "python " + (f"-m {plan.name}" if "-m" in plan.cmd else plan.rel_path)
+        log_mode = Text(
+            "日志落盘: 开启（默认产生 .log / .json / .jsonl，按 l 关闭）"
+            if self.save_log
+            else "日志落盘: 关闭（RUNLOG_NO_FILE=1，仅终端输出不写日志文件，按 l 开启）",
+            style="green" if self.save_log else "bright_yellow",
+        )
         body = Group(
             Text(plan.title, style="bold bright_green"),
             Text(f"路径: {plan.rel_path} ({plan.lines} 行)", style="dim"),
             Text(f"命令: {cmd_preview}", style="bright_cyan"),
+            log_mode,
             run_info,
             Text(""),
             Text("当前表项目信息:", style="bold yellow"),
@@ -766,11 +778,21 @@ def _read_key() -> Optional[str]:
     return ch
 
 
-def _run_plan_foreground(console: Console, plan: PlanInfo, ask_args: bool) -> Tuple[int, float]:
+def _child_env(save_log: bool) -> Dict[str, str]:
+    env = os.environ.copy()
+    if save_log:
+        env.pop("RUNLOG_NO_FILE", None)
+    else:
+        env["RUNLOG_NO_FILE"] = "1"
+    return env
+
+
+def _run_plan_foreground(console: Console, plan: PlanInfo, ask_args: bool, save_log: bool) -> Tuple[int, float]:
     extra: List[str] = []
     console.clear()
+    log_tag = "[green]产生日志[/]" if save_log else "[yellow]不产生日志 (RUNLOG_NO_FILE=1)[/]"
     console.print(Panel(
-        f"[bold bright_green]{plan.title}[/]\n[dim]{plan.rel_path}[/]",
+        f"[bold bright_green]{plan.title}[/]\n[dim]{plan.rel_path}[/]  |  {log_tag}",
         title="启动测试方案",
         border_style="green",
     ))
@@ -789,7 +811,7 @@ def _run_plan_foreground(console: Console, plan: PlanInfo, ask_args: bool) -> Tu
     console.print(f"[dim]执行命令: {' '.join(cmd)}[/]\n")
     started = time.monotonic()
     try:
-        proc = subprocess.run(cmd, cwd=str(ROOT))
+        proc = subprocess.run(cmd, cwd=str(ROOT), env=_child_env(save_log))
         rc = proc.returncode
     except KeyboardInterrupt:
         rc = 130
@@ -809,15 +831,17 @@ def _run_plan_foreground(console: Console, plan: PlanInfo, ask_args: bool) -> Tu
     return rc, elapsed
 
 
-def _launch_plan_new_window(plan: PlanInfo) -> None:
+def _launch_plan_new_window(plan: PlanInfo, save_log: bool) -> None:
     cmd_str = subprocess.list2cmdline(plan.cmd)
+    env = _child_env(save_log)
     if os.name == "nt":
         subprocess.Popen(
             ["cmd", "/k", f"chcp 65001 >nul & cd /d \"{ROOT}\" & {cmd_str}"],
+            env=env,
             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
         )
     else:
-        subprocess.Popen(plan.cmd, cwd=str(ROOT))
+        subprocess.Popen(plan.cmd, cwd=str(ROOT), env=env)
 
 
 def _print_once(console: Console, catalog: WorkspaceCatalog) -> int:
@@ -849,6 +873,7 @@ def _print_once(console: Console, catalog: WorkspaceCatalog) -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="帧收发基础全屏 TUI 控制台 (start)")
     parser.add_argument("--once", action="store_true", help="单次打印引擎、业务层与方案总览后退出")
+    parser.add_argument("--no-log", action="store_true", help="启动时默认关闭测试方案日志落盘（默认开启）")
     args = parser.parse_args(argv)
 
     console = Console()
@@ -856,7 +881,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.once:
         return _print_once(console, catalog)
 
-    app = StartApp(catalog)
+    app = StartApp(catalog, save_log=not args.no_log)
     pending_action: Optional[Tuple[str, Optional[PlanInfo]]] = None
 
     while True:
@@ -891,6 +916,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         app.catalog = scan_workspace()
                         app._rebuild_engine_rows()
                         app.status, need_redraw = f"已重新扫描 ({app.catalog.scanned_at})", True
+                    elif low == "l":
+                        app.save_log = not app.save_log
+                        app.status = "已开启日志落盘（默认）" if app.save_log else "已关闭日志落盘（仅终端显示）"
+                        need_redraw = True
                     elif low == "e" and app.view == "apps":
                         app.app_filter_idx = (app.app_filter_idx + 1) % len(app.app_filters)
                         app.app_idx = 0
@@ -932,7 +961,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         plans = app.visible_plans()
                         if plans:
                             plan = plans[app.plan_idx]
-                            _launch_plan_new_window(plan)
+                            _launch_plan_new_window(plan, app.save_log)
                             app.status, need_redraw = f"已在新窗口启动: {plan.name}", True
                     key = _read_key()
 
@@ -959,7 +988,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             app.plan_idx = 0
             app.status = f"筛选: '{kw}'" if kw else "已清空筛选"
         elif action in ("run", "run_args") and target is not None:
-            rc, elapsed = _run_plan_foreground(console, target, ask_args=(action == "run_args"))
+            rc, elapsed = _run_plan_foreground(console, target, ask_args=(action == "run_args"), save_log=app.save_log)
             app.last_runs[target.rel_path] = (rc, elapsed, datetime.now().strftime("%H:%M"))
             app.catalog = scan_workspace()
             app._rebuild_engine_rows()
