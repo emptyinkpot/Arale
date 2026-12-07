@@ -42,6 +42,8 @@
 
 ```text
 帧收发基础/
+├── start.bat                              双击启动全屏 TUI 控制台（同款 Rich 备用屏）
+├── start.py                               控制台主程序：查看引擎、下属业务层与多型号测试方案并一键启动
 ├── README.md                              本文件：架构与入口总览
 ├── GEMINI.md                              Gemini / Antigravity 工程规则与自动推送规范
 ├── CLAUDE.md                              Claude 工程规则与自动推送规范
@@ -151,6 +153,11 @@ pip install -e ".[jlink,cmsis-dap,bluetooth]"
 ### 2. 实机运行命令
 
 ```powershell
+# 推荐：启动全屏交互控制台（默认停在 [3] 测试方案黑盒主力页，可切 [1] 引擎 / [2] 业务层）
+.\start.bat
+python start.py
+python start.py --once  # 单次打印引擎、业务层与方案总览
+
 # 主力：纯串口 / BLE 黑盒采集（以 ez315 为例）
 python project/ez315/tests_com/_test_1_1_energy.py
 python project/ez315/tests_com/_test_7_2_plc.py --help

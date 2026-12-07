@@ -12,6 +12,7 @@ requires-python = ">=3.11"  # application/debug/environment.py 使用标准库 t
 dependencies = [
     "pyserial",    # 串口收发（meterlib.transport）
     "pyelftools",  # 解析 .out 符号与 DWARF（swdbg.elf）
+    "rich",        # 全屏 TUI 控制台（start.py）
 ]
 
 [project.optional-dependencies]
