@@ -46,9 +46,10 @@ Arale/
 ├── start_tui.bat                          双击启动全屏 TUI 备用控制台（Rich 备用屏）
 ├── start.py                               TUI 备用控制台入口（复用 ui/core.py）
 ├── ui/                                    控制台共用核与 GUI 前端
+│   ├── blueprints.py                      26 项黑盒实验步骤蓝图与预留格式化数据表引擎
 │   ├── core.py                            工作区扫描、电表连接/热插拔监测、单串口任务调度与遥测解析
 │   ├── gui_server.py                      纯标准库本地 HTTP + SSE 服务（自动弹出独立桌面窗口）
-│   └── index.html                         浅色清爽实验室风前端（支持右上角一键深浅切换）
+│   └── index.html                         浅色清爽实验室风前端（步骤蓝图预览、实时填表与深浅切换）
 ├── README.md                              本文件：架构与入口总览
 ├── GEMINI.md                              Gemini / Antigravity 工程规则与自动推送规范
 ├── CLAUDE.md                              Claude 工程规则与自动推送规范

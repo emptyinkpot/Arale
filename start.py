@@ -407,8 +407,6 @@ class StartApp:
 
         steps: List[FlowStep] = snap["steps"]
         avail = max(3, flow_h - 2)
-        if state == "running":
-            avail = max(2, avail - 2)
         max_steps = max(2, (avail + 1) // 2)
         if len(steps) > max_steps:
             max_steps = max(2, (avail - 1 + 1) // 2)
@@ -417,10 +415,17 @@ class StartApp:
         if len(steps) > len(vis_steps):
             flow_lines.append(Text(f"  ⋮ 已折叠前 {len(steps) - len(vis_steps)} 步", style="dim"))
         for idx, st in enumerate(vis_steps):
-            icon, icon_style = {"ok": ("✔", "bold bright_green"), "running": ("▶", "bold bright_yellow"), "fail": ("✖", "bold bright_red")}.get(st.status, ("○", "dim"))
+            icon, icon_style = {
+                "ok": ("✔", "bold bright_green"),
+                "running": ("▶", "bold bright_yellow"),
+                "fail": ("✖", "bold bright_red"),
+                "pending": ("○", "dim"),
+                "skipped": ("–", "dim"),
+            }.get(st.status, ("○", "dim"))
             ln = Text()
             ln.append(f" {icon} ", style=icon_style)
-            ln.append(st.title, style="bold bright_white" if st.status == "running" else ("bold red" if st.status == "fail" else "white"))
+            title_st = "bold bright_white" if st.status == "running" else ("bold red" if st.status == "fail" else ("dim" if st.status in ("pending", "skipped") else "white"))
+            ln.append(st.title, style=title_st)
             if st.count > 1:
                 ln.append(f" ×{st.count}", style="dim cyan")
             if st.detail:
@@ -430,10 +435,8 @@ class StartApp:
             flow_lines.append(ln)
             if idx < len(vis_steps) - 1:
                 flow_lines.append(Text(" │", style="dim cyan"))
-        if state == "running":
-            flow_lines.append(Text(" │", style="dim"))
-            flow_lines.append(Text(" ○ 后续步骤 / 收尾等待中...", style="dim"))
-        flow_panel = Panel(Group(*flow_lines), title=f"步骤流程图 ({len(steps)} 步)", box=box.ROUNDED, border_style="cyan", padding=(0, 1))
+        step_done = snap.get("step_done", sum(1 for s in steps if s.status in ("ok", "fail")))
+        flow_panel = Panel(Group(*flow_lines), title=f"步骤流程图 ({step_done}/{len(steps)} 步)", box=box.ROUNDED, border_style="cyan", padding=(0, 1))
 
         view_key, _ = self.data_views[self.data_view_idx]
         dtab = Text()
@@ -566,6 +569,9 @@ class StartApp:
             Text(f"依赖业务层 ({len(plan.apps)}):", style="bold magenta"),
             Text("  " + (", ".join(a.replace("application.", "") for a in plan.apps[:10]) or "(直接调用引擎/白盒)"), style="white"),
             Text(f"涉及引擎: {', '.join(plan.engines) or '-'}", style="dim"),
+            Text(""),
+            Text(f"预定义步骤 ({len((plan.blueprint or {}).get('steps') or [])}):", style="bold green"),
+            Text("  " + " → ".join(s["title"] for s in ((plan.blueprint or {}).get("steps") or [])[:8]), style="bright_white"),
         )
         return left, Panel(body, title="选中测试方案详情（Enter 另开黑窗运行 / a 带参运行）", box=box.ROUNDED, border_style="bright_blue")
 

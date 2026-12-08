@@ -15,6 +15,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from ui.blueprints import SheetTracker, build_plan_blueprint
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "src"
 
@@ -356,6 +358,7 @@ class PlanInfo:
     engines: List[str] = field(default_factory=list)
     last_log: str = "-"
     log_dir: Optional[Path] = None
+    blueprint: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -589,9 +592,16 @@ class LiveRunSession:
         self.rx_count = 0
         self.error_msg = ""
         init_title = "启动黑窗测试" if open_console else "启动测试进程"
-        self.steps: List[FlowStep] = [
-            FlowStep(key="init", title=init_title, status="running", detail=plan.name, started=self.started_mono)
-        ]
+        bp = plan.blueprint if plan.blueprint else build_plan_blueprint(plan.name, plan.path)
+        self.sheet = SheetTracker(bp)
+        self.steps: List[FlowStep] = []
+        for idx, pst in enumerate(self.sheet.planned_steps):
+            if idx == 0 and pst["key"] == "init":
+                self.steps.append(FlowStep(key="init", title=init_title, status="running", detail=plan.name, started=self.started_mono, count=1))
+            else:
+                self.steps.append(FlowStep(key=pst["key"], title=pst["title"], status="pending", detail=pst.get("detail") or "", started=0.0, elapsed=None, count=0))
+        if not self.steps:
+            self.steps.append(FlowStep(key="init", title=init_title, status="running", detail=plan.name, started=self.started_mono, count=1))
         self.data_rows: List[DataRow] = []
         self.frame_rows: List[FrameRow] = []
         self.event_rows: List[EventRow] = []
@@ -791,8 +801,18 @@ class LiveRunSession:
                 for st in self.steps:
                     if st.status == "running":
                         st.status = "fail"
-                        st.elapsed = round(now - st.started, 2)
-                self.steps.append(FlowStep(key="stopped", title="用户手动终止", status="fail", detail="已释放串口", started=now, elapsed=0.0))
+                        st.elapsed = round(now - st.started, 2) if st.started else 0.0
+                    elif st.status == "pending" and st.key != "done":
+                        st.status = "skipped"
+                done_st = next((s for s in self.steps if s.key == "done"), None)
+                if done_st is not None:
+                    done_st.title = "用户手动终止"
+                    done_st.status = "fail"
+                    done_st.detail = "已释放串口"
+                    done_st.elapsed = 0.0
+                    done_st.count = 1
+                else:
+                    self.steps.append(FlowStep(key="stopped", title="用户手动终止", status="fail", detail="已释放串口", started=now, elapsed=0.0))
                 self._append_event_locked(datetime.now().strftime("%H:%M:%S"), "STOP", "已手动终止测试进程", "bold red")
                 self._append_output_locked("!! 已手动终止测试进程并释放串口")
                 self.seq += 1
@@ -809,40 +829,84 @@ class LiveRunSession:
         for st in self.steps:
             if st.status == "running":
                 st.status = "ok" if ok else "fail"
-                st.elapsed = round(self.ended_mono - st.started, 2)
-        self.steps.append(FlowStep(
-            key="done",
-            title="执行完成" if ok else f"异常结束 (exit={rc})",
-            status="ok" if ok else "fail",
-            detail=f"总耗时 {elapsed:.1f}s · TX {self.tx_count} / RX {self.rx_count}",
-            started=self.ended_mono,
-            elapsed=0.0,
-        ))
+                st.elapsed = round(self.ended_mono - st.started, 2) if st.started else 0.0
+            elif st.status == "pending" and st.key != "done":
+                st.status = "skipped"
+        done_title = "执行完成" if ok else f"异常结束 (exit={rc})"
+        done_detail = f"总耗时 {elapsed:.1f}s · TX {self.tx_count} / RX {self.rx_count}"
+        done_st = next((s for s in self.steps if s.key == "done"), None)
+        if done_st is not None:
+            done_st.title = done_title
+            done_st.status = "ok" if ok else "fail"
+            done_st.detail = done_detail
+            done_st.started = self.ended_mono
+            done_st.elapsed = 0.0
+            done_st.count = 1
+        else:
+            self.steps.append(FlowStep(
+                key="done",
+                title=done_title,
+                status="ok" if ok else "fail",
+                detail=done_detail,
+                started=self.ended_mono,
+                elapsed=0.0,
+            ))
         self.seq += 1
 
     def _step_locked(self, key: str, title: str, detail: str = "", status: str = "running", elapsed: Optional[float] = None) -> None:
         now = time.monotonic()
-        if self.steps and self.steps[-1].key == key:
-            cur = self.steps[-1]
-            cur.title = title
+        self.sheet.on_step(title, detail, status, self.seq + 1)
+        planned_key = self.sheet.match_planned_key(key, title)
+        target_key = planned_key or key
+
+        target_idx: Optional[int] = None
+        for idx, st in enumerate(self.steps):
+            if st.key == target_key:
+                target_idx = idx
+                break
+
+        if target_idx is not None:
+            cur = self.steps[target_idx]
+            for j, st in enumerate(self.steps):
+                if j != target_idx and st.status == "running":
+                    st.status = "ok"
+                    if st.elapsed is None:
+                        st.elapsed = round(now - st.started, 2) if st.started else 0.0
+            was_pending = cur.status == "pending"
+            if was_pending:
+                cur.started = now
+                cur.count = 1
+            elif not (cur.status == "running" and status in ("ok", "fail")):
+                cur.count += 1
+            if not planned_key:
+                cur.title = title
             if detail:
                 cur.detail = detail
-            if not (cur.status == "running" and status in ("ok", "fail")):
-                cur.count += 1
             cur.status = status
-            cur.elapsed = elapsed if elapsed is not None else round(now - cur.started, 2)
+            if elapsed is not None:
+                cur.elapsed = elapsed
+            elif status in ("ok", "fail"):
+                cur.elapsed = round(now - cur.started, 2) if cur.started else 0.0
             return
+
         for st in self.steps:
             if st.status == "running":
                 st.status = "ok"
                 if st.elapsed is None:
-                    st.elapsed = round(now - st.started, 2)
-        self.steps.append(FlowStep(key=key, title=title, status=status, detail=detail, started=now, elapsed=elapsed))
-        if len(self.steps) > 40:
-            self.steps = self.steps[-40:]
+                    st.elapsed = round(now - st.started, 2) if st.started else 0.0
+        new_step = FlowStep(key=key, title=title, status=status, detail=detail, started=now, elapsed=elapsed)
+        insert_at = len(self.steps)
+        for idx, st in enumerate(self.steps):
+            if st.status == "pending" and st.key in ("restore", "exit_factory", "done"):
+                insert_at = idx
+                break
+        self.steps.insert(insert_at, new_step)
+        if len(self.steps) > 48:
+            self.steps = self.steps[-48:]
 
     def _append_data_locked(self, row: DataRow) -> None:
         self.data_rows.append(row)
+        self.sheet.on_data_row(row, self.seq + 1)
         if len(self.data_rows) > 500:
             self.data_rows = self.data_rows[-500:]
 
@@ -1353,6 +1417,7 @@ class LiveRunSession:
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
+            done_n = sum(1 for s in self.steps if s.status in ("ok", "fail"))
             return {
                 "plan_rel": self.plan.rel_path,
                 "plan_name": self.plan.name,
@@ -1371,6 +1436,9 @@ class LiveRunSession:
                 "rx_count": self.rx_count,
                 "error_msg": self.error_msg,
                 "steps": list(self.steps),
+                "step_done": done_n,
+                "step_total": len(self.steps),
+                "tables": self.sheet.tables_dict(),
                 "data_rows": list(self.data_rows),
                 "frame_rows": list(self.frame_rows),
                 "event_rows": list(self.event_rows),
@@ -1717,6 +1785,7 @@ def scan_workspace() -> WorkspaceCatalog:
                         engines=[e for e in ENGINE_ORDER if e in used_engs],
                         last_log=_latest_log_time(log_dir, p.stem),
                         log_dir=log_dir,
+                        blueprint=build_plan_blueprint(p.name, p),
                     )
                     if kind == "tests_com":
                         model.plans_com.append(plan)
@@ -1751,6 +1820,7 @@ def scan_workspace() -> WorkspaceCatalog:
                 apps=used_apps,
                 engines=[e for e in ENGINE_ORDER if e in used_engs],
                 log_dir=ROOT / "log",
+                blueprint=build_plan_blueprint(p.name, p),
             ))
     env_mod = ROOT / "application" / "debug" / "environment.py"
     if env_mod.is_file():
@@ -1766,6 +1836,7 @@ def scan_workspace() -> WorkspaceCatalog:
             lines=env_mod.read_text(encoding="utf-8-sig", errors="replace").count("\n") + 1,
             apps=["application.debug.environment"],
             engines=["common"],
+            blueprint=build_plan_blueprint("application.debug.environment", env_mod),
         ))
 
     for eng, mods in engines.items():
@@ -1813,6 +1884,7 @@ def catalog_to_dict(catalog: WorkspaceCatalog) -> Dict[str, Any]:
             "apps": list(p.apps),
             "engines": list(p.engines),
             "last_log": p.last_log,
+            "blueprint": p.blueprint,
         }
 
     return {
