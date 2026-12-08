@@ -150,6 +150,7 @@ def main(argv=None):
     parser.add_argument('--read-only', action='store_true', help='只采集当前配置，不执行五档配置写入')
     parser.add_argument('--wiring', choices=('interactive', 'current'), default='interactive',
                         help='默认正接采集后等待回车再采集反接；current只记录当前接线')
+    parser.add_argument('--no-probe', action='store_true', help='跳过打开串口前的自动探活')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
     if args.rounds < 1 or args.timeout <= 0 or args.baud <= 0:
@@ -168,7 +169,7 @@ def main(argv=None):
             power_on=dict(executed=False, t0=None, reason='无电表供电控制和上电完成触发工具，未采集上电3秒'),
             electrical=dict(executed=False, reason='未采集耐压、电气隔离和失效保护')))
     data['arguments']['output'] = str(output)
-    meter = Meter(port=args.port, baud=args.baud, probe=False)
+    meter = Meter(port=args.port, baud=args.baud, probe=not args.no_probe)
     error = None
     factory_attempted = False
     with runlog.execute('7_3_rs485', logdir=str(output.parent),
@@ -180,16 +181,19 @@ def main(argv=None):
             data['open_seconds'] = time.monotonic() - start
             data['serial'] = capture(lambda: transport.serial_settings(meter.ser))
             data['actual_port'] = getattr(meter.ser, 'port', None)
+            runlog.step('打开采集串口', f"{data['actual_port'] or '-'} @ {args.baud}bps", status='ok')
             factory_attempted = True  # 命令可能已生效但应答丢失，收尾仍尝试退出。
             data['factory_enter'] = record(data, output, '采集准备', '进入厂内模式',
                 capture(lambda: meter.enter_factory(timeout=args.timeout)))
             if (not data['factory_enter']['ok'] or app_ops.failed(data['factory_enter']['data'])
                     or data['factory_enter']['data']['decoded'] is not True):
                 raise RuntimeError('进入厂内模式未得到确认，停止后续采集，实际异常已保存')
+            runlog.step('读取 RS485 原配置与基准采集', f'端口 {args.port_index}')
             data['ports'] = record(data, output, '原配置', '读取全部RS485端口',
                 rs485.read_ports(meter, timeout=args.timeout, quiet=True))
             baseline = data['port'] = read_port(meter, args, data, output, '原配置')
             collect(meter, args, data, output, '正接' if args.wiring == 'interactive' else '当前接线')
+            runlog.step('读取 RS485 原配置与基准采集', f'{args.rounds} 轮基准采集完成', status='ok')
             original = baseline['decoded']
             reason = None
             if args.read_only:
@@ -202,6 +206,7 @@ def main(argv=None):
                 reason = '所选端口配置速率与当前电脑速率不同，未发送配置命令'
             if reason:
                 data['speed_collection'] = dict(executed=False, reason=reason)
+                runlog.step('五档速率切换采集', f'跳过: {reason}', status='ok')
                 runlog.emit("text", reason, flush=True, channel='B')
             else:
                 data['speed_collection'] = dict(executed=True)
@@ -210,17 +215,24 @@ def main(argv=None):
                         target = dict(original, comdcb=(enum, *original['comdcb'][1:]))
                         requested = p.COMDCB_BAUD_RATES[enum]
                         phase = f'请求{requested}bps后'
+                        runlog.step('五档速率切换采集', f'切换至 {requested}bps')
                         configure(meter, target, args, data, output, phase)
                         collect(meter, args, data, output, phase, requested_baudrate=requested)
+                    runlog.step('五档速率切换采集', '5 档波特率采集完成', status='ok')
                 finally:
+                    runlog.step('恢复 RS485 原波特率', f'{args.baud}bps')
                     try:
                         restore(meter, original, args, data, output)
                     finally:
                         local_baud(meter, args.baud, data, output, '恢复电脑原速率')
+                    runlog.step('恢复 RS485 原波特率', f'已恢复 {args.baud}bps', status='ok')
             if args.wiring == 'interactive':
+                runlog.step('等待人工换线反接', '正接完成，等待回车确认')
                 wait_for_reverse(data, output)
+                runlog.step('反接通信采集', f'{args.rounds} 轮')
                 data['reverse_port'] = read_port(meter, args, data, output, '反接')
                 collect(meter, args, data, output, '反接')
+                runlog.step('反接通信采集', '反接采集完成', status='ok')
             else:
                 data['wiring_wait'] = dict(resumed=False, reason='已选择只采集当前接线')
         except (Exception, KeyboardInterrupt) as exc:

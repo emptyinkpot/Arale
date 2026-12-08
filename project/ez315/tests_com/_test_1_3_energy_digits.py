@@ -71,6 +71,7 @@ def collect_freezes(meter):
     """按调用方指定的固定时刻配置、拨钟并采集；不根据表钟或历史选时。"""
     results, steps = [], []
     for name, subclass in MANAGEMENT_FREEZES:
+        runlog.step(f'冻结精度采集: {name}', f'50{subclass:02X}0200')
         saved = None
         local = []
         item = dict(name=name, subclass=subclass, collection=None, restore=None, error=None)
@@ -159,11 +160,14 @@ def collect_freezes(meter):
                 local.extend(item['restore']['steps'])
             steps.extend(local)
             results.append(item)
+            ok_item = item['error'] is None and not (item['collection'] and item['collection'].get('stopped'))
+            runlog.step(f'冻结精度采集: {name}', item['error']['message'] if item['error'] else '完成', status='ok' if ok_item else 'fail')
             runlog.emit("text", '冻结采集证据：', item, flush=True, channel='B')
     return app_ops.collection(results, steps)
 
 
 def main():
+    had_error = False
     with Meter() as meter:
         state = None
         try:
@@ -172,20 +176,32 @@ def main():
             if not entered:
                 raise RuntimeError('未确认进入厂内模式，停止后续修改')
             state = app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=('计量芯',))))["data"]
+            runlog.step('读取 11 类冻结原关联配置', f'共 {len(MANAGEMENT_FREEZES)} 类')
             for name, sub in MANAGEMENT_FREEZES:
                 try:
                     runlog.emit("text", '冻结原关联配置：', name, app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, sub))), flush=True, channel='B')
                 except (ValueError, TimeoutError) as exc:
+                    had_error = True
                     runlog.emit("text", '冻结配置读取异常：', name, str(exc), flush=True, channel='B')
+            runlog.step('读取 11 类冻结原关联配置', '完成', status='ok')
+            runlog.step('读取双芯 6 位高精度电量与脉冲常数', f'{len(ENERGY)} 类电量')
             digit_values(meter)
             pulses = app_ops.value_map(app_flows.observe(app_ops.read_values(meter, ('41090200', '410A0200'))))
             runlog.emit("text", '脉冲常数：', pulses, flush=True, channel='B')
+            runlog.step('读取双芯 6 位高精度电量与脉冲常数', '完成', status='ok')
             try:
+                runlog.step('分钟冻结边界精度比对', str(MINUTE_DIGITS_TARGET))
                 frozen_digits(meter)
+                runlog.step('分钟冻结边界精度比对', '完成', status='ok')
             except (ValueError, TimeoutError, RuntimeError) as exc:
+                had_error = True
+                runlog.step('分钟冻结边界精度比对', str(exc), status='fail')
                 runlog.emit("text", '分钟冻结采集异常：', str(exc), flush=True, channel='B')
-            app_flows.observe(collect_freezes(meter))
+            res = app_flows.observe(collect_freezes(meter))
+            if any(item.get('error') for item in (res.get('data') or [])):
+                had_error = True
         except (ValueError, TimeoutError, RuntimeError) as exc:
+            had_error = True
             runlog.emit("text", '采集异常：', type(exc).__name__, str(exc), flush=True, channel='B')
         finally:
             try:
@@ -194,6 +210,7 @@ def main():
                         runlog.emit("text", '恢复回读：', row, flush=True, channel='B')
             finally:
                 runlog.emit("text", '退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True, channel='B')
+    return 1 if had_error else 0
 
 
 def _run(log):

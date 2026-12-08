@@ -95,6 +95,7 @@ def main(argv=None):
     parser.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT)
     parser.add_argument('--report-seconds', type=float, default=DEFAULT_REPORT_SECONDS,
                         help='默认监听30秒并确认上报；0跳过观察窗口')
+    parser.add_argument('--no-probe', action='store_true', help='跳过打开串口前的自动探活')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
     if args.timeout <= 0 or args.baud <= 0 or args.rounds < 1 or args.report_seconds < 0:
@@ -114,7 +115,7 @@ def main(argv=None):
         spi=dict(executed=False, reason='未接入SPI波形、速率及256点采样观测工具'),
         raw_ad=dict(executed=False, reason='未采集原始AD及归一化系数')))
     data['arguments']['output'] = str(output)
-    meter = Meter(port=args.port, baud=args.baud, probe=False)
+    meter = Meter(port=args.port, baud=args.baud, probe=not args.no_probe)
     error, factory_attempted = None, False
     with runlog.execute('7_4_modules', logdir=str(output.parent),
                     result_json=True, result_path=output) as log_path:
@@ -125,12 +126,14 @@ def main(argv=None):
             data['open_seconds'] = time.monotonic() - start
             data['serial'] = capture(lambda: transport.serial_settings(meter.ser))
             data['actual_port'] = getattr(meter.ser, 'port', None)
+            runlog.step('打开采集串口', f"{data['actual_port'] or '-'} @ {args.baud}bps", status='ok')
             factory_attempted = True  # 应答丢失也可能已经进厂，收尾仍尝试退出。
             data['factory_enter'] = record(data, output, '准备', '进入厂内模式',
                 capture(lambda: meter.enter_factory(timeout=args.timeout)))
             if (not data['factory_enter']['ok'] or app_ops.failed(data['factory_enter']['data'])
                     or data['factory_enter']['data']['decoded'] is not True):
                 raise RuntimeError('进入厂内模式未得到确认，停止后续采集')
+            runlog.step('读取通信地址与模组列表', '管理芯 0/1 及扩展目标')
             address = data['communication_address'] = record(data, output, '准备', '读取通信地址',
                 operation(meter, 'read', objects.OAD_COMMUNICATION_ADDRESS,
                           chip=meter.logical_address(0), timeout=args.timeout, quiet=True))
@@ -144,10 +147,14 @@ def main(argv=None):
             logics = data['targets'] = targets(initial, args.logic)
             data['discovery'] = dict(list_available=isinstance(initial['decoded'], list),
                 reason=None if isinstance(initial['decoded'], list) else '模组列表未完整解析，仍采集固定及显式目标')
+            runlog.step('读取通信地址与模组列表', f'目标逻辑地址 {logics}', status='ok')
+            runlog.step('多轮读取模组版本与权限', f'{args.rounds} 轮 × {len(logics)} 个逻辑地址')
             collect(meter, args, data, output, base, logics, '重复读取')
+            runlog.step('多轮读取模组版本与权限', f'已完成 {len(data["modules"])} 项采集', status='ok')
             data['report_window'] = dict(started=datetime.now().isoformat(), seconds=args.report_seconds,
                                         executed=args.report_seconds > 0)
             runlog.emit('result', data=data, channel='B')
+            runlog.step('监听模组主动上报', f'窗口 {args.report_seconds:g}s')
             runlog.emit("text", f'主动上报观察：{args.report_seconds:g}秒；收到上报后保存原帧并发送确认', flush=True, channel='B')
             deadline = time.monotonic() + args.report_seconds
             while time.monotonic() < deadline:
@@ -177,8 +184,11 @@ def main(argv=None):
                     collect(meter, args, data, output, base, logics, '模块变更通知后')
                 runlog.emit('result', data=data, channel='B')
             data['report_window']['finished'] = datetime.now().isoformat()
+            runlog.step('监听模组主动上报', f'收到 {len(data["reports"])} 条上报', status='ok')
+            runlog.step('收尾重读模组列表', '核对最终模组状态')
             data['final_modules'] = record(data, output, '收尾列表', '管理芯模组列表',
                 app_modules.read_modules(meter, 0, base=base, timeout=args.timeout, quiet=True))
+            runlog.step('收尾重读模组列表', '完成', status='ok')
         except (Exception, KeyboardInterrupt) as exc:
             error = data['error'] = dict(type=type(exc).__name__, message=str(exc))
             runlog.emit("text", f'采集停止：{error["type"]}：{error["message"]}', flush=True, channel='B')

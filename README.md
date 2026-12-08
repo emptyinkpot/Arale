@@ -80,13 +80,13 @@ Arale/
 │   └── debug/                             通用白盒调试封装与配置加载器（gdb / swd / compose / observations / bench / config / environment）
 │
 ├── project/                               多型号表项目与日常测试方案
-│   ├── __init__.py                        多型号入口（默认激活 ez315，支持 project.use("<型号>") 切换）
+│   ├── __init__.py                        多型号入口（默认激活 ez315，支持 project.use("<型号>") 与 ARALE_MODEL 切换）
 │   ├── debug_host.json                    本机白盒调试工具路径与探针配置（可用 MENGXI_DEBUG_CONFIG 覆盖）
 │   └── ez315/                             EZ315 型号项目
 │       ├── __init__.py                    加载 ez315_fm33a0610.meta.json
 │       ├── ez315_fm33a0610.meta.json      表号、双芯地址、RAM 变量表与固件路径
 │       ├── ez315_fm33a0610.frames.json    已验证帧配置叠加层
-│       ├── tests_com/                     主力：纯串口/BLE 黑盒采集方案（23 个 _test_*.py 及说明）
+│       ├── tests_com/                     主力：纯串口/BLE 黑盒采集方案（26 个脚本：25 个 _test_*.py + 1 个持续抄表工具）
 │       ├── tests/                         白盒/混测方案（36 个 _test_*.py + _suite.py 套件入口）
 │       └── whitebox/                      绑定 EZ315 固件的白盒专用逻辑（原 application/services_debug）
 │

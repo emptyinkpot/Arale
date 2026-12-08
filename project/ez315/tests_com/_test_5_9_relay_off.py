@@ -22,6 +22,7 @@ def main(argv=None):
     parser.add_argument('--baud', type=int, default=9600)
     parser.add_argument('--timeout', type=float, default=3)
     parser.add_argument('--positions', type=int, default=10)
+    parser.add_argument('--no-probe', action='store_true', help='跳过打开串口前的自动探活')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
     if args.baud <= 0 or args.timeout <= 0 or not 1 <= args.positions <= 10:
@@ -31,13 +32,23 @@ def main(argv=None):
     report = dict(project='5-9', title='拉闸', started=datetime.now().isoformat(),
                   arguments={key: str(value) if isinstance(value, Path) else value
                              for key, value in vars(args).items()}, operations=[])
-    meter = Meter(port=args.port, baud=args.baud, probe=False)
+    meter = Meter(port=args.port, baud=args.baud, probe=not args.no_probe)
     entered, error = False, None
 
     def step(name, value):
         row = dict(time=datetime.now().isoformat(), name=name, value=value)
         report['operations'].append(row)
         runlog.emit('result', data=report, channel='B')
+        bad = isinstance(value, dict) and (value.get('stopped') or value.get('error') or (value.get('ok') is False) or (value.get('dar') not in (None, 0)))
+        detail = ''
+        if isinstance(value, dict):
+            if value.get('dar') is not None:
+                detail = f"DAR={value.get('dar')}"
+            elif value.get('reason'):
+                detail = str(value.get('reason'))
+            elif VOLTAGE_OAD in value:
+                detail = f"电压={value[VOLTAGE_OAD]}"
+        runlog.step(name, detail, status='fail' if bad else 'ok')
         announce(row)
         return value
 

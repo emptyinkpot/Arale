@@ -1,18 +1,18 @@
 """组合表钟和费率操作的费率配置服务。"""
 from datetime import timedelta
+from common import runlog
 from application import meter as clocks, operations as op, meter as rates, objects
+from application.result import recorded
 from meterlib import p698 as p
 from .common import _date
 from .state import snapshot_state, restore_state, parameter, write_parameter
 from .clocks import cross_time
 
 
+@recorded
 def snapshot_rate_config(meter, *, full_slots=False, full_period_count=None, full_config=False, timeout=3.0, quiet=True):
-    """默认只读。full_config还保存全部年时区项、特殊日及两种切换日期。
-
-    full_slots临时扩大日时段数量；full_config临时使第1个假日可读。
-    假日测试只改第1项，其余项保持原样；数量在备份结束时恢复。
-    """
+    """读取并备份当前费率配置。"""
+    runlog.step('备份费率配置', '完整费率配置' if full_config else ('全时段槽位' if full_slots else '基础配置'))
     if full_slots and (type(full_period_count) is not int or not 1 <= full_period_count <= 255):
         raise ValueError('全位置备份需明确full_period_count')
     if full_config and (not full_slots or full_period_count != 14):
@@ -83,30 +83,40 @@ def snapshot_rate_config(meter, *, full_slots=False, full_period_count=None, ful
             except Exception as exc:
                 row['error'] = dict(type=type(exc).__name__, message=str(exc))
                 stopped, reason = True, f'备份后恢复{key}异常：{exc}；原停止原因：{reason}'
+    runlog.step('备份费率配置', reason or f"日时段 {len(state['day_current'])}/{len(state['day_backup'])} 张", status='fail' if stopped else 'ok')
     return op.collection(state, steps, stopped=stopped, reason=reason)
 
 
+@recorded
 def activate_day_tables(meter, boundary, *, before=10, after=5, wait_timeout=None, request_timeout=3.0, quiet=False):
+    runlog.step('激活备用日时段表', f'切套点 {_date(boundary)}')
     write = rates.write_switch_date(meter, _date(boundary), timeout=request_timeout, quiet=quiet)
     steps, data = [write], dict(write=write, crossing=None, current=None)
     if op.failed(write):
+        runlog.step('激活备用日时段表', '切换日期写入失败', status='fail')
         return op.collection(data, steps, stopped=True, reason='切换日期写入失败')
     crossing = cross_time(meter, boundary, before=before, after=after, wait_timeout=wait_timeout,
                           request_timeout=request_timeout, quiet=quiet, read_chips=('计量芯', '管理芯'))
     steps.extend(crossing['steps'])
     data['crossing'] = crossing
     if crossing['stopped']:
+        runlog.step('激活备用日时段表', crossing['reason'] or '跨点失败', status='fail')
         return op.collection(data, steps, stopped=True, reason=crossing['reason'])
     current = rates.read_day_tables(meter, timeout=request_timeout, quiet=quiet)
     data['current'] = current
     steps.extend(current['steps'])
     stopped = any(op.failed(s) for s in current['steps'])
+    runlog.step('激活备用日时段表', '生效表读取失败' if stopped else f'已切套 {_date(boundary)}', status='fail' if stopped else 'ok')
     return op.collection(data, steps, stopped=stopped, reason='生效表读取失败' if stopped else None)
 
 
+@recorded
 def restore_rate_config(meter, state, *, request_timeout=3.0, quiet=True):
+    runlog.step('恢复费率配置', '完整费率恢复' if state.get('full_config') else '日时段与参数恢复')
     if state.get('full_config'):
-        return _restore_full_rate_config(meter, state, request_timeout=request_timeout, quiet=quiet)
+        res = _restore_full_rate_config(meter, state, request_timeout=request_timeout, quiet=quiet)
+        runlog.step('恢复费率配置', res.get('reason') or f"完成 {len(res.get('data') or [])} 项", status='fail' if res.get('stopped') else 'ok')
+        return res
     steps, rows = [], []
     failed = False
 
@@ -173,6 +183,7 @@ def restore_rate_config(meter, state, *, request_timeout=3.0, quiet=True):
         restore('恢复切换日期', objects.OAD_TIME_SWITCH_DATE, parameter(state, '管理芯', objects.OAD_TIME_SWITCH_DATE))
     except Exception as exc:
         record_error('恢复切换日期', exc)
+    runlog.step('恢复费率配置', '部分费率配置恢复失败' if failed else f'已恢复 {len(rows)} 项', status='fail' if failed else 'ok')
     return op.collection(rows, steps, stopped=failed, reason='部分费率配置恢复失败，详情见逐项记录' if failed else None)
 
 
@@ -202,22 +213,28 @@ def _day_write_value(raw):
     return raw
 
 
+@recorded
 def activate_zone_table(meter, boundary, *, before=10, after=5, wait_timeout=None, request_timeout=3.0, quiet=False):
-    """独立启用备用年时区表，保存日期设置、跨界和当前表应答。"""
+    """独立启用备用年时区表。"""
+    runlog.step('激活备用年时区表', f'切套点 {_date(boundary)}')
     write = rates.write_zone_switch_date(meter, _date(boundary), timeout=request_timeout, quiet=quiet)
     steps, data = [write], dict(write=write, crossing=None, current=None)
     if op.failed(write):
+        runlog.step('激活备用年时区表', '切换日期写入失败', status='fail')
         return op.collection(data, steps, stopped=True, reason='年时区切换日期写入失败')
     crossing = cross_time(meter, boundary, before=before, after=after, wait_timeout=wait_timeout,
                           request_timeout=request_timeout, quiet=quiet, read_chips=('计量芯', '管理芯'))
     data['crossing'] = crossing
     steps.extend(crossing['steps'])
     if crossing['stopped']:
+        runlog.step('激活备用年时区表', crossing['reason'] or '跨点失败', status='fail')
         return op.collection(data, steps, stopped=True, reason=crossing['reason'])
     current = rates.read_zone_table(meter, timeout=request_timeout, quiet=quiet)
     data['current'] = current
     steps.append(current)
-    return op.collection(data, steps, stopped=op.failed(current), reason='年时区读回失败' if op.failed(current) else None)
+    bad = op.failed(current)
+    runlog.step('激活备用年时区表', '年时区读回失败' if bad else f'已切套 {_date(boundary)}', status='fail' if bad else 'ok')
+    return op.collection(data, steps, stopped=bad, reason='年时区读回失败' if bad else None)
 
 
 def _restore_full_rate_config(meter, state, *, request_timeout, quiet):

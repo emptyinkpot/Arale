@@ -11,7 +11,7 @@ from application import operations as app_ops, meter as app_clocks, freezes as a
 from application import services as app_flows
 from application.meter import Meter
 from application.freezes import trigger_instant
-from meterlib.p698 import FREEZE_SUBCLASS_IMMEDIATE
+from application.objects import FREEZE_SUBCLASS_IMMEDIATE
 from common import runlog
 
 TRIGGERS = 4  # 采集四次触发，观察最近三条的轮换
@@ -78,32 +78,40 @@ def read_positions(meter, stage):
 
 
 def collect(meter, columns):
+    runlog.step('读取触发前表钟与历史瞬时冻结', '位置 1..4')
     capture("触发前管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
     read_positions(meter, "触发前")
+    runlog.step('读取触发前表钟与历史瞬时冻结', '完成', status='ok')
     next_trigger = None
     for number in range(1, TRIGGERS + 1):
         if next_trigger is not None:
             remaining = next_trigger - time.monotonic()
             if remaining > 0:
+                runlog.step(f'等待第 {number}/{TRIGGERS} 次触发间隔', f'{remaining:.0f}s')
                 runlog.emit("text", {"label": "等待下次触发", "seconds": remaining}, flush=True, channel='B')
                 while remaining > 0:
                     time.sleep(min(remaining, 1.0))
                     remaining = next_trigger - time.monotonic()
         stage = f"第{number}次触发"
+        runlog.step(f'执行瞬时冻结触发 ({number}/{TRIGGERS})', '50000100')
         # 时钟读取失败时停止发动作，保留已采集的数据。
         clock = capture(stage + "前管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
         if "exception" in clock or clock.get('value') is None:
-            return
+            runlog.step(f'执行瞬时冻结触发 ({number}/{TRIGGERS})', '表钟读取失败', status='fail')
+            return False
         action = capture(stage + "瞬时冻结动作", lambda: app_flows.observe(trigger_instant(
             meter, timetag=(clock['value'], (1, 1)))))
         next_trigger = time.monotonic() + TRIGGER_INTERVAL
         if "exception" in action or app_ops.failed(action['value']) or action['value']['dar'] != 0:
-            return
+            runlog.step(f'执行瞬时冻结触发 ({number}/{TRIGGERS})', '动作未返回 DAR=0', status='fail')
+            return False
         # 与新表格一致，每次触发后采集一次当前值；时间随实际请求记录。
         read_current(meter, columns, stage + "后")
         time.sleep(WRITE_SETTLE)
         capture(stage + "后管理芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="管理芯"))))
         read_positions(meter, stage + "后")
+        runlog.step(f'执行瞬时冻结触发 ({number}/{TRIGGERS})', '完成', status='ok')
+    return True
 
 
 def main():
@@ -115,16 +123,20 @@ def main():
             try:
                 entered = capture("进入厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.enter_factory()))).get("value") is True
                 if not entered:
-                    return
+                    return 1
+                runlog.step('读取瞬时冻结关联配置', '50000300')
                 config = capture("原瞬时冻结配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, FREEZE_SUBCLASS_IMMEDIATE))))
                 if "exception" in config:
-                    return
+                    runlog.step('读取瞬时冻结关联配置', '读取异常', status='fail')
+                    return 1
                 columns = tuple(dict.fromkeys(oad for _, oad, _ in config["value"]))
                 if not columns:
+                    runlog.step('读取瞬时冻结关联配置', '配置为空', status='fail')
                     runlog.emit("text", "未读到关联对象配置，停止触发。", flush=True, channel='B')
-                    return
+                    return 1
+                runlog.step('读取瞬时冻结关联配置', f'共 {len(columns)} 项对象', status='ok')
                 runlog.emit("text", {"label": "本轮采集对象OAD", "value": columns}, flush=True, channel='B')
-                collect(meter, columns)
+                return 0 if collect(meter, columns) else 1
             finally:
                 if entered:
                     capture("结束时瞬时冻结配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, FREEZE_SUBCLASS_IMMEDIATE))))
@@ -132,4 +144,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)

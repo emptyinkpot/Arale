@@ -297,6 +297,7 @@ class Collector:
         state = self.evidence['snapshot'] = snapshot['data']
         try:
             runlog.emit('result', data=self.evidence, channel='B')
+            runlog.step('读取初始费率配置与写保护探测', '当前/备用表与参数')
             self.config('初始配置')
             for key in (objects.OAD_TIME_SWITCH_DATE, objects.OAD_ZONE_SWITCH_DATE):
                 self.write('暂缓原约定切换任务', key, PAUSED_SWITCH_DATE)
@@ -306,8 +307,11 @@ class Collector:
                 self.write('设置本轮数量', key, (p.D_Unsigned, count))
             self.set_weekend('停用周休日 设置引用表4', 0x7F)
             self.probe_current_tables()
+            runlog.step('读取初始费率配置与写保护探测', '完成', status='ok')
+            runlog.step('配置备用套并测试异常输入', '8 张日表 + 8 时区 + 4 组异常输入')
             self.configure_backup_tables()
             self.abnormal_inputs()
+            runlog.step('配置备用套并测试异常输入', '完成', status='ok')
             year = min(datetime.fromisoformat(state['clocks']['管理芯']).year + 1, 2098)
             self.cross('定位测试日期', datetime(year, 1, 2, 12))
             self.switch('年时区表独立切换', services.activate_zone_table)
@@ -316,9 +320,15 @@ class Collector:
             for number in TABLE_NUMBERS:
                 self.expect_config(f'确认本轮当前日时段表{number}已启用', objects.DAY_CURRENT[number - 1],
                                    table_raw(DAY_TABLES[number]))
+            runlog.step('采集 8 张日时段表交界计量', f'年份 {year}')
             self.collect_day_tables(year)
+            runlog.step('采集 8 张日时段表交界计量', '完成', status='ok')
+            runlog.step('采集 8 个年时区边界计量', f'年份 {year}')
             self.collect_zone_boundaries(year)
+            runlog.step('采集 8 个年时区边界计量', '完成', status='ok')
+            runlog.step('采集公共假日与周休日优先级计量', f'年份 {year}')
             self.collect_special_days(year)
+            runlog.step('采集公共假日与周休日优先级计量', '完成', status='ok')
         except Exception as exc:
             self.evidence['interruption'] = dict(type=type(exc).__name__, message=str(exc))
             runlog.emit('result', data=self.evidence, channel='B')

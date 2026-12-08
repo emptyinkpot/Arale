@@ -7,10 +7,9 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
 from common import runlog
-from application import operations as app_ops, meter as app_clocks, freezes as app_freezes
+from application import objects, operations as app_ops, meter as app_clocks, freezes as app_freezes
 from application import services as app_flows
 from application.meter import Meter
-from meterlib import p698 as p
 
 CHIPS = ('管理芯', '计量芯')
 BASE = ('0010', '0020', '0050', '0060', '0070', '0080', '0110', '0120', '0210', '0220')
@@ -63,7 +62,9 @@ def wait_records(meter, name, subclass, stamp, configs):
 
 
 def collect_minutes(meter):
-    configs = freeze_values(meter, '分钟', p.FREEZE_SUBCLASS_MINUTE)
+    runlog.step('读取双芯分钟冻结配置', '管理芯 + 计量芯')
+    configs = freeze_values(meter, '分钟', objects.FREEZE_SUBCLASS_MINUTE)
+    runlog.step('读取双芯分钟冻结配置', f'已读取 {len(configs)} 芯配置', status='ok')
     state = app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=('计量芯',))))["data"]
     try:
         now = datetime.strptime(app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter))), '%Y-%m-%d %H:%M:%S')
@@ -73,28 +74,36 @@ def collect_minutes(meter):
             boundary += timedelta(minutes=1)
         stamp = boundary.strftime('%Y-%m-%d %H:%M:%S')
         target = (boundary - timedelta(seconds=25)).strftime('%Y-%m-%d %H:%M:%S')
+        runlog.step('拨钟触发分钟冻结并等待记录', f'目标 {stamp}')
         runlog.emit("text", '分钟冻结拨钟目标：', target, 'DAR=', app_ops.dar_value(app_flows.observe(app_clocks.set_clock(meter, target))), flush=True, channel='B')
-        wait_records(meter, '分钟', p.FREEZE_SUBCLASS_MINUTE, stamp, configs)
+        wait_records(meter, '分钟', objects.FREEZE_SUBCLASS_MINUTE, stamp, configs)
+        runlog.step('拨钟触发分钟冻结并等待记录', f'已采集 {stamp}', status='ok')
     finally:
         for row in app_flows.observe(app_flows.restore_state(meter, state, chips=('计量芯',)))["data"]:
             runlog.emit("text", '恢复回读：', row, flush=True, channel='B')
 
 
 def main():
+    had_error = False
     with Meter() as meter:
         try:
             entered = app_ops.decoded(app_flows.observe(meter.enter_factory())) is True
             runlog.emit("text", '进入厂内：', entered, flush=True, channel='B')
             if not entered:
                 raise RuntimeError('未确认进入厂内模式，停止后续修改')
+            runlog.step('读取组合规则与双芯当前电量', '管理芯 + 计量芯')
             runlog.emit("text", '组合规则原始值：', app_flows.observe(app_ops.read_raw_values(meter, ('41120200', '41130200', '41140200')))['data'], flush=True, channel='B')
             current_values(meter)
+            runlog.step('读取组合规则与双芯当前电量', '完成', status='ok')
             try:
                 collect_minutes(meter)
             except (ValueError, TimeoutError, RuntimeError) as exc:
+                had_error = True
+                runlog.step('分钟冻结采集', f'异常: {exc}', status='fail')
                 runlog.emit("text", '分钟冻结采集异常：', type(exc).__name__, str(exc), flush=True, channel='B')
         finally:
             runlog.emit("text", '退出厂内：', app_ops.decoded(app_flows.observe(meter.exit_factory())), flush=True, channel='B')
+    return 1 if had_error else 0
 
 
 def _run(log):

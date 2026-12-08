@@ -55,16 +55,20 @@ def main(argv=None):
             with Meter(port=args.port) as meter:
                 try:
                     report['factory'] = factory(meter)
+                    runlog.step('读取清零前全量事件快照', f'模式 {args.mode} · 深度 {args.positions}')
                     report['baseline'] = snapshot(meter)
                     latest = report['baseline']
                     if args.mode != 'read':
                         latest_controls = controls(meter)
                     runlog.emit('result', data=report, channel='B')
+                    runlog.step('读取清零前全量事件快照', '完成', status='ok')
                     if args.mode == 'read':
+                        runlog.step('只读采集完成', '未发送清零命令', status='ok')
                         runlog.emit("text", '只读采集完成，未发送清零命令。', flush=True, channel='B')
                         return 0
                     def stage(name, target, outside=False, tagged=True):
                         nonlocal latest, latest_controls
+                        runlog.step(f'执行事件清零场景: {name}', '总清' if target is None else f'事件 0x{target:02X}')
                         factory(meter)
                         item = {'name': name, 'before': latest, 'controls_before': latest_controls}
                         report['stages'].append(item)
@@ -78,6 +82,7 @@ def main(argv=None):
                             if item['time_source']['stopped']:
                                 item.update(executed=False, reason=item['time_source']['reason'])
                                 runlog.emit('result', data=report, channel='B')
+                                runlog.step(f'执行事件清零场景: {name}', item['reason'] or '时间标签失败', status='fail')
                                 return item
                             timetag = item['time_source']['data']
                         item['timetag'] = timetag
@@ -88,6 +93,7 @@ def main(argv=None):
                                     item['exit_factory']['data']['decoded'] is not True):
                                 item.update(executed=False, reason='退出厂内未确认，未发送厂外命令')
                                 runlog.emit('result', data=report, channel='B')
+                                runlog.step(f'执行事件清零场景: {name}', item['reason'], status='fail')
                                 return item
                         call = (lambda: clear_all_events(meter, execute=True, timetag=timetag)) if target is None else (
                             lambda: clear_event(meter, target, execute=True, timetag=timetag))
@@ -105,6 +111,7 @@ def main(argv=None):
                         item['difference'] = event_difference(item['before'], item['after'])
                         runlog.emit("text", name, 'DAR=', dar, flush=True, channel='B')
                         runlog.emit('result', data=report, channel='B')
+                        runlog.step(f'执行事件清零场景: {name}', f'DAR={dar}', status='ok' if op['ok'] else 'fail')
                         return item
                     if args.mode == 'suite':
                         for name, target, outside, tagged in (
@@ -120,6 +127,10 @@ def main(argv=None):
                         stage('事件总清', None)
                 finally:
                     report['exit_factory'] = capture(meter.exit_factory)
+        except (Exception, KeyboardInterrupt) as exc:
+            report['error'] = dict(type=type(exc).__name__, message=str(exc))
+            runlog.emit("text", '采集中断：', report['error'], flush=True, channel='B')
+            return 130 if isinstance(exc, KeyboardInterrupt) else 1
         finally:
             runlog.emit('result', data=report, channel='B')
             runlog.emit("text", '完整原始数据：', path, flush=True, channel='B')

@@ -12,7 +12,7 @@ from application import operations as app_ops, meter as app_clocks, freezes as a
 from application import services as app_flows
 from application.meter import Meter
 from application.freezes import configured_boundary
-from meterlib.p698 import FREEZE_SUBCLASS_HOUR
+from application.objects import FREEZE_SUBCLASS_HOUR
 from common import runlog
 
 CROSSINGS = 2  # 本次连续采集的整点数
@@ -92,16 +92,20 @@ def emit_rows(index, boundary, crossed, current, batches):
 
 
 def collect(meter, oads):
+    runlog.step('读取触发前小时冻结与容量边界', f'位置 1..3 及 {CAPACITY_POSITIONS}')
     read_records(meter, oads, "触发前", positions=(1, 2, 3))
     read_records(meter, (), "触发前容量边界", positions=CAPACITY_POSITIONS)
+    runlog.step('读取触发前小时冻结与容量边界', '完成', status='ok')
     for index in range(1, CROSSINGS + 1):
         stage = f"第{index}次整点"
+        runlog.step(f'整点冻结跨界采集 ({index}/{CROSSINGS})', '拨钟跨整点并抄读')
         read_current(meter, oads, stage + "前")
         clock = capture(stage + "前计量芯表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="计量芯"))))
         latest = capture(stage + "前最新记录", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_record(meter, FREEZE_SUBCLASS_HOUR, (), chip="管理芯"))))
         if "exception" in clock or "exception" in latest:
+            runlog.step(f'整点冻结跨界采集 ({index}/{CROSSINGS})', '表钟或记录读取异常', status='fail')
             runlog.emit("text", "停止拨钟：边界所需表钟或最新记录读取异常", flush=True, channel='B')
-            return
+            return False
         start = datetime.datetime.strptime(clock["value"], "%Y-%m-%d %H:%M:%S")
         # 恢复表钟后可能存在未来历史记录，选其后的边界以采集新时标。
         for row in latest["value"]:
@@ -110,7 +114,8 @@ def collect(meter, oads):
         boundary = configured_boundary(FREEZE_SUBCLASS_HOUR, start)
         crossed = capture(stage + "跨界", lambda: app_ops.require(app_flows.observe(app_flows.cross_time(meter, boundary, before=10, after=5, chip="计量芯", read_chips=("计量芯", "管理芯"))))["data"])
         if "exception" in crossed:
-            return
+            runlog.step(f'整点冻结跨界采集 ({index}/{CROSSINGS})', '跨点异常', status='fail')
+            return False
         time.sleep(3)
         current = read_current(meter, oads, stage + "后")
         batches = read_records(meter, oads, stage + "后")
@@ -120,11 +125,15 @@ def collect(meter, oads):
             for start, batch in zip(range(0, len(oads), BATCH_SIZE), selected):
                 batch['requested_oads'] = oads[start:start + BATCH_SIZE]
         emit_rows(index, boundary, crossed['value'], current, batches)
+        runlog.step(f'整点冻结跨界采集 ({index}/{CROSSINGS})', f'时标 {boundary}', status='ok')
+    runlog.step('触发后容量边界探读', f'位置 {CAPACITY_POSITIONS}')
     read_records(meter, (), "触发后容量边界", positions=CAPACITY_POSITIONS)
+    runlog.step('触发后容量边界探读', '完成', status='ok')
+    return True
 
 
 def main():
-    def collect(log):
+    def run(log):
         runlog.emit("text", "详细日志：", log, flush=True, channel='B')
         runlog.emit("text", "沿用原小时冻结配置，采集正反向有功总槽；拨钟跨整点会新增冻结记录。", flush=True, channel='B')
         with Meter() as meter:
@@ -134,20 +143,23 @@ def main():
                 entry = capture("进入厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.enter_factory())))
                 entered = entry.get("value") is True
                 if not entered:
-                    return
+                    return 1
                 saved = capture("保存两芯表钟", lambda: app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=("计量芯", "管理芯"))))["data"])
                 state = saved.get("value")
                 if state is None:
-                    return
+                    return 1
+                runlog.step('读取双芯小时冻结配置', '50030300')
                 config = capture("原管理芯小时冻结配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, FREEZE_SUBCLASS_HOUR, chip="管理芯"))))
                 capture("原计量芯小时冻结配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, FREEZE_SUBCLASS_HOUR, chip="计量芯"))))
                 if "exception" in config:
-                    return
+                    runlog.step('读取双芯小时冻结配置', '读取异常', status='fail')
+                    return 1
                 oads = tuple(oad for oad, _ in ITEMS
                              if oad in {row[1] for row in config['value']})
+                runlog.step('读取双芯小时冻结配置', f'匹配 {len(oads)} 项有功总槽', status='ok')
                 runlog.emit("text", dict(label='原配置未包含的有功总槽',
                            value=[oad for oad, _ in ITEMS if oad not in oads]), flush=True, channel='B')
-                collect(meter, oads)
+                return 0 if collect(meter, oads) else 1
             finally:
                 if state is not None:
                     capture("恢复两芯表钟", lambda: app_ops.require(app_flows.observe(app_flows.restore_state(meter, state)))["data"])
@@ -157,7 +169,7 @@ def main():
                 if entered:
                     capture("退出厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.exit_factory())))
     return runlog.execute(
-        "4_3_hour_freeze_blackbox_collect", collect,
+        "4_3_hour_freeze_blackbox_collect", run,
         logdir=str(Path(__file__).resolve().parent / "log"))
 
 

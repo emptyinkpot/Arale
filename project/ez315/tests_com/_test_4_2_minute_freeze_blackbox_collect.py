@@ -12,9 +12,10 @@ from application import operations as app_ops, meter as app_clocks, freezes as a
 from application import services as app_flows
 from application.meter import Meter
 from application.freezes import set_minute_period
+from application.objects import FREEZE_SUBCLASS_MINUTE
 from common import runlog
 
-MINUTE_SUBCLASS = 2
+MINUTE_SUBCLASS = FREEZE_SUBCLASS_MINUTE
 CHANNEL = 0
 PERIODS = (1, 60, 15)
 BATCH_SIZE = 3
@@ -101,18 +102,21 @@ def next_boundary(clock, period):
 
 
 def collect_period(meter, period):
+    runlog.step(f'分钟冻结周期 {period}min 采集', '配置间隔并跨点 2 次')
     capture(f"设置{period}分钟前配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, MINUTE_SUBCLASS, chip="管理芯"))))
     configured = capture(f"设置分钟冻结间隔{period}分钟", lambda:
                          app_ops.require(app_flows.observe(set_minute_period(meter, period, channel=CHANNEL))))
     readback = capture(f"回读{period}分钟配置", lambda: app_ops.decoded(app_flows.observe(app_freezes.read_config(meter, MINUTE_SUBCLASS, chip="管理芯"))))
     # 以下条件仅保护后续操作，防止在配置拒绝或回读异常时继续拨钟。
     if "exception" in configured or "exception" in readback:
+        runlog.step(f'分钟冻结周期 {period}min 采集', '配置操作异常', status='fail')
         runlog.emit("text", "该周期停止后续采集：配置操作异常", flush=True, channel='B')
-        return
+        return False
     rows = channel_rows(readback["value"])
     if not rows or any(row[0] != period for row in rows):
+        runlog.step(f'分钟冻结周期 {period}min 采集', '实读周期不一致', status='fail')
         runlog.emit("text", "该周期停止后续采集：实读周期与请求不一致", flush=True, channel='B')
-        return
+        return False
     oads = REQUIRED_OADS
     if period == 15:
         runlog.emit("text", {'label': '15分钟配置容量', 'required_records': 35040,
@@ -121,11 +125,13 @@ def collect_period(meter, period):
         read_current_values(meter, oads, f"{period}分钟第{index}次跨界前")
         clock = capture("读取计量芯表钟用于计算边界", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="计量芯"))))
         if "exception" in clock:
-            return
+            runlog.step(f'分钟冻结周期 {period}min 采集', '表钟读取异常', status='fail')
+            return False
         target = next_boundary(clock["value"], period)
         crossed = capture(f"{period}分钟第{index}次跨界", lambda: app_ops.require(app_flows.observe(app_flows.cross_time(meter, target, before=10, after=5, chip="计量芯", read_chips=("计量芯", "管理芯"))))["data"])
         if "exception" in crossed:
-            return
+            runlog.step(f'分钟冻结周期 {period}min 采集', '跨点异常', status='fail')
+            return False
         time.sleep(3)
         label = f"{period}分钟第{index}次冻结"
         current = read_current_values(meter, oads, label)
@@ -157,10 +163,13 @@ def collect_period(meter, period):
                     else:
                         row['current_error'] = source
                     runlog.emit("text", {'label': '冻结采集数据', **row}, flush=True, channel='B')
+    runlog.step(f'分钟冻结周期 {period}min 采集', '完成', status='ok')
+    return True
 
 
 def probe_interval_boundary(meter, period):
     """直接发送边界周期，记录电表应答和回读，再恢复到15分钟。"""
+    runlog.step(f'探测异常分钟间隔 ({period}min)', '写配置并回读确认')
     current = capture(f"设置{period}分钟前读取分钟冻结配置",
                       lambda: app_ops.decoded(app_flows.observe(
                           app_freezes.read_config(meter, MINUTE_SUBCLASS, chip="管理芯"))))
@@ -185,12 +194,14 @@ def probe_interval_boundary(meter, period):
     capture("回读边界尝试后的15分钟配置", lambda:
             app_ops.decoded(app_flows.observe(
                 app_freezes.read_config(meter, MINUTE_SUBCLASS, chip="管理芯"))))
+    runlog.step(f'探测异常分钟间隔 ({period}min)', '完成', status='ok')
 
 
 def main():
     def collect(log):
         runlog.emit("text", "详细日志：", log, flush=True, channel='B')
         runlog.emit("text", "修改配置会清空分钟冻结历史，恢复配置无法恢复旧记录。", flush=True, channel='B')
+        had_error = False
         with Meter() as meter:
             state = None
             entered = False
@@ -198,11 +209,11 @@ def main():
                 entry = capture("进入厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.enter_factory())))
                 entered = entry.get("value") is True
                 if not entered:
-                    return
+                    return 1
                 saved = capture("保存原分钟冻结配置和两芯表钟", lambda: app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=("计量芯", "管理芯"), freezes=(("管理芯", MINUTE_SUBCLASS),))))["data"])
                 state = saved.get("value")
                 if state is None:
-                    return
+                    return 1
                 original = next(row['entries'] for row in state['freezes']
                                 if row['chip'] == '管理芯' and row['subclass'] == MINUTE_SUBCLASS)
                 runlog.emit("text", "原管理芯分钟冻结配置：", original, flush=True, channel='B')
@@ -210,13 +221,17 @@ def main():
                 rows = channel_rows(original)
                 if not rows:
                     runlog.emit("text", "停止修改：指定通道没有原配置", flush=True, channel='B')
-                    return
+                    return 1
+                runlog.step('读取测试前分钟冻结记录并补齐采集项', f'通道 {CHANNEL}')
                 read_minute_records(meter, tuple(row[1] for row in rows))
                 runlog.emit("text", '出厂默认15分钟、实际存满35040条：本次未采集。', flush=True, channel='B')
                 if not prepare_items(meter, original):
-                    return
+                    runlog.step('读取测试前分钟冻结记录并补齐采集项', '补配失败', status='fail')
+                    return 1
+                runlog.step('读取测试前分钟冻结记录并补齐采集项', '完成', status='ok')
                 for period in PERIODS:
-                    collect_period(meter, period)
+                    if not collect_period(meter, period):
+                        had_error = True
                 for period in (0, 61):
                     probe_interval_boundary(meter, period)
             finally:
@@ -227,6 +242,7 @@ def main():
                         capture(f"{chip}恢复后表钟", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip=chip))))
                 if entered:
                     capture("退出厂内模式", lambda: app_ops.decoded(app_flows.observe(meter.exit_factory())))
+        return 1 if had_error else 0
     return runlog.execute(
         "4_2_minute_freeze_blackbox_collect", collect,
         logdir=str(Path(__file__).resolve().parent / "log"))

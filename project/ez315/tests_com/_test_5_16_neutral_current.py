@@ -22,6 +22,7 @@ def main(argv=None):
     parser.add_argument('--positions', type=int, default=10)
     parser.add_argument('--wait-seconds', type=float, default=30)
     parser.add_argument('--neutral-oad', default='20012400')
+    parser.add_argument('--no-probe', action='store_true', help='跳过打开串口前的自动探活')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
     if (args.baud <= 0 or args.timeout <= 0 or
@@ -32,13 +33,16 @@ def main(argv=None):
     report = dict(project='5-16', title='零线电流异常', started=datetime.now().isoformat(),
                   arguments={key: str(value) if isinstance(value, Path) else value
                              for key, value in vars(args).items()}, operations=[])
-    meter = Meter(port=args.port, baud=args.baud, probe=False)
+    meter = Meter(port=args.port, baud=args.baud, probe=not args.no_probe)
     entered, error = False, None
 
     def step(name, value):
         row = dict(time=datetime.now().isoformat(), name=name, value=value)
         report['operations'].append(row)
         runlog.emit('result', data=report, channel='B')
+        bad = isinstance(value, dict) and (value.get('stopped') or value.get('error') or (value.get('ok') is False) or (value.get('dar') not in (None, 0)))
+        detail = f"{value['seconds']}s" if isinstance(value, dict) and 'seconds' in value else ''
+        runlog.step(name, detail, status='fail' if bad else 'ok')
         announce(row)
 
     with runlog.execute('5_16_neutral_current', logdir=str(output.parent),

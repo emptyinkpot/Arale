@@ -25,6 +25,7 @@ def main(argv=None):
     parser.add_argument('--port-index', type=int, default=1)
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--timeout', type=float, default=3.0)
+    parser.add_argument('--no-probe', action='store_true', help='跳过打开串口前的自动探活')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
     if args.rounds < 1 or args.timeout <= 0 or args.baud <= 0:
@@ -35,7 +36,7 @@ def main(argv=None):
                 scope=dict(link_kind=args.link_kind, power_on_t0=None,
                            observation='采集端口Data与所选链路的698应答；未测CCO组网、掉电回落、上电5秒和天线安全'))
     data['arguments']['output'] = str(output)
-    meter = Meter(port=args.port, baud=args.baud, probe=False)
+    meter = Meter(port=args.port, baud=args.baud, probe=not args.no_probe)
     error = None
     with runlog.execute(output.stem, logdir=str(output.parent),
                     result_json=True, result_path=output):
@@ -45,7 +46,9 @@ def main(argv=None):
             data['open_seconds'] = time.monotonic() - start
             data['serial'] = capture(lambda: transport.serial_settings(meter.ser))
             data['actual_port'] = getattr(meter.ser, 'port', None)
+            runlog.step('打开采集串口', f"{data['actual_port'] or '-'} ({args.link_kind})", status='ok')
             for number in range(1, args.rounds + 1):
+                runlog.step('轮询载波端口与 698 通信', f'第 {number}/{args.rounds} 轮')
                 row = dict(round=number, time=datetime.now().isoformat(),
                            ports=plc.read_ports(meter, timeout=args.timeout, quiet=True),
                            port=plc.read_port_config(meter, port_oad, timeout=args.timeout, quiet=True),
@@ -53,6 +56,7 @@ def main(argv=None):
                            energy=operation(meter, 'read', objects.OAD_ENERGY_FORWARD_ALL_4,
                                             timeout=args.timeout, quiet=True))
                 data['reads'].append(row)
+                runlog.step('轮询载波端口与 698 通信', f'第 {number}/{args.rounds} 轮完成', status='ok')
                 runlog.emit('result', data=data, channel='B')
                 runlog.emit("text", json.dumps(row, ensure_ascii=False, default=json_value), channel='B')
         except Exception as exc:

@@ -14,8 +14,7 @@ from application import meter as app_clocks
 from application import operations as app_ops
 from application import services as app_flows
 from application.meter import Meter
-from meterlib.p698 import FREEZE_SUBCLASS_LADDER_SETTLEMENT
-from application.objects import SETTLEMENT_ENERGY_OAD
+from application.objects import FREEZE_SUBCLASS_LADDER_SETTLEMENT, SETTLEMENT_ENERGY_OAD
 from common import runlog
 
 
@@ -122,13 +121,15 @@ def read_energy(meter, stage):
 
 
 def run_mode(meter, mode, groups, original_parameter, depth):
-    """Execute one configured mode and retain all raw operations."""
+    """执行单种阶梯结算模式采集。"""
     stage = f"{mode}模式"
+    runlog.step(f'阶梯结算采集: {stage}', f'写 401A0200 并跨界')
     parameter_result = read_ladder_parameter(meter, f"{stage}写入前")
     raw = parameter_result.get("value")
     if not isinstance(raw, tuple):
+        runlog.step(f'阶梯结算采集: {stage}', '无法取得参数', status='fail')
         runlog.emit("text", {"label": f"{stage}无法取得参数，跳过配置和拨钟"}, flush=True, channel='B')
-        return
+        return False
     configured = capture(
         f"{stage}写入阶梯结算日期",
         lambda: app_ops.decoded(app_flows.observe(
@@ -144,10 +145,11 @@ def run_mode(meter, mode, groups, original_parameter, depth):
     )
     target = boundary.get("value")
     if not isinstance(target, str):
+        runlog.step(f'阶梯结算采集: {stage}', '未取得未来结算时间', status='fail')
         runlog.emit("text", {"label": f"{stage}没有取得未来结算时间，跳过拨钟"}, flush=True, channel='B')
-        return
+        return False
     read_energy(meter, f"{stage}结算前")
-    capture(
+    crossed = capture(
         f"{stage}拨钟跨过结算时间",
         lambda: app_ops.require(app_flows.observe(app_flows.cross_time(
             meter, target, before=10, after=5, chip=CHIP,
@@ -164,6 +166,9 @@ def run_mode(meter, mode, groups, original_parameter, depth):
         )),
     )
     read_ladder_parameter(meter, f"{stage}恢复后")
+    ok = "exception" not in configured and "exception" not in crossed
+    runlog.step(f'阶梯结算采集: {stage}', f'目标 {target}', status='ok' if ok else 'fail')
+    return ok
 
 
 def main():
@@ -193,20 +198,23 @@ def main():
                 )
                 entered = entry.get("value") is True
                 if not entered:
-                    return
+                    return 1
 
+                runlog.step('读取阶梯结算配置与基准记录', '50110300 / 50110200')
                 before_config = read_configuration(meter, "测试前")
                 rows = configuration_rows(before_config)
                 runlog.emit("text", {"label": "测试前配置明细", "value": rows}, flush=True, channel='B')
                 if not rows:
+                    runlog.step('读取阶梯结算配置与基准记录', '未取得可用配置', status='fail')
                     runlog.emit("text", "未取得可用配置，停止记录读取。", flush=True, channel='B')
-                    return
+                    return 1
 
                 target = next(
                     (row for row in rows if row["oad"] == SETTLEMENT_ENERGY_OAD),
                     None,
                 )
                 if target is None:
+                    runlog.step('读取阶梯结算配置与基准记录', '缺少阶梯结算用电量对象', status='fail')
                     runlog.emit("text",
                         {
                             "label": "配置中未发现阶梯结算用电量对象",
@@ -214,7 +222,7 @@ def main():
                         },
                         flush=True, channel='B',
                     )
-                    return
+                    return 1
 
                 depth = target["depth"]
                 runlog.emit("text",
@@ -233,14 +241,17 @@ def main():
                 parameter_before = read_ladder_parameter(meter, "测试前")
                 original_parameter = parameter_before.get("value")
                 if not isinstance(original_parameter, tuple):
+                    runlog.step('读取阶梯结算配置与基准记录', '未取得当前阶梯参数', status='fail')
                     runlog.emit("text", {"label": "未取得当前阶梯参数，跳过两个模式"}, flush=True, channel='B')
-                    return
+                    return 1
+                runlog.step('读取阶梯结算配置与基准记录', f'存储深度 {depth}', status='ok')
                 now = datetime.datetime.fromisoformat(clock_before["value"])
                 first = (now.month, min(now.day + 1, 28), (now.hour + 1) % 24)
                 monthly = (99, min(now.day + 1, 28), (now.hour + 1) % 24)
-                run_mode(meter, "指定日期一次", [first] * 4, original_parameter, depth)
-                run_mode(meter, "每月固定日期", [monthly] * 4, original_parameter, depth)
+                ok1 = run_mode(meter, "指定日期一次", [first] * 4, original_parameter, depth)
+                ok2 = run_mode(meter, "每月固定日期", [monthly] * 4, original_parameter, depth)
                 read_configuration(meter, "测试后")
+                return 0 if (ok1 and ok2) else 1
             finally:
                 if entered:
                     capture(
@@ -250,4 +261,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)

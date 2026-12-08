@@ -20,8 +20,11 @@ def main():
                 raise RuntimeError('未确认进入厂内模式，停止后续修改')
             state = app_ops.require(app_flows.observe(app_flows.snapshot_state(
                 meter, chips=('计量芯',), timeout=6.0)))["data"]
-            for offset in (90, -90, 0, 1, -1, 2, -2):
+            offsets = (90, -90, 0, 1, -1, 2, -2)
+            for idx, offset in enumerate(offsets, 1):
+                runlog.step('多偏移校时同步验证', f'第 {idx}/{len(offsets)} 组 ({offset:+d}s)')
                 app_flows.observe(app_flows.collect_clock_change(meter, offset))
+            runlog.step('多偏移校时同步验证', f'全部 {len(offsets)} 组偏移采集完成', status='ok')
             runlog.emit("text", '2-1数据采集结束', flush=True, channel='B')
         finally:
             try:

@@ -4,6 +4,8 @@ from ast import literal_eval
 from datetime import timedelta
 from pathlib import Path
 from application import meter as clocks, operations as op, freezes as freeze_services
+from application.result import recorded
+from common import runlog
 from .common import _date
 
 
@@ -14,27 +16,33 @@ def read_timetag(meter, *, chip='管理芯', timeout=3.0, quiet=False):
     return op.collection((step['decoded'], (1, 1)), [step])
 
 
+@recorded
 def snapshot_state(meter, *, chips=('计量芯', '管理芯'), parameters=(), freezes=(), timeout=3.0, quiet=True):
+    runlog.step('保存电表原态快照', f'表钟{len(chips)}芯 · 参数{len(parameters)}项 · 冻结{len(freezes)}项', status='running')
     state = dict(started=time.monotonic(), clocks={}, parameters=[], freezes=[])
     steps = []
     for chip in chips:
         step = clocks.read_clock(meter, chip=chip, timeout=timeout, quiet=quiet)
         steps.append(step)
         if op.failed(step) or step['decoded'] is None:
+            runlog.step('保存电表原态快照', f'读取{chip}表钟失败', status='fail')
             return op.collection(state, steps, stopped=True, reason='保存表钟失败')
         state['clocks'][chip] = step['decoded']
     for chip, address in parameters:
         step = op.operation(meter, 'read', address, chip=chip, timeout=timeout, quiet=quiet)
         steps.append(step)
         if op.failed(step) or step['raw'] == (0, None):
+            runlog.step('保存电表原态快照', f'读取参数 {address} 失败', status='fail')
             return op.collection(state, steps, stopped=True, reason='保存参数失败')
         state['parameters'].append(dict(chip=chip, oad=step['address'], value=step['raw']))
     for chip, sub in freezes:
         step = freeze_services.read_config(meter, sub, chip=chip, timeout=timeout, quiet=quiet)
         steps.append(step)
         if op.failed(step) or step['decoded'] is None:
+            runlog.step('保存电表原态快照', f'读取冻结配置 {sub} 失败', status='fail')
             return op.collection(state, steps, stopped=True, reason='保存冻结配置失败')
         state['freezes'].append(dict(chip=chip, subclass=sub, entries=step['decoded']))
+    runlog.step('保存电表原态快照', f'已保存表钟{len(state["clocks"])} · 参数{len(state["parameters"])} · 冻结{len(state["freezes"])}', status='ok')
     return op.collection(state, steps)
 
 
@@ -61,8 +69,10 @@ def parameter(state, chip, oad):
     return next(row['value'] for row in state['parameters'] if row['chip'] == chip and row['oad'] == oad)
 
 
+@recorded
 def restore_state(meter, state, *, chips=None, timeout=3.0, quiet=True):
     """逐项继续恢复；返回设置、回读及差值，不加入通过标志。"""
+    runlog.step('恢复电表原态', f'参数{len(state.get("parameters", []))} · 冻结{len(state.get("freezes", []))} · 表钟{len(state.get("clocks", {}))}', status='running')
     rows, steps = [], []
     failed = False
 
@@ -118,6 +128,7 @@ def restore_state(meter, state, *, chips=None, timeout=3.0, quiet=True):
         else:
             row.setdefault('errors', []).append(dict(stage='gap_seconds', message='未取得有效恢复后表钟'))
             failed = True
+    runlog.step('恢复电表原态', f'恢复完成 ({len(rows)} 项)' if not failed else '部分恢复未完成', status='ok' if not failed else 'fail')
     return op.collection(rows, steps, stopped=failed, reason='部分恢复失败，详情见逐项应答及errors' if failed else None)
 
 

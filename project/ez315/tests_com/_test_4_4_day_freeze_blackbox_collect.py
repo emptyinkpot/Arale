@@ -9,8 +9,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from application import freezes, meter as clocks, operations as op
 from application import services as flows
 from application.meter import Meter
+from application.objects import FREEZE_SUBCLASS_DAY
 from common import runlog
-from meterlib.p698 import FREEZE_SUBCLASS_DAY
 
 
 # 固定目标，不根据当前表钟或已有记录推算。
@@ -37,6 +37,8 @@ def collect_record(meter, stage, *, position=1, stamp=None):
 
 
 def collect(meter):
+    had_error = False
+    runlog.step('读取日冻结配置与历史记录', '50040300 · 位置 1..3')
     config = flows.observe(freezes.read_config(meter, FREEZE_SUBCLASS_DAY))
     runlog.emit("text", '日冻结原配置：', config, flush=True, channel='B')
     entries = op.decoded(config)
@@ -44,9 +46,11 @@ def collect(meter):
     runlog.emit("text", '日冻结对象及配置深度：', entries, flush=True, channel='B')
     for position in (1, 2, 3):
         collect_record(meter, '触发前已有记录', position=position)
+    runlog.step('读取日冻结配置与历史记录', f'配置 {len(oads)} 项对象', status='ok')
 
     for index, (name, boundary) in enumerate(TARGETS, 1):
         stamp = str(boundary)
+        runlog.step(f'日冻结跨界 ({index}/{len(TARGETS)}): {name}', stamp)
         runlog.emit("text", '固定触发目标：', dict(trigger=index, scenario=name,
                                    boundary=stamp), flush=True, channel='B')
         # 与1-3一致，通过计量芯校时并读取两芯表钟，等待自然跨界。
@@ -62,6 +66,10 @@ def collect(meter):
             current=current, frozen=frozen), flush=True, channel='B')
         for position in (1, 2):
             collect_record(meter, name + '后最近记录', position=position)
+        step_bad = bool(crossed.get('stopped') or frozen.get('stopped'))
+        had_error |= step_bad
+        runlog.step(f'日冻结跨界 ({index}/{len(TARGETS)}): {name}', stamp, status='fail' if step_bad else 'ok')
+    return not had_error
 
 
 def main():
@@ -73,9 +81,11 @@ def main():
             state = None
             entered = False
             try:
-                entered = op.decoded(flows.observe(meter.enter_factory()))
+                entered = op.decoded(flows.observe(meter.enter_factory())) is True
+                if not entered:
+                    return 1
                 state = op.require(flows.observe(flows.snapshot_state(meter)) )['data']
-                collect(meter)
+                return 0 if collect(meter) else 1
             finally:
                 try:
                     if state is not None:

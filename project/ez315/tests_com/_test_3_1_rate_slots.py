@@ -73,6 +73,7 @@ def main():
                     state = app_ops.require(snapshot)['data']
                     runlog.emit("text", '原启用费率数：', app_ops.decoded(app_flows.observe(app_rates.read_rate_count(meter))), flush=True, channel='B')
                     runlog.emit("text", '原正向有功及费率槽：', capture(meter), flush=True, channel='B')
+                    runlog.step('配置 12 费率槽与 8 张备用日时段表', '400C0204/03 = 12')
                     app_ops.require(app_flows.observe(app_flows.write_parameter(meter, '400C0204', (0x11, 12))))
                     app_ops.require(app_flows.observe(app_flows.write_parameter(meter, '400C0203', (0x11, 12))))
                     entries = [(2 * i, 0, i + 1) for i in range(12)]
@@ -85,6 +86,7 @@ def main():
                                         for hour, minute, rate in entries])
                         if read['raw'] != expected:
                             raise RuntimeError(f'备用日时段表{number}回读与请求不一致，停止后续修改')
+                    runlog.step('配置 12 费率槽与 8 张备用日时段表', '8 张表写入并回读一致', status='ok')
                     clock = app_flows.observe(app_clocks.read_clock(meter, chip='管理芯'))
                     boundary = datetime.strptime(app_ops.decoded(clock), '%Y-%m-%d %H:%M:%S').replace(second=0) + timedelta(minutes=2)
                     activated = app_ops.require(app_flows.observe(app_flows.activate_day_tables(meter, boundary)))
@@ -93,6 +95,7 @@ def main():
                     now = datetime.strptime(app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip='管理芯'))), '%Y-%m-%d %H:%M:%S')
                     day = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0)
                     for rate in range(1, 13):
+                        runlog.step('逐费率槽采集电量增量', f'T{rate}/T12 (等待 {MEASURE_SECONDS}s)')
                         runlog.emit("text", f'开始采集计划费率T{rate}', flush=True, channel='B')
                         trace = app_ops.require(app_flows.observe(app_flows.cross_time(meter, day + timedelta(hours=2 * rate - 1), before=5, after=5, chip='计量芯', read_chips=('计量芯', '管理芯'))))["data"]
                         runlog.emit("text", '本段拨钟及实际表钟：', trace, flush=True, channel='B')
@@ -108,6 +111,7 @@ def main():
                             writer.writerow(row)
                             runlog.emit("text", '槽位数据：', row, flush=True, channel='B')
                         file.flush()
+                    runlog.step('逐费率槽采集电量增量', 'T1～T12 全部采集完成', status='ok')
                 finally:
                     try:
                         if state is not None:

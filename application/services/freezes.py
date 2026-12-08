@@ -15,14 +15,7 @@ from application.result import recorded
 def read_freeze_all_data(meter, subclass, *, position=1, stamp=None,
                          chip='管理芯', decode_values=True, timeout=3.0,
                          quiet=False, config=None, metadata=None):
-    """按698冻结子类读取当前配置中的全部对象；只读，不触发冻结。
-
-    每批最多6个对象。首批取得序号后，其余批次按该序号读取。
-    config可传本轮已读取的配置Operation，metadata可传本轮已读取的倍率、单位。
-    未传入时先读取配置及元数据，再读取记录；不在分帧记录之间穿插元数据请求。
-    返回Collection；data.records按通道保存记录，values按OAD保存原值或ValueItem。
-    配置为空、没有历史记录均保留实际状态；失败批次及已读数据留在结果中。
-    """
+    """按 698 冻结子类读取当前配置中的全部对象。"""
     if type(subclass) is not int or not 0 <= subclass <= 255:
         raise ValueError('冻结子类应为0..255整数')
     if type(position) is not int or not 1 <= position <= 255:
@@ -33,11 +26,13 @@ def read_freeze_all_data(meter, subclass, *, position=1, stamp=None,
         datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
     data = dict(subclass=subclass, config_oad=f'50{subclass:02X}0300',
                 record_oad=f'50{subclass:02X}0200', config=None, records=[])
+    runlog.step(f'读取冻结记录 {data["record_oad"]}', f'{chip} pos={position}' + (f' stamp={stamp}' if stamp else ''))
     steps = []
     if config is None:
         config = freezes.read_config(meter, subclass, chip=chip, timeout=timeout, quiet=quiet)
         steps.append(config)
     if op.failed(config) or config.get('decoded') is None:
+        runlog.step(f'读取冻结记录 {data["record_oad"]}', '冻结配置读取失败', status='fail')
         return op.collection(data, steps, stopped=True, reason='冻结配置读取失败')
     entries = config['decoded']
     data['config'] = dict(count=len(entries), entries=[
@@ -107,6 +102,8 @@ def read_freeze_all_data(meter, subclass, *, position=1, stamp=None,
                 row['values'].update(current['values'])
         row['complete'] = not row['errors'] and (row['empty'] is True or len(row['values']) == len(keys))
         stopped |= not row['complete']
+    non_empty = sum(1 for r in data['records'] if r.get('empty') is False)
+    runlog.step(f'读取冻结记录 {data["record_oad"]}', f'{chip} 有效 {non_empty}/{len(data["records"])} 通道', status='fail' if stopped else 'ok')
     return op.collection(data, steps, stopped=stopped,
                          reason='部分冻结对象未完整读取或转换' if stopped else None)
 
@@ -242,9 +239,11 @@ def collect_record_energy(meter, name, subclass, energy_ois, *, stamp, timeout=3
     return result
 
 
+@recorded
 def collect_freezes(meter, kinds, energy_ois=None):
     results, steps = [], []
     for name, subclass in kinds:
+        runlog.step(f'采集冻结: {name}', f'子类 50{subclass:02X}0200')
         saved = None
         local = []
         item = dict(name=name, subclass=subclass, collection=None, restore=None, error=None)
@@ -332,5 +331,8 @@ def collect_freezes(meter, kinds, energy_ois=None):
                 local.extend(item['restore']['steps'])
             steps.extend(local)
             results.append(item)
+            ok_item = item['error'] is None and not (item['collection'] and item['collection'].get('stopped'))
+            detail_item = item['error']['message'] if item['error'] else (item['collection'].get('reason') if item['collection'] and item['collection'].get('stopped') else f'50{subclass:02X}0200 完成')
+            runlog.step(f'采集冻结: {name}', str(detail_item or ''), status='ok' if ok_item else 'fail')
             runlog.emit("text", '冻结采集证据：', item, flush=True, channel='A')
     return op.collection(results, steps)

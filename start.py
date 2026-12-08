@@ -80,7 +80,8 @@ class StartApp:
             return False
         self.wait_conn_check()
         cmd = plan.cmd + list(extra_args or [])
-        sess = LiveRunSession(plan, cmd, self.save_log, open_console=True)
+        model = self.current_model()
+        sess = LiveRunSession(plan, cmd, self.save_log, open_console=True, model_name=model.name if model else None)
         sess.start()
         self.active_run = sess
         self.sessions[plan.rel_path] = sess

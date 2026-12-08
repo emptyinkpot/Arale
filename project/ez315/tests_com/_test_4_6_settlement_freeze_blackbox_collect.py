@@ -9,8 +9,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from application import freezes, meter as clocks, operations as op
 from application import services as flows
 from application.meter import Meter
+from application.objects import FREEZE_SUBCLASS_SETTLEMENT
 from common import runlog
-from meterlib.p698 import FREEZE_SUBCLASS_SETTLEMENT
 
 
 SETTLEMENT_DATES = '41160200'
@@ -92,6 +92,7 @@ def history(meter, context, stage):
 
 def poweroff(meter, context):
     """先完成耗时采集，最后一次拨钟后只读两芯表钟和最新记录的序号、时间。"""
+    runlog.step('断电补冻准备与人工断电等待', f'目标 {POWER_OFF_TIME} -> {POWER_ON_TIME}')
     configure(meter, 1, 0)
     cross(meter, context, POWER_BASELINE, '断电测试起始结算')
     current(meter, context, '断电准备拨钟前')
@@ -118,11 +119,14 @@ def poweroff(meter, context):
         f'{POWER_ON_TIME} 后恢复供电；完成后按回车继续：'), channel='B', end='')
     input()
     meter.open()
-    return op.decoded(show('重新进入厂内模式：', meter.enter_factory()))
+    res = op.decoded(show('重新进入厂内模式：', meter.enter_factory()))
+    runlog.step('断电补冻准备与人工断电等待', '已重新上电并进厂' if res is True else '重新进厂失败', status='ok' if res is True else 'fail')
+    return res
 
 
 def poweron(meter):
     """同一进程重新连接后采集连续错过12个结算日的补冻记录。"""
+    runlog.step('上电后采集 12 个结算日补冻记录', '位置 1..13')
     runlog.emit('text', message='本次应补的12个结算时间： ' + str(
         [str(stamp) for stamp in POWER_MISSED_SETTLEMENTS]), channel='B')
     for chip in ('计量芯', '管理芯'):
@@ -130,19 +134,24 @@ def poweron(meter):
     context = setup(meter)
     current(meter, context, '实际上电后')
     history(meter, context, '停电错过12个结算日后的记录（最新12条及再往前一条）')
+    runlog.step('上电后采集 12 个结算日补冻记录', '完成', status='ok')
 
 
 def collect(meter, context):
+    runlog.step('采集测试前基线与结算日参数探测', '测试日 1/28/29')
     current(meter, context, '测试前')
     history(meter, context, '测试前已有记录')
 
     # 保存每次应答及实际参数；29日只尝试写入，不用它触发冻结。
     for day in (1, 28, 29):
         configure(meter, day, 0)
+    runlog.step('采集测试前基线与结算日参数探测', '完成', status='ok')
     for target in HOUR_TARGETS:
+        runlog.step(f'结算日跨界采集 ({target.day}日{target.hour}时)', str(target))
         configure(meter, target.day, target.hour)
         record(meter, context, '修改结算日期后基线')
         cross(meter, context, target, f'每月{target.day}日{target.hour}时结算')
+        runlog.step(f'结算日跨界采集 ({target.day}日{target.hour}时)', '完成', status='ok')
 
 
 def main():
@@ -153,14 +162,21 @@ def main():
             state = None
             entered = False
             try:
-                entered = op.decoded(show('进入厂内模式：', meter.enter_factory()))
+                entered = op.decoded(show('进入厂内模式：', meter.enter_factory())) is True
+                if not entered:
+                    return 1
                 state = op.require(show('保存两芯表钟及结算日期：', flows.snapshot_state(
                     meter, parameters=(('管理芯', SETTLEMENT_DATES),))))['data']
+                runlog.step('读取结算冻结配置与元数据', '50050300')
                 context = setup(meter)
+                runlog.step('读取结算冻结配置与元数据', f"共 {len(context['oads'])} 项对象", status='ok')
                 collect(meter, context)
                 entered = False
-                entered = poweroff(meter, context)
+                entered = poweroff(meter, context) is True
+                if not entered:
+                    return 1
                 poweron(meter)
+                return 0
             finally:
                 try:
                     if state is not None:
