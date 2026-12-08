@@ -828,11 +828,252 @@ def build_plan_blueprint(plan_name: str, path: Optional[Path] = None) -> Dict[st
     }
 
 
+def _dar_text(dar: Any) -> str:
+    names = {4: "对象未定义", 5: "接口类不符", 6: "对象不存在", 3: "拒绝读写", 33: "需安全认证"}
+    if dar is None:
+        return "不支持/无应答"
+    cn = names.get(dar)
+    return f"DAR={dar}({cn})" if cn else f"DAR={dar}"
+
+
+def enrich_table_stats(tbl: Dict[str, Any]) -> Dict[str, Any]:
+    rows = tbl.get("rows") or []
+    total = len(rows)
+    unsupported = sum(1 for r in rows if r.get("status") == "unsupported")
+    na = sum(1 for r in rows if r.get("status") == "na")
+    applicable = max(0, total - unsupported - na)
+    filled = sum(1 for r in rows if r.get("status") in ("ok", "warn", "fail"))
+    issues = sum(1 for r in rows if r.get("status") in ("warn", "fail"))
+    out = dict(tbl)
+    out.update(
+        total_rows=total,
+        applicable_rows=applicable,
+        filled_rows=filled,
+        unsupported_rows=unsupported,
+        na_rows=na,
+        issue_rows=issues,
+    )
+    return out
+
+
+def _build_freeze_config_table(code: str, info: Dict[str, Any]) -> Dict[str, Any]:
+    entries = info.get("entries") or []
+    if not info.get("supported"):
+        rows = [_row("unavail", {"idx": "-", "oad": info.get("config_oad") or f"{code}0300", "period": "-", "depth": "-", "note": f"表端不支持 ({_dar_text(info.get('dar'))})"})]
+        rows[0]["status"] = "unsupported"
+    elif not entries:
+        rows = [_row("empty", {"idx": "-", "oad": info.get("config_oad") or f"{code}0300", "period": "-", "depth": "0", "note": "表端已支持但关联对象为空（未配置）"})]
+        rows[0]["status"] = "na"
+    else:
+        rows = []
+        for i, e in enumerate(entries, 1):
+            r = _row(f"cfg_{i}", {
+                "idx": f"#{i}",
+                "oad": e.get("oad", "-"),
+                "period": str(e.get("period", "-")),
+                "depth": str(e.get("depth", "-")),
+                "note": "实表已配置",
+            })
+            r["status"] = "ok"
+            rows.append(r)
+    return _table(
+        f"probed_cfg_{code}",
+        f"实表冻结关联配置 ({info.get('config_oad', code + '0300')})",
+        [_col("idx", "序号", "60px", True), _col("oad", "关联 OAD", "110px", True), _col("period", "周期", "75px", True), _col("depth", "存储深度", "95px", True), _col("note", "探明状态", "")],
+        rows,
+        f"实表探明：共 {len(entries)} 项关联对象" + (f" · 最大深度 {info.get('max_depth')}" if info.get("max_depth") else ""),
+    )
+
+
+def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """将实时探明的表能力画像叠加到蓝图预留表，标注不支持与未配置项。"""
+    bp = deepcopy(blueprint)
+    if not capabilities or not isinstance(capabilities, dict):
+        bp["tables"] = [enrich_table_stats(t) for t in (bp.get("tables") or [])]
+        return bp
+
+    kind = str(bp.get("kind") or "generic")
+    tables = bp.get("tables") or []
+    freezes_cap = capabilities.get("freezes") or {}
+    events_cap = capabilities.get("events") or {}
+    rates_cap = capabilities.get("rates") or {}
+    ports_cap = capabilities.get("ports") or {}
+    ble_cap = capabilities.get("bluetooth") or {}
+    mods_cap = capabilities.get("modules") or {}
+    dir_ois = set((capabilities.get("object_directory") or {}).get("ois") or [])
+    meter_ok = bool(capabilities.get("meter_chip_reachable"))
+
+    def tbl_by_id(tid: str) -> Optional[Dict[str, Any]]:
+        return next((t for t in tables if t.get("id") == tid), None)
+
+    if kind == "7_1":
+        t_ctrl = tbl_by_id("ctrl")
+        if t_ctrl:
+            for r in t_ctrl["rows"]:
+                oad = r["id"]
+                info = ble_cap.get(oad)
+                if info is None:
+                    continue
+                if not info.get("supported"):
+                    r["status"] = "unsupported"
+                    r["cells"]["val"] = f"表端不支持 ({_dar_text(info.get('dar'))})"
+                    r["cells"]["extra"] = "探明跳过"
+                elif info.get("summary"):
+                    r["cells"]["extra"] = f"探明可用 · {info['summary']}"
+    elif kind == "1_3":
+        t_frz = tbl_by_id("freezes")
+        if t_frz:
+            for r in t_frz["rows"]:
+                info = freezes_cap.get(r["id"])
+                if not info:
+                    continue
+                if not info.get("supported"):
+                    r["status"] = "unsupported"
+                    r["cells"]["result"] = f"表端不支持 ({_dar_text(info.get('dar'))})"
+                elif info.get("count", 0) == 0:
+                    r["status"] = "na"
+                    r["cells"]["result"] = "表端未配置关联对象 (0 项)"
+                else:
+                    r["cells"]["result"] = f"实表已配 {info['count']} 项 · 深度 {info.get('max_depth') or '-'}"
+    elif kind in ("4_1", "4_2", "4_3", "4_4", "4_6", "4_7", "4_8"):
+        code_map = {"4_1": "5000", "4_2": "5002", "4_3": "5003", "4_4": "5004", "4_6": "5005", "4_7": "5011", "4_8": "5006"}
+        code = code_map[kind]
+        info = freezes_cap.get(code)
+        if info:
+            if not info.get("supported"):
+                for r in tables[0]["rows"]:
+                    r["status"] = "unsupported"
+                    last_k = tables[0]["columns"][-1]["key"]
+                    r["cells"][last_k] = f"表端不支持 {code} ({_dar_text(info.get('dar'))})"
+            elif info.get("count", 0) == 0:
+                for r in tables[0]["rows"]:
+                    r["status"] = "na"
+                    last_k = tables[0]["columns"][-1]["key"]
+                    r["cells"][last_k] = f"{code}0300 未配置任何关联对象"
+            else:
+                tables[0]["subtitle"] = f"实表探明 {code}0300 已配 {info['count']} 项 · 最大深度 {info.get('max_depth') or '-'}"
+            tables.append(_build_freeze_config_table(code, info))
+    elif kind == "4_5":
+        for code, prefix in (("5008", "zone_"), ("5009", "period_")):
+            info = freezes_cap.get(code)
+            if not info:
+                continue
+            for r in tables[0]["rows"]:
+                if not r["id"].startswith(prefix):
+                    continue
+                if not info.get("supported"):
+                    r["status"] = "unsupported"
+                    r["cells"]["summary"] = f"表端不支持 {code} ({_dar_text(info.get('dar'))})"
+                elif info.get("count", 0) == 0:
+                    r["status"] = "na"
+                    r["cells"]["summary"] = f"{code}0300 未配置关联对象"
+            tables.append(_build_freeze_config_table(code, info))
+    elif kind == "3_1":
+        rc = (rates_cap.get("rate_count") or {}).get("value")
+        if isinstance(rc, int) and tables:
+            tables[0]["subtitle"] = f"实表当前启用 {rc} 费率（运行 3-1 将临时扩展至 12 费率并自动恢复）"
+    elif kind == "3_2":
+        parts = []
+        for k, cn in (("zone_count", "时区"), ("day_table_count", "日表"), ("day_period_count", "时段"), ("rate_count", "费率"), ("holiday_count", "假日")):
+            v = (rates_cap.get(k) or {}).get("value")
+            if v is not None:
+                parts.append(f"{cn}={v}")
+        if parts and tables:
+            tables[0]["subtitle"] = "实表当前费率参数：" + " · ".join(parts)
+    elif kind in ("1_2", "2_1"):
+        if not meter_ok and tables:
+            if kind == "1_2":
+                t_frz = tbl_by_id("freeze_chips")
+                if t_frz:
+                    for r in t_frz["rows"]:
+                        if r["id"] == "计量芯":
+                            r["status"] = "unsupported"
+                            r["cells"]["summary"] = "计量芯表钟探明不可达"
+            tables[0]["subtitle"] = "探明提示：计量芯 40000200 未应答，计量芯相关项可能不可达"
+    elif kind == "5_1":
+        ev = events_cap.get("3005")
+        if ev and tables:
+            if not ev.get("supported"):
+                for r in tables[0]["rows"]:
+                    if r["id"] != "cur":
+                        r["status"] = "unsupported"
+                        r["cells"]["val"] = f"表端不支持 3005 ({_dar_text(ev.get('dar'))})"
+            else:
+                tables[0]["subtitle"] = f"实表探明 3005 已支持 · 当前累计次数={ev.get('count')}"
+    elif kind in ("5_9", "5_10"):
+        miss = [f"{oi}({_dar_text((events_cap.get(oi) or {}).get('dar'))})" for oi in ("301F", "3020", "302B") if oi in events_cap and not events_cap[oi].get("supported")]
+        if miss and tables:
+            tables[0]["subtitle"] = "探明不支持事件：" + "、".join(miss)
+    elif kind == "5_11":
+        ev = events_cap.get("302B")
+        if ev and tables:
+            if not ev.get("supported"):
+                for r in tables[0]["rows"]:
+                    if r["id"] in ("before", "after"):
+                        r["status"] = "unsupported"
+                        r["cells"]["val"] = f"表端不支持 302B ({_dar_text(ev.get('dar'))})"
+            else:
+                tables[0]["subtitle"] = f"实表探明 302B 已支持 · 当前累计次数={ev.get('count')}"
+    elif kind == "5_16":
+        ev = events_cap.get("3040")
+        if ev and tables:
+            if not ev.get("supported"):
+                for r in tables[0]["rows"]:
+                    if r["id"] in ("before", "after"):
+                        r["status"] = "unsupported"
+                        r["cells"]["ev"] = f"表端不支持 3040 ({_dar_text(ev.get('dar'))})"
+            else:
+                tables[0]["subtitle"] = f"实表探明 3040 已支持 · 当前累计次数={ev.get('count')}"
+    elif kind == "7_2":
+        p_info = ports_cap.get("plc")
+        if p_info and tables:
+            if not p_info.get("supported"):
+                for r in tables[0]["rows"]:
+                    r["status"] = "unsupported"
+                    r["cells"]["ports"] = f"表端不支持 F209 ({_dar_text(p_info.get('dar'))})"
+            else:
+                tables[0]["subtitle"] = f"实表探明 F209 载波口共 {p_info.get('count', 0)} 个"
+    elif kind == "7_3":
+        p_info = ports_cap.get("rs485")
+        if p_info and tables:
+            if not p_info.get("supported"):
+                for r in tables[0]["rows"]:
+                    r["status"] = "unsupported"
+                    r["cells"]["cfg"] = f"表端不支持 F201 ({_dar_text(p_info.get('dar'))})"
+            else:
+                tables[0]["subtitle"] = f"实表探明 F201 RS485 口共 {p_info.get('count', 0)} 个"
+    elif kind == "7_4":
+        if mods_cap and tables:
+            if mods_cap.get("supported"):
+                tables[0]["subtitle"] = f"实表探明 4031 模组 {mods_cap.get('count', 0)} 个 · 逻辑地址 {mods_cap.get('logics') or []}"
+                existing = {r["id"] for r in tables[0]["rows"]}
+                for item in mods_cap.get("items") or []:
+                    lg = item.get("logic")
+                    if lg is None or lg in (0, 1):
+                        continue
+                    rid = f"logic_{lg}"
+                    if rid not in existing:
+                        tables[0]["rows"].insert(len(tables[0]["rows"]) - 1, _row(rid, {"logic": f"逻辑 {lg} ({item.get('description') or '扩展模组'})"}))
+                        existing.add(rid)
+            else:
+                tables[0]["subtitle"] = f"4031 模组列表探明返回 {_dar_text(mods_cap.get('dar'))}"
+    elif kind in ("1_1",) and dir_ois:
+        t_base = tbl_by_id("base")
+        if t_base:
+            for r in t_base["rows"]:
+                if r["id"] not in dir_ois:
+                    r["status"] = "unsupported"
+                    r["cells"]["val"] = "不在 4400 对象目录中"
+
+    bp["tables"] = [enrich_table_stats(t) for t in tables]
+    return bp
+
+
 class SheetTracker:
     """将实时遥测事件原地填入蓝图预留表格并追踪步骤匹配。"""
 
-    def __init__(self, blueprint: Dict[str, Any]):
-        bp = deepcopy(blueprint)
+    def __init__(self, blueprint: Dict[str, Any], capabilities: Optional[Dict[str, Any]] = None):
+        bp = apply_capabilities_to_blueprint(blueprint, capabilities)
         self.kind: str = str(bp.get("kind") or "generic")
         self.planned_steps: List[Dict[str, Any]] = list(bp.get("steps") or [])
         self.tables: List[Dict[str, Any]] = list(bp.get("tables") or [])
@@ -1282,15 +1523,12 @@ class SheetTracker:
     def tables_dict(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for t in self.tables:
-            total = len(t["rows"])
-            filled = sum(1 for r in t["rows"] if r["status"] != "pending")
-            out.append({
+            item = enrich_table_stats({
                 "id": t["id"],
                 "title": t["title"],
                 "subtitle": t.get("subtitle") or "",
                 "columns": t["columns"],
                 "rows": [deepcopy(r) for r in t["rows"]],
-                "filled_rows": filled,
-                "total_rows": total,
             })
+            out.append(item)
         return out

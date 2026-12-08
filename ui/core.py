@@ -15,7 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from ui.blueprints import SheetTracker, build_plan_blueprint
+from ui.blueprints import SheetTracker, apply_capabilities_to_blueprint, build_plan_blueprint
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "src"
@@ -204,6 +204,32 @@ try:
             out['detail'] = '串口已发现但表未应答: ' + '; '.join(out['errors'][:2])
 except Exception as exc:
     out['detail'] = f'{type(exc).__name__}: {exc}'
+print(json.dumps(out, ensure_ascii=False))
+"""
+
+_DISCOVERY_SCRIPT = r"""
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+model_name = sys.argv[2] if len(sys.argv) > 2 else ''
+port = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+sys.path[:0] = [str(root), str(root / 'src')]
+import project
+if model_name:
+    try:
+        project.use(model_name)
+    except Exception:
+        pass
+from application.meter import Meter
+from application.services.discovery import probe_meter_capabilities
+out = {'ok': False, 'profile': None, 'error': ''}
+try:
+    with Meter(port=port, probe=port is None) as meter:
+        res = probe_meter_capabilities(meter, timeout=1.6, quiet=True)
+        out['ok'] = True
+        out['profile'] = res['data']
+except Exception as exc:
+    out['error'] = f'{type(exc).__name__}: {exc}'
 print(json.dumps(out, ensure_ascii=False))
 """
 
@@ -571,6 +597,7 @@ class LiveRunSession:
         *,
         open_console: bool = True,
         model_name: Optional[str] = None,
+        capabilities: Optional[Dict[str, Any]] = None,
         on_change: Optional[Callable[[], None]] = None,
     ):
         self.plan = plan
@@ -593,7 +620,7 @@ class LiveRunSession:
         self.error_msg = ""
         init_title = "启动黑窗测试" if open_console else "启动测试进程"
         bp = plan.blueprint if plan.blueprint else build_plan_blueprint(plan.name, plan.path)
-        self.sheet = SheetTracker(bp)
+        self.sheet = SheetTracker(bp, capabilities=capabilities)
         self.steps: List[FlowStep] = []
         for idx, pst in enumerate(self.sheet.planned_steps):
             if idx == 0 and pst["key"] == "init":
@@ -1855,7 +1882,7 @@ def scan_workspace() -> WorkspaceCatalog:
     )
 
 
-def catalog_to_dict(catalog: WorkspaceCatalog) -> Dict[str, Any]:
+def catalog_to_dict(catalog: WorkspaceCatalog, capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     def mod_d(m: ModuleInfo) -> Dict[str, Any]:
         return {
             "name": m.name,
@@ -1884,7 +1911,7 @@ def catalog_to_dict(catalog: WorkspaceCatalog) -> Dict[str, Any]:
             "apps": list(p.apps),
             "engines": list(p.engines),
             "last_log": p.last_log,
-            "blueprint": p.blueprint,
+            "blueprint": apply_capabilities_to_blueprint(p.blueprint, capabilities) if p.blueprint else {},
         }
 
     return {
@@ -1918,6 +1945,9 @@ class AraleController:
         self.catalog = scan_workspace()
         self.active_model = self.catalog.models[0].name if self.catalog.models else ""
         self.conn = ConnStatus()
+        self.capabilities: Optional[Dict[str, Any]] = None
+        self.cap_state: str = "idle"  # "idle" | "probing" | "ok" | "fail"
+        self.cap_detail: str = ""
         self.active_run: Optional[LiveRunSession] = None
         self.sessions: Dict[str, LiveRunSession] = {}
         self.last_runs: Dict[str, Dict[str, Any]] = {}
@@ -1925,6 +1955,8 @@ class AraleController:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._conn_thread: Optional[threading.Thread] = None
+        self._cap_thread: Optional[threading.Thread] = None
+        self._cap_proc: Optional[subprocess.Popen] = None
         self._stop_evt = threading.Event()
         self._last_ports = list_com_devices()
         threading.Thread(target=self._monitor_loop, daemon=True).start()
@@ -1964,8 +1996,12 @@ class AraleController:
         with self._lock:
             if any(m.name == model_name for m in self.catalog.models):
                 self.active_model = model_name
+                self.capabilities = None
+                self.cap_state = "idle"
+                self.cap_detail = ""
                 self._bump()
                 if not self.has_active_run():
+                    self.cancel_cap_probe()
                     self.trigger_conn_check()
                 return True
         return False
@@ -1985,6 +2021,98 @@ class AraleController:
         if not self.has_active_run():
             self.trigger_conn_check()
 
+    def cancel_cap_probe(self) -> None:
+        with self._lock:
+            proc = self._cap_proc
+            t = self._cap_thread
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+    def trigger_cap_probe(self, port: Optional[str] = None) -> bool:
+        with self._lock:
+            if self.has_active_run():
+                return False
+            use_port = port or self.conn.port
+            if not use_port:
+                return False
+            if self._cap_thread is not None and self._cap_thread.is_alive():
+                return True
+            m_name = self.active_model
+            self.cap_state = "probing"
+            self.cap_detail = f"正在后台只读探明 {use_port} 实表能力..."
+            self._bump()
+
+        def worker() -> None:
+            env = ensure_pythonpath_env(os.environ.copy())
+            env["RUNLOG_NO_FILE"] = "1"
+            proc: Optional[subprocess.Popen] = None
+            try:
+                proc = subprocess.Popen(
+                    [sys.executable, "-X", "utf8", "-c", _DISCOVERY_SCRIPT, str(ROOT), m_name, use_port],
+                    cwd=str(ROOT),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+                with self._lock:
+                    self._cap_proc = proc
+                stdout, stderr = proc.communicate(timeout=35)
+                lines = [ln.strip() for ln in (stdout or "").splitlines() if ln.strip()]
+                if proc.returncode == 0 and lines:
+                    res = json.loads(lines[-1])
+                    if res.get("ok") and isinstance(res.get("profile"), dict):
+                        prof = res["profile"]
+                        frz_ok = sum(1 for f in (prof.get("freezes") or {}).values() if f.get("supported") and f.get("count", 0) > 0)
+                        ev_ok = sum(1 for e in (prof.get("events") or {}).values() if e.get("supported"))
+                        with self._lock:
+                            if not self.has_active_run() and self.conn.state == "ok":
+                                self.capabilities = prof
+                                self.cap_state = "ok"
+                                self.cap_detail = f"冻结 {frz_ok}/{len(prof.get('freezes') or {})} · 事件 {ev_ok}/{len(prof.get('events') or {})} ({prof.get('elapsed', 0)}s)"
+                                self._bump()
+                        return
+                    err_msg = res.get("error") or "能力探明返回异常"
+                else:
+                    err_msg = ((stderr or "").strip().splitlines() or [f"exit={proc.returncode}"])[-1]
+                with self._lock:
+                    if not self.has_active_run():
+                        self.cap_state = "fail"
+                        self.cap_detail = err_msg[:100]
+                        self._bump()
+            except Exception as exc:
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                with self._lock:
+                    if not self.has_active_run():
+                        self.cap_state = "fail"
+                        self.cap_detail = f"{type(exc).__name__}: {exc}"[:100]
+                        self._bump()
+            finally:
+                with self._lock:
+                    if self._cap_proc is proc:
+                        self._cap_proc = None
+
+        t = threading.Thread(target=worker, daemon=True)
+        self._cap_thread = t
+        t.start()
+        return True
+
     def trigger_conn_check(self) -> bool:
         with self._lock:
             if self.has_active_run():
@@ -2002,11 +2130,24 @@ class AraleController:
             self._bump()
 
         def worker() -> None:
+            self.cancel_cap_probe()
             res = probe_connection_once(m_name)
+            should_discover = False
             with self._lock:
                 res.seq = self.conn.seq + 1
                 self.conn = res
+                if res.state == "ok" and res.port:
+                    self.capabilities = None
+                    self.cap_state = "probing"
+                    self.cap_detail = f"已连通 {res.port}，即将探明实表能力..."
+                    should_discover = not self.has_active_run()
+                else:
+                    self.capabilities = None
+                    self.cap_state = "idle"
+                    self.cap_detail = ""
                 self._bump()
+            if should_discover:
+                self.trigger_cap_probe(res.port)
 
         t = threading.Thread(target=worker, daemon=True)
         self._conn_thread = t
@@ -2033,6 +2174,7 @@ class AraleController:
             if plan is None:
                 return False, f"未找到测试方案: {rel_path}", None
             use_log = self.save_log if save_log is None else bool(save_log)
+        self.cancel_cap_probe()
         self.wait_conn_check()
         with self._lock:
             if self.has_active_run():
@@ -2044,6 +2186,7 @@ class AraleController:
                 use_log,
                 open_console=open_console,
                 model_name=self.active_model or None,
+                capabilities=self.capabilities,
                 on_change=self._bump,
             )
             sess.start()
@@ -2125,10 +2268,13 @@ class AraleController:
                 "save_log": self.save_log,
                 "active_model": self.active_model,
                 "conn": asdict(self.conn),
+                "cap_state": self.cap_state,
+                "cap_detail": self.cap_detail,
+                "capabilities": self.capabilities,
                 "active_run": active_summary,
                 "last_runs": dict(self.last_runs),
                 "session_keys": list(self.sessions.keys()),
-                "catalog": catalog_to_dict(self.catalog),
+                "catalog": catalog_to_dict(self.catalog, self.capabilities),
             }
 
     def session_dict(self, rel_path: Optional[str] = None) -> Optional[Dict[str, Any]]:

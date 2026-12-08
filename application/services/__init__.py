@@ -13,6 +13,7 @@ from .parameters import read_di, write_di, read_settlement_day, write_settlement
 from .bluetooth import (read_bluetooth_state, configure_bluetooth,
                         collect_bluetooth_communication, collect_bluetooth_switch,
                         collect_bluetooth_pulse, restore_bluetooth_config)
+from .discovery import probe_meter_capabilities
 
 __all__ = [
     'observe', 'read_timetag', 'snapshot_state', 'save_state', 'load_state', 'parameter', 'restore_state',
@@ -24,4 +25,5 @@ __all__ = [
     'read_di', 'write_di', 'read_settlement_day', 'write_settlement_day',
     'read_bluetooth_state', 'configure_bluetooth', 'collect_bluetooth_communication',
     'collect_bluetooth_switch', 'collect_bluetooth_pulse', 'restore_bluetooth_config',
+    'probe_meter_capabilities',
 ]

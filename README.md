@@ -77,7 +77,7 @@ Arale/
 │   ├── plc.py                             载波端口配置与波特率协商
 │   ├── rs485.py                           RS485 端口读写
 │   ├── modules.py                         模组列表、版本与对象权限读取
-│   ├── services/                          纯电表跨领域编排（clocks / freezes / events / rates / clearing / parameters / bluetooth / state / common）
+│   ├── services/                          纯电表跨领域编排（clocks / freezes / events / rates / clearing / parameters / bluetooth / discovery / state / common）
 │   └── debug/                             通用白盒调试封装与配置加载器（gdb / swd / compose / observations / bench / config / environment）
 │
 ├── project/                               多型号表项目与日常测试方案

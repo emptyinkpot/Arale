@@ -269,6 +269,14 @@ class AraleGuiHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "message": "正在重新检测电表连接..."})
             return
 
+        if path == "/api/discover":
+            ok = ctrl.trigger_cap_probe()
+            if not ok:
+                self._send_json({"ok": False, "message": "未连通电表或当前串口占用中"}, status=409)
+                return
+            self._send_json({"ok": True, "message": "正在后台只读探明实表能力..."})
+            return
+
         if path == "/api/rescan":
             ctrl.rescan()
             self._send_json({"ok": True, "state": ctrl.state_dict()})
