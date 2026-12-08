@@ -37,7 +37,11 @@ packages = [
     "application.meter",
     "application.services",
     "application.debug",
+    "ui",
 ]
+
+[tool.setuptools.package-data]
+ui = ["index.html"]
 
 [tool.setuptools.package-dir]
 common = "src/common"
@@ -50,3 +54,4 @@ application = "application"
 "application.meter" = "application/meter"
 "application.services" = "application/services"
 "application.debug" = "application/debug"
+ui = "ui"

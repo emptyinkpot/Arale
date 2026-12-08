@@ -42,8 +42,13 @@
 
 ```text
 Arale/
-├── start.bat                              双击启动全屏 TUI 控制台（同款 Rich 备用屏）
-├── start.py                               控制台主程序：查看引擎、下属业务层与多型号测试方案并一键启动
+├── start.bat                              双击启动 GUI 桌面控制台（主力入口，传 --tui 可切备用 TUI）
+├── start_tui.bat                          双击启动全屏 TUI 备用控制台（Rich 备用屏）
+├── start.py                               TUI 备用控制台入口（复用 ui/core.py）
+├── ui/                                    控制台共用核与 GUI 前端
+│   ├── core.py                            工作区扫描、电表连接/热插拔监测、单串口任务调度与遥测解析
+│   ├── gui_server.py                      纯标准库本地 HTTP + SSE 服务（自动弹出独立桌面窗口）
+│   └── index.html                         浅色清爽实验室风前端（支持右上角一键深浅切换）
 ├── README.md                              本文件：架构与入口总览
 ├── GEMINI.md                              Gemini / Antigravity 工程规则与自动推送规范
 ├── CLAUDE.md                              Claude 工程规则与自动推送规范
@@ -153,11 +158,17 @@ pip install -e ".[jlink,cmsis-dap,bluetooth]"
 ### 2. 实机运行命令
 
 ```powershell
-# 推荐：启动全屏交互控制台（Enter/a 另开旁置黑窗运行，右侧实时展示步骤流程图与数据/帧流/事件；d 切数据视图，v 切详情，x 终止，c 测连接，l 开关日志）
+# 推荐（主力）：启动 GUI 桌面控制台（浅色实验室风 + 深浅切换，内置原始输出与可选“另开黑窗”，实时流程图/数据/帧流/历史日志）
 .\start.bat
+python ui/gui_server.py
+python ui/gui_server.py --browser   # 在默认浏览器标签页打开
+
+# 备用：启动全屏 TUI 控制台（Enter/a 另开旁置黑窗，右侧实时流程与数据看板）
+.\start_tui.bat
+.\start.bat --tui
 python start.py
-python start.py --no-log  # 启动时默认关闭日志落盘（可在界面按 l 随时切回）
-python start.py --once    # 单次打印引擎、业务层与方案总览
+python start.py --no-log            # 启动时默认关闭日志落盘（可在界面按 l 随时切回）
+python start.py --once              # 单次打印引擎、业务层与方案总览
 
 # 主力：纯串口 / BLE 黑盒采集（以 ez315 为例）
 python project/ez315/tests_com/_test_1_1_energy.py

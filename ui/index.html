@@ -1,0 +1,1164 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arale · 智能电表实验室控制台</title>
+<style>
+:root {
+  --bg: #f4f7fb;
+  --surface: #ffffff;
+  --surface-alt: #f8fafc;
+  --surface-hover: #eef4ff;
+  --border: #dfe6f0;
+  --border-strong: #cbd5e1;
+  --text: #0f172a;
+  --text-sub: #475569;
+  --text-dim: #64748b;
+  --accent: #0f62fe;
+  --accent-soft: #e8f0fe;
+  --accent-text: #0b4fd6;
+  --green: #059669;
+  --green-soft: #ecfdf5;
+  --green-border: #a7f3d0;
+  --amber: #d97706;
+  --amber-soft: #fffbeb;
+  --amber-border: #fde68a;
+  --red: #dc2626;
+  --red-soft: #fef2f2;
+  --red-border: #fecaca;
+  --cyan: #0891b2;
+  --cyan-soft: #ecfeff;
+  --term-bg: #f8fafc;
+  --term-text: #1e293b;
+  --shadow: 0 1px 3px rgba(15, 23, 42, .06), 0 1px 2px rgba(15, 23, 42, .04);
+  --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+  --sans: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+html[data-theme="dark"] {
+  --bg: #0b1120;
+  --surface: #131c31;
+  --surface-alt: #18233a;
+  --surface-hover: #1e2d4a;
+  --border: #24324d;
+  --border-strong: #334669;
+  --text: #e2e8f0;
+  --text-sub: #94a3b8;
+  --text-dim: #64748b;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, .16);
+  --accent-text: #93c5fd;
+  --green: #10b981;
+  --green-soft: rgba(16, 185, 129, .14);
+  --green-border: rgba(16, 185, 129, .35);
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, .14);
+  --amber-border: rgba(245, 158, 11, .35);
+  --red: #f87171;
+  --red-soft: rgba(239, 68, 68, .15);
+  --red-border: rgba(239, 68, 68, .35);
+  --cyan: #22d3ee;
+  --cyan-soft: rgba(34, 211, 238, .14);
+  --term-bg: #0a0f1c;
+  --term-text: #cbd5e1;
+  --shadow: 0 2px 6px rgba(0, 0, 0, .35);
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px;
+}
+body { display: flex; flex-direction: column; }
+
+/* 顶栏 */
+.topbar {
+  height: 54px; min-height: 54px; padding: 0 16px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  box-shadow: var(--shadow); z-index: 10;
+}
+.top-left, .top-center, .top-right { display: flex; align-items: center; gap: 10px; }
+.brand {
+  display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px;
+  letter-spacing: .2px; color: var(--text); white-space: nowrap;
+}
+.brand-dot {
+  width: 24px; height: 24px; border-radius: 7px; background: var(--accent);
+  color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 800;
+}
+select, input[type="text"], input[type="number"] {
+  background: var(--surface-alt); color: var(--text); border: 1px solid var(--border);
+  border-radius: 7px; padding: 5px 9px; font-size: 12.5px; font-family: var(--sans); outline: none;
+}
+select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: var(--surface-alt);
+  white-space: nowrap;
+}
+.pill.ok { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+.pill.checking { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+.pill.fail { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+.pill.running { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); cursor: pointer; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.pulse { animation: pulse 1.2s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+
+.nav-group {
+  display: flex; background: var(--surface-alt); border: 1px solid var(--border);
+  border-radius: 8px; padding: 2px; gap: 2px;
+}
+.nav-btn {
+  border: none; background: transparent; color: var(--text-sub); padding: 5px 12px;
+  border-radius: 6px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+}
+.nav-btn.active { background: var(--surface); color: var(--accent-text); box-shadow: var(--shadow); }
+.nav-btn:hover:not(.active) { color: var(--text); }
+
+.btn {
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  border-radius: 7px; padding: 5px 11px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: .12s;
+}
+.btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(1.07); }
+.btn.danger { background: var(--red); color: #fff; border-color: var(--red); }
+.btn.danger:hover { filter: brightness(1.08); }
+.btn.sm { padding: 3px 8px; font-size: 12px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+
+.check-label {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-sub);
+  cursor: pointer; user-select: none; white-space: nowrap;
+}
+.check-label input { accent-color: var(--accent); cursor: pointer; margin: 0; }
+
+/* 主内容区 */
+.main {
+  flex: 1; min-height: 0; display: grid; grid-template-columns: 330px 1fr;
+  gap: 12px; padding: 12px; overflow: hidden;
+}
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+}
+.card-head {
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: var(--surface-alt);
+}
+.card-title { font-weight: 700; font-size: 13px; color: var(--text); }
+
+/* 左侧列表 */
+.sub-tabs { display: flex; gap: 4px; padding: 8px 10px 0; }
+.sub-tab {
+  flex: 1; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text-sub);
+  border-radius: 7px; padding: 5px 6px; cursor: pointer; font-size: 12px; font-weight: 600; text-align: center;
+}
+.sub-tab.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+.search-box { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.search-box input { width: 100%; }
+.list-body { flex: 1; overflow-y: auto; padding: 6px; }
+.list-item {
+  padding: 8px 10px; border-radius: 8px; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+  border: 1px solid transparent; margin-bottom: 3px;
+}
+.list-item:hover { background: var(--surface-hover); }
+.list-item.selected { background: var(--accent-soft); border-color: var(--accent); }
+.list-row1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.item-name { font-weight: 600; font-family: var(--mono); font-size: 12.2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-sub { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge {
+  font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  background: var(--surface-alt); color: var(--text-sub); border: 1px solid var(--border); white-space: nowrap;
+}
+.badge.ok { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+.badge.fail { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+.badge.run { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+.badge.eng { background: var(--cyan-soft); color: var(--cyan); border-color: transparent; }
+
+/* 右侧工作区 */
+.right-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
+.action-bar {
+  padding: 10px 14px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px;
+}
+.action-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.plan-heading { min-width: 0; flex: 1; }
+.plan-title { font-size: 14.5px; font-weight: 700; color: var(--text); }
+.plan-meta { font-size: 11.5px; color: var(--text-dim); font-family: var(--mono); margin-top: 2px; }
+.action-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* 可视化 CLI 参数面板 */
+.args-drawer {
+  border-top: 1px dashed var(--border); padding-top: 9px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px;
+}
+.arg-field {
+  background: var(--surface-alt); border: 1px solid var(--border); border-radius: 7px;
+  padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
+}
+.arg-flag { font-family: var(--mono); font-size: 11.5px; font-weight: 700; color: var(--accent-text); }
+.arg-help { font-size: 11px; color: var(--text-dim); }
+.arg-extra { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.arg-extra input { flex: 1; font-family: var(--mono); }
+.cmd-preview {
+  grid-column: 1 / -1; font-family: var(--mono); font-size: 11.5px; color: var(--text-sub);
+  background: var(--surface-alt); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+  overflow-x: auto; white-space: nowrap;
+}
+
+/* 实时看板 */
+.monitor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.metrics-strip {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 8px 14px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: var(--shadow); font-size: 12.5px;
+}
+.metric-kv { display: inline-flex; align-items: center; gap: 5px; }
+.metric-k { color: var(--text-dim); }
+.metric-v { font-weight: 700; font-family: var(--mono); }
+.err-banner {
+  width: 100%; padding: 6px 10px; border-radius: 7px; background: var(--red-soft);
+  border: 1px solid var(--red-border); color: var(--red); font-weight: 600; font-size: 12px;
+}
+
+/* 流程图 */
+.flow-card { max-height: 196px; flex-shrink: 0; }
+.flow-body {
+  padding: 10px 12px; overflow-y: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.step-node {
+  display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface-alt); min-width: 148px; max-width: 260px;
+}
+.step-node.ok { border-color: var(--green-border); background: var(--green-soft); }
+.step-node.running { border-color: var(--amber-border); background: var(--amber-soft); }
+.step-node.fail { border-color: var(--red-border); background: var(--red-soft); }
+.step-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 12px; }
+.step-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-time { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+.step-detail { font-size: 11.2px; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-arrow { color: var(--text-dim); font-weight: 700; font-size: 13px; }
+
+/* 数据表格与输出 */
+.data-card { flex: 1; min-height: 0; }
+.data-toolbar {
+  padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--surface-alt);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.data-tabs { display: flex; gap: 4px; }
+.data-tab {
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-sub);
+  border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; font-weight: 600;
+}
+.data-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.data-tools { display: flex; align-items: center; gap: 8px; }
+.data-body { flex: 1; overflow: auto; }
+
+table.grid { width: 100%; border-collapse: collapse; font-size: 12.2px; }
+table.grid thead th {
+  position: sticky; top: 0; background: var(--surface-alt); color: var(--text-sub);
+  text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); font-weight: 700; z-index: 2;
+}
+table.grid tbody td {
+  padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: middle;
+}
+table.grid tbody tr:hover { background: var(--surface-hover); }
+table.grid tbody tr.row-ok td { color: var(--green); }
+table.grid tbody tr.row-warn td { color: var(--amber); background: var(--amber-soft); }
+table.grid tbody tr.row-err td { color: var(--red); background: var(--red-soft); }
+.mono { font-family: var(--mono); }
+.hex-cell { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+
+.term-box {
+  height: 100%; overflow: auto; padding: 10px 12px; background: var(--term-bg); color: var(--term-text);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+}
+.event-line {
+  padding: 4px 12px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12px;
+  display: flex; gap: 8px; align-items: baseline;
+}
+.ev-tag {
+  font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+  background: var(--accent-soft); color: var(--accent-text); min-width: 44px; text-align: center;
+}
+.ev-tag.ERR, .ev-tag.STOP { background: var(--red-soft); color: var(--red); }
+.ev-tag.BLE, .ev-tag.COM { background: var(--cyan-soft); color: var(--cyan); }
+.ev-tag.END { background: var(--green-soft); color: var(--green); }
+
+/* 方案详情与历史日志 */
+.detail-scroll { flex: 1; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+.kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.kv-box {
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt);
+}
+.kv-box .lbl { font-size: 11.5px; color: var(--text-dim); margin-bottom: 4px; }
+.kv-box .val { font-size: 13px; font-weight: 600; word-break: break-all; }
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-chip {
+  padding: 3px 9px; border-radius: 6px; background: var(--surface-alt); border: 1px solid var(--border);
+  font-family: var(--mono); font-size: 11.8px; color: var(--text);
+}
+.tag-chip.link { cursor: pointer; color: var(--accent-text); border-color: var(--accent-soft); background: var(--accent-soft); }
+.tag-chip.link:hover { border-color: var(--accent); }
+
+.logs-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px 1fr; gap: 10px; overflow: hidden; }
+.empty { padding: 36px 16px; text-align: center; color: var(--text-dim); font-size: 13px; }
+
+.toast {
+  position: fixed; right: 18px; bottom: 18px; z-index: 99; padding: 10px 14px; border-radius: 9px;
+  background: var(--text); color: var(--surface); font-size: 12.5px; font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0,0,0,.2); opacity: 0; transform: translateY(10px);
+  pointer-events: none; transition: .18s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast.err { background: var(--red); color: #fff; }
+.toast.ok { background: var(--green); color: #fff; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="top-left">
+    <div class="brand"><span class="brand-dot">⚡</span><span>Arale 控制台</span></div>
+    <select id="modelSelect" title="切换电表型号"></select>
+  </div>
+  <div class="top-center">
+    <div id="connPill" class="pill checking"><span class="dot pulse"></span><span>正在检测电表连接...</span></div>
+    <button id="probeBtn" class="btn sm" title="重新检测串口与管理芯表钟">重测连接</button>
+    <label class="check-label" title="取消勾选时设置 RUNLOG_NO_FILE=1，仅在界面显示不写磁盘日志">
+      <input type="checkbox" id="saveLogCheck" checked>
+      <span>日志落盘</span>
+    </label>
+  </div>
+  <div class="top-right">
+    <div class="nav-group">
+      <button class="nav-btn active" data-view="plans">测试方案</button>
+      <button class="nav-btn" data-view="apps">通用业务层</button>
+      <button class="nav-btn" data-view="engines">底层引擎</button>
+    </div>
+    <button id="rescanBtn" class="btn sm" title="重新扫描仓库目录">刷新</button>
+    <button id="themeBtn" class="btn sm" title="切换浅色 / 深色主题">🌙 深色</button>
+  </div>
+</header>
+
+<main class="main" id="mainRoot"></main>
+<div id="toast" class="toast"></div>
+
+<script>
+const S = {
+  state: null,
+  view: "plans",
+  planTab: "tests_com",
+  planSearch: "",
+  selectedPlanRel: null,
+  rightTab: "monitor", // "monitor" | "detail" | "logs"
+  dataTab: "data",     // "data" | "frames" | "events" | "output"
+  dataSearch: "",
+  onlyIssues: false,
+  autoFollow: true,
+  openConsole: false,
+  argsOpen: false,
+  argValues: {},       // { rel_path: { flag: val } }
+  extraRaw: {},        // { rel_path: str }
+  sessions: {},        // { rel_path: sessionDict }
+  logsCache: {},       // { rel_path: [logItem] }
+  logPreview: null,    // { name, rel_path, content }
+  appFilter: "全部",
+  appSearch: "",
+  selectedApp: null,
+  selectedEngineKey: null,
+  lastMainSig: "",
+  toastTimer: null,
+};
+
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+function toast(msg, kind = "") {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "toast show" + (kind ? " " + kind : "");
+  clearTimeout(S.toastTimer);
+  S.toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem("arale_theme", theme);
+  document.getElementById("themeBtn").textContent = theme === "dark" ? "☀️ 浅色" : "🌙 深色";
+}
+
+async function apiGet(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  return await r.json();
+}
+
+async function apiPost(url, data = {}) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const body = await r.json();
+  return { ok: r.ok, status: r.status, body };
+}
+
+function getCurrentModel() {
+  const models = S.state?.catalog?.models || [];
+  return models.find(m => m.name === S.state.active_model) || models[0] || null;
+}
+
+function getVisiblePlans() {
+  if (!S.state) return [];
+  let list = [];
+  if (S.planTab === "scripts") {
+    list = S.state.catalog.ops_plans || [];
+  } else {
+    const m = getCurrentModel();
+    list = m ? (S.planTab === "tests_com" ? m.plans_com : m.plans_wb) : [];
+  }
+  const kw = S.planSearch.trim().toLowerCase();
+  if (kw) {
+    list = list.filter(p =>
+      p.name.toLowerCase().includes(kw) ||
+      p.title.toLowerCase().includes(kw) ||
+      p.summary.toLowerCase().includes(kw)
+    );
+  }
+  return list;
+}
+
+function findPlanByRel(rel) {
+  if (!S.state || !rel) return null;
+  for (const m of S.state.catalog.models || []) {
+    for (const p of [...m.plans_com, ...m.plans_wb]) {
+      if (p.rel_path === rel) return p;
+    }
+  }
+  return (S.state.catalog.ops_plans || []).find(p => p.rel_path === rel) || null;
+}
+
+function buildPlanArgs(plan) {
+  const vals = S.argValues[plan.rel_path] || {};
+  const args = [];
+  for (const opt of plan.cli_options || []) {
+    const v = vals[opt.flag];
+    if (opt.is_bool) {
+      if (v === true) args.push(opt.flag);
+    } else if (v !== undefined && String(v).trim() !== "") {
+      args.push(opt.flag, String(v).trim());
+    }
+  }
+  return args;
+}
+
+function renderTopbar() {
+  if (!S.state) return;
+  const sel = document.getElementById("modelSelect");
+  const models = S.state.catalog.models || [];
+  sel.innerHTML = models.map(m =>
+    `<option value="${esc(m.name)}" ${m.name === S.state.active_model ? "selected" : ""}>${esc(m.name)} (${esc(m.table_addr)})</option>`
+  ).join("") || `<option value="">未检测到型号</option>`;
+
+  document.getElementById("saveLogCheck").checked = !!S.state.save_log;
+  const pill = document.getElementById("connPill");
+  const probeBtn = document.getElementById("probeBtn");
+  const act = S.state.active_run;
+
+  if (act && act.state === "running") {
+    pill.className = "pill running";
+    pill.innerHTML = `<span class="dot pulse"></span><span>运行中: ${esc(act.plan_name)} (${Number(act.elapsed).toFixed(1)}s · TX ${act.tx_count}/RX ${act.rx_count})</span>`;
+    pill.onclick = () => jumpToPlan(act.plan_rel);
+    probeBtn.disabled = true;
+  } else {
+    const c = S.state.conn || {};
+    pill.onclick = null;
+    probeBtn.disabled = false;
+    if (c.state === "ok") {
+      pill.className = "pill ok";
+      pill.innerHTML = `<span class="dot"></span><span>${esc(c.port)} 已连通 · 表钟 ${esc(c.clock || "-")}</span>`;
+    } else if (c.state === "checking") {
+      pill.className = "pill checking";
+      pill.innerHTML = `<span class="dot pulse"></span><span>正在检测电表连接...</span>`;
+    } else {
+      pill.className = "pill fail";
+      pill.title = c.detail || "";
+      pill.innerHTML = `<span class="dot"></span><span>电表未连通 · ${esc((c.detail || "请检查串口").slice(0, 34))}</span>`;
+    }
+  }
+
+  document.querySelectorAll(".nav-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.view === S.view);
+  });
+}
+
+function rowClass(style) {
+  if (!style) return "";
+  if (style.includes("red")) return "row-err";
+  if (style.includes("yellow")) return "row-warn";
+  if (style.includes("green")) return "row-ok";
+  return "";
+}
+
+function renderFlowchart(steps, state) {
+  if (!steps || !steps.length) return `<div class="empty">暂无流程步骤</div>`;
+  const icons = { ok: "✔", running: "▶", fail: "✖" };
+  let html = "";
+  steps.forEach((st, idx) => {
+    const cnt = st.count > 1 ? ` ×${st.count}` : "";
+    const el = st.elapsed != null ? `${Number(st.elapsed).toFixed(2)}s` : "";
+    html += `
+      <div class="step-node ${esc(st.status)}" title="${esc(st.title + (st.detail ? " — " + st.detail : ""))}">
+        <div class="step-top">
+          <span class="step-title">${icons[st.status] || "○"} ${esc(st.title)}${cnt}</span>
+          <span class="step-time">${esc(el)}</span>
+        </div>
+        <div class="step-detail">${esc(st.detail || "-")}</div>
+      </div>
+    `;
+    if (idx < steps.length - 1 || state === "running") {
+      html += `<span class="step-arrow">→</span>`;
+    }
+  });
+  if (state === "running") {
+    html += `<div class="step-node"><div class="step-top"><span class="step-title">◌ 后续步骤中...</span></div><div class="step-detail">实时接收中</div></div>`;
+  }
+  return html;
+}
+
+function renderDataArea(sess) {
+  const kw = S.dataSearch.trim().toLowerCase();
+  if (S.dataTab === "data") {
+    let rows = sess.data_rows || [];
+    if (S.onlyIssues) rows = rows.filter(r => /red|yellow/.test(r.style || ""));
+    if (kw) rows = rows.filter(r => `${r.chip} ${r.oad} ${r.label} ${r.value} ${r.extra}`.toLowerCase().includes(kw));
+    if (!rows.length) return `<div class="empty">${sess.state === "running" ? "等待业务数据返回..." : "当前筛选下无业务数据"}</div>`;
+    return `<table class="grid">
+      <thead><tr><th style="width:74px">时刻</th><th style="width:66px">芯片</th><th style="width:104px">OAD / 项</th><th style="width:140px">含义</th><th>数值 / 结果</th><th style="width:160px">原始 / 耗时</th></tr></thead>
+      <tbody>${rows.map(r => `<tr class="${rowClass(r.style)}">
+        <td class="mono">${esc(r.clock)}</td><td>${esc(r.chip)}</td><td class="mono">${esc(r.oad)}</td>
+        <td>${esc(r.label)}</td><td class="mono" style="font-weight:600">${esc(r.value)}</td><td class="mono">${esc(r.extra)}</td>
+      </tr>`).join("")}</tbody></table>`;
+  }
+  if (S.dataTab === "frames") {
+    let rows = sess.frame_rows || [];
+    if (kw) rows = rows.filter(r => `${r.direction} ${r.protocol} ${r.target} ${r.hex_str}`.toLowerCase().includes(kw));
+    if (!rows.length) return `<div class="empty">暂无串口或蓝牙帧收发记录</div>`;
+    return `<table class="grid">
+      <thead><tr><th style="width:74px">时刻</th><th style="width:82px">方向</th><th style="width:52px">协议</th><th style="width:110px">对象</th><th style="width:104px">长度 / 耗时</th><th>完整 HEX 帧</th><th style="width:58px">操作</th></tr></thead>
+      <tbody>${rows.map((r, i) => `<tr>
+        <td class="mono">${esc(r.clock)}</td>
+        <td style="font-weight:700;color:${r.direction.startsWith("发") ? "var(--accent-text)" : "var(--green)"}">${esc(r.direction)}</td>
+        <td class="mono">${esc(r.protocol)}</td>
+        <td class="mono">${esc(r.target)}</td>
+        <td class="mono">${esc(r.length)}</td>
+        <td class="hex-cell">${esc(r.hex_str)}</td>
+        <td><button class="btn sm" onclick="copyFrame(${i})">复制</button></td>
+      </tr>`).join("")}</tbody></table>`;
+  }
+  if (S.dataTab === "events") {
+    let rows = sess.event_rows || [];
+    if (S.onlyIssues) rows = rows.filter(r => /red|yellow/.test(r.style || "") || r.tag === "ERR" || r.tag === "STOP");
+    if (kw) rows = rows.filter(r => `${r.tag} ${r.text}`.toLowerCase().includes(kw));
+    if (!rows.length) return `<div class="empty">暂无运行事件</div>`;
+    return rows.map(r => `<div class="event-line">
+      <span style="color:var(--text-dim)">${esc(r.clock)}</span>
+      <span class="ev-tag ${esc(r.tag)}">${esc(r.tag)}</span>
+      <span style="color:${r.style?.includes("red") ? "var(--red)" : r.style?.includes("green") ? "var(--green)" : "var(--text)"}">${esc(r.text)}</span>
+    </div>`).join("");
+  }
+  // 原始输出
+  let lines = sess.output_lines || [];
+  if (kw) lines = lines.filter(l => l.toLowerCase().includes(kw));
+  return `<div class="term-box" id="termBox">${esc(lines.join("\n") || (sess.open_console ? "当前使用独立黑窗运行（B 通道关键输出同步显示于此）" : "等待脚本标准输出..."))}</div>`;
+}
+
+function renderPlanDetail(plan) {
+  const m = getCurrentModel();
+  const chips = m ? Object.entries(m.chips || {}).map(([k, v]) => `${k}=${v}`).join(" · ") : "-";
+  const lr = S.state.last_runs?.[plan.rel_path];
+  return `<div class="card" style="flex:1"><div class="detail-scroll">
+    <div class="kv-grid">
+      <div class="kv-box"><div class="lbl">测试方案标题</div><div class="val">${esc(plan.title)}</div></div>
+      <div class="kv-box"><div class="lbl">脚本路径与规模</div><div class="val mono">${esc(plan.rel_path)} (${plan.lines} 行)</div></div>
+      <div class="kv-box"><div class="lbl">当前目标型号</div><div class="val">${esc(m ? `${m.name} · ${m.project_name}` : "-")}</div></div>
+      <div class="kv-box"><div class="lbl">MCU / 表号 / AF</div><div class="val mono">${esc(m ? `${m.mcu} | ${m.table_addr} | ${chips}` : "-")}</div></div>
+      <div class="kv-box"><div class="lbl">本次会话运行记录</div><div class="val">${lr ? `退出码 ${lr.rc} · 耗时 ${lr.elapsed}s @ ${lr.ts}` : "尚未运行"}</div></div>
+      <div class="kv-box"><div class="lbl">最近磁盘日志</div><div class="val mono">${esc(plan.last_log || "-")}</div></div>
+    </div>
+    <div>
+      <div style="font-weight:700;margin-bottom:6px">涉及底层引擎</div>
+      <div class="chip-list">${(plan.engines || []).map(e => `<span class="tag-chip link" onclick="jumpToEngine('${esc(e)}')">${esc(e)}</span>`).join("") || `<span class="tag-chip">-</span>`}</div>
+    </div>
+    <div>
+      <div style="font-weight:700;margin-bottom:6px">依赖业务层模块 (${(plan.apps || []).length})</div>
+      <div class="chip-list">${(plan.apps || []).map(a => `<span class="tag-chip link" onclick="jumpToApp('${esc(a)}')">${esc(a)}</span>`).join("") || `<span class="tag-chip">直接调用引擎/白盒</span>`}</div>
+    </div>
+    <div>
+      <div style="font-weight:700;margin-bottom:6px">命令行参数 (${(plan.cli_options || []).length})</div>
+      <div class="chip-list">${(plan.cli_options || []).map(o => `<span class="tag-chip">${esc(o.flag)}${o.default != null ? "=" + esc(o.default) : ""}</span>`).join("") || `<span class="tag-chip">默认无需额外参数</span>`}</div>
+    </div>
+  </div></div>`;
+}
+
+function renderPlanLogs(plan) {
+  const logs = S.logsCache[plan.rel_path];
+  if (logs === undefined) {
+    loadPlanLogs(plan.rel_path);
+    return `<div class="card" style="flex:1"><div class="empty">正在读取历史日志列表...</div></div>`;
+  }
+  const preview = S.logPreview;
+  return `<div class="logs-split">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">历史记录 (${logs.length})</span>
+        <button class="btn sm" onclick="loadPlanLogs('${esc(plan.rel_path)}', true)">刷新</button>
+      </div>
+      <div class="list-body">
+        ${logs.length ? logs.map(l => {
+          const sel = preview && preview.rel_path === l.rel_path;
+          const kb = (l.size / 1024).toFixed(1) + " KB";
+          return `<div class="list-item ${sel ? "selected" : ""}" onclick="openLogItem('${esc(l.rel_path)}','${esc(l.ext)}')">
+            <div class="list-row1"><span class="item-name">${esc(l.name)}</span><span class="badge">${esc(l.ext)}</span></div>
+            <div class="item-sub">${esc(l.mtime)} · ${kb}${l.ext === ".html" ? " · 点击新窗口打开报告" : ""}</div>
+          </div>`;
+        }).join("") : `<div class="empty">该方案暂无历史日志</div>`}
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">${preview ? esc(preview.name) : "日志 / JSON 预览"}</span>
+        ${preview ? `<button class="btn sm" onclick="copyText(S.logPreview.content)">复制内容</button>` : ""}
+      </div>
+      <div class="term-box">${preview ? esc(preview.content) : "点击左侧 .log / .json 文件在此预览，点击 .html 报告将在新窗口打开完整页面。"}</div>
+    </div>
+  </div>`;
+}
+
+function renderPlansView() {
+  const plans = getVisiblePlans();
+  if (!S.selectedPlanRel || !plans.some(p => p.rel_path === S.selectedPlanRel)) {
+    S.selectedPlanRel = plans[0]?.rel_path || null;
+  }
+  const plan = plans.find(p => p.rel_path === S.selectedPlanRel) || null;
+  const act = S.state.active_run;
+  const activeRel = act && act.state === "running" ? act.plan_rel : null;
+
+  const leftHtml = `
+    <section class="card">
+      <div class="sub-tabs">
+        ${[["tests_com","黑盒主力"],["tests","白盒参考"],["scripts","实机运维"]].map(([k, lbl]) =>
+          `<button class="sub-tab ${S.planTab === k ? "active" : ""}" onclick="setPlanTab('${k}')">${lbl}</button>`
+        ).join("")}
+      </div>
+      <div class="search-box">
+        <input type="text" id="planSearchInput" placeholder="搜索测试方案名称或描述..." value="${esc(S.planSearch)}">
+      </div>
+      <div class="list-body">
+        ${plans.length ? plans.map(p => {
+          const isAct = p.rel_path === activeRel;
+          const lr = S.state.last_runs?.[p.rel_path];
+          let badge = `<span class="badge">${esc(p.last_log)}</span>`;
+          if (isAct) badge = `<span class="badge run">● ${Number(act.elapsed).toFixed(0)}s</span>`;
+          else if (lr) badge = `<span class="badge ${lr.rc === 0 ? "ok" : "fail"}">${lr.rc === 0 ? "OK" : "E" + lr.rc} ${esc(lr.ts)}</span>`;
+          return `<div class="list-item ${p.rel_path === S.selectedPlanRel ? "selected" : ""}" onclick="selectPlan('${esc(p.rel_path)}')">
+            <div class="list-row1"><span class="item-name">${esc(p.name)}</span>${badge}</div>
+            <div class="item-sub">${esc(p.title)}</div>
+          </div>`;
+        }).join("") : `<div class="empty">当前分组或搜索条件下无测试方案</div>`}
+      </div>
+    </section>
+  `;
+
+  if (!plan) {
+    return leftHtml + `<section class="card"><div class="empty">请从左侧选择一个测试方案</div></section>`;
+  }
+
+  const sess = S.sessions[plan.rel_path] || null;
+  const anyRunning = !!activeRel;
+  const isThisRunning = activeRel === plan.rel_path;
+  const effectiveTab = S.rightTab === "monitor" && !sess ? "detail" : S.rightTab;
+
+  const builtArgs = buildPlanArgs(plan);
+  const extraRaw = S.extraRaw[plan.rel_path] || "";
+  const fullCmd = [plan.cmd_preview, ...builtArgs, extraRaw].filter(Boolean).join(" ");
+
+  let argsHtml = "";
+  if (S.argsOpen) {
+    const vals = S.argValues[plan.rel_path] || {};
+    const fields = (plan.cli_options || []).map(opt => {
+      const cur = vals[opt.flag];
+      let inputEl = "";
+      if (opt.is_bool) {
+        inputEl = `<label class="check-label"><input type="checkbox" ${cur ? "checked" : ""} onchange="setArgVal('${esc(plan.rel_path)}','${esc(opt.flag)}',this.checked)"><span>启用此开关</span></label>`;
+      } else if (opt.choices && opt.choices.length) {
+        inputEl = `<select onchange="setArgVal('${esc(plan.rel_path)}','${esc(opt.flag)}',this.value)">
+          <option value="">默认 (${esc(opt.default ?? "未指定")})</option>
+          ${opt.choices.map(c => `<option value="${esc(c)}" ${String(cur ?? "") === String(c) ? "selected" : ""}>${esc(c)}</option>`).join("")}
+        </select>`;
+      } else {
+        inputEl = `<input type="text" placeholder="默认: ${esc(opt.default ?? "空")}" value="${esc(cur ?? "")}" oninput="setArgVal('${esc(plan.rel_path)}','${esc(opt.flag)}',this.value)">`;
+      }
+      return `<div class="arg-field">
+        <div class="arg-flag">${esc(opt.flag)}</div>
+        ${inputEl}
+        ${opt.help ? `<div class="arg-help">${esc(opt.help)}</div>` : ""}
+      </div>`;
+    }).join("");
+    argsHtml = `<div class="args-drawer">
+      ${fields}
+      <div class="arg-extra">
+        <span style="font-size:12px;color:var(--text-sub);white-space:nowrap">附加原始参数:</span>
+        <input type="text" placeholder="例如 --scan-time 5 --idle-seconds 30" value="${esc(extraRaw)}" oninput="setExtraRaw('${esc(plan.rel_path)}', this.value)">
+        <button class="btn sm" onclick="clearPlanArgs('${esc(plan.rel_path)}')">重置</button>
+      </div>
+      <div class="cmd-preview" id="cmdPreview">$ ${esc(fullCmd)}</div>
+    </div>`;
+  }
+
+  let bodyHtml = "";
+  if (effectiveTab === "monitor" && sess) {
+    const stMap = {
+      running: ["● 运行中", "checking"],
+      ok: ["✔ 已完成", "ok"],
+      fail: [`✖ 异常 (E${sess.returncode})`, "fail"],
+      stopped: ["■ 已终止", "fail"],
+    };
+    const [stTxt, stCls] = stMap[sess.state] || ["● 状态", ""];
+    bodyHtml = `<div class="monitor-wrap">
+      <div class="metrics-strip">
+        <span class="pill ${stCls}">${stTxt} · ${Number(sess.elapsed).toFixed(1)}s</span>
+        <span class="metric-kv"><span class="metric-k">串口</span><span class="metric-v">${esc(sess.port || "-")}</span></span>
+        <span class="metric-kv"><span class="metric-k">表钟</span><span class="metric-v">${esc(sess.meter_clock || "-")}</span></span>
+        ${sess.in_factory != null ? `<span class="metric-kv"><span class="metric-k">厂内</span><span class="metric-v" style="color:${sess.in_factory ? "var(--amber)" : "var(--green)"}">${sess.in_factory ? "是" : "否"}</span></span>` : ""}
+        <span class="metric-kv"><span class="metric-k">收发帧</span><span class="metric-v">TX ${sess.tx_count} / RX ${sess.rx_count}</span></span>
+        <span class="metric-kv"><span class="metric-k">方式</span><span class="metric-v">${sess.open_console ? "独立黑窗" : "GUI 内置"}</span></span>
+        ${sess.error_msg ? `<div class="err-banner">错误: ${esc(sess.error_msg)}</div>` : ""}
+      </div>
+
+      <div class="card flow-card">
+        <div class="card-head">
+          <span class="card-title">步骤流程图 (${(sess.steps || []).length} 步)</span>
+          <span style="font-size:11.5px;color:var(--text-dim)">启动 ${esc(sess.started_at)} · 日志: ${esc(sess.log_path || (sess.save_log ? "开启" : "不落盘"))}</span>
+        </div>
+        <div class="flow-body" id="flowBody">${renderFlowchart(sess.steps, sess.state)}</div>
+      </div>
+
+      <div class="card data-card">
+        <div class="data-toolbar">
+          <div class="data-tabs">
+            ${[
+              ["data", `结构化数据 (${(sess.data_rows || []).length})`],
+              ["frames", `原始帧流 (${(sess.frame_rows || []).length})`],
+              ["events", `事件日志 (${(sess.event_rows || []).length})`],
+              ["output", `原始输出 (${(sess.output_lines || []).length})`],
+            ].map(([k, lbl]) => `<button class="data-tab ${S.dataTab === k ? "active" : ""}" onclick="setDataTab('${k}')">${lbl}</button>`).join("")}
+          </div>
+          <div class="data-tools">
+            <input type="text" id="dataSearchInput" placeholder="过滤数据/OAD/帧..." style="width:155px" value="${esc(S.dataSearch)}">
+            ${(S.dataTab === "data" || S.dataTab === "events") ? `<label class="check-label"><input type="checkbox" ${S.onlyIssues ? "checked" : ""} onchange="S.onlyIssues=this.checked;renderMain()"><span>仅看异常</span></label>` : ""}
+            ${S.dataTab === "data" ? `<button class="btn sm" onclick="exportDataCsv()">导出 CSV</button>` : ""}
+            ${S.dataTab === "output" ? `<button class="btn sm" onclick="copyOutput()">复制输出</button>` : ""}
+          </div>
+        </div>
+        <div class="data-body" id="dataBody">${renderDataArea(sess)}</div>
+      </div>
+    </div>`;
+  } else if (effectiveTab === "logs") {
+    bodyHtml = renderPlanLogs(plan);
+  } else {
+    bodyHtml = renderPlanDetail(plan);
+  }
+
+  const rightHtml = `
+    <section class="right-col">
+      <div class="action-bar">
+        <div class="action-top">
+          <div class="plan-heading">
+            <div class="plan-title">${esc(plan.title)}</div>
+            <div class="plan-meta">${esc(plan.rel_path)} · ${plan.lines} 行</div>
+          </div>
+          <div class="action-btns">
+            <label class="check-label" title="勾选后同时弹出独立旁置黑窗显示滚屏；默认不勾选，直接在下方「原始输出」标签查看">
+              <input type="checkbox" ${S.openConsole ? "checked" : ""} onchange="S.openConsole=this.checked">
+              <span>另开黑窗</span>
+            </label>
+            <button class="btn sm" onclick="S.argsOpen=!S.argsOpen;renderMain()">⚙ 参数${builtArgs.length || extraRaw ? " (已设)" : ""}</button>
+            ${isThisRunning
+              ? `<button class="btn danger" onclick="stopActiveRun()">■ 终止测试</button>`
+              : `<button class="btn primary" onclick="startSelectedPlan()">▶ 开始测试</button>`}
+            ${anyRunning && !isThisRunning ? `<button class="btn danger sm" onclick="stopActiveRun()">■ 终止占用任务</button>` : ""}
+            <div class="nav-group">
+              <button class="nav-btn ${effectiveTab === "monitor" ? "active" : ""}" ${sess ? "" : "disabled"} onclick="S.rightTab='monitor';renderMain()">实时看板</button>
+              <button class="nav-btn ${effectiveTab === "detail" ? "active" : ""}" onclick="S.rightTab='detail';renderMain()">方案详情</button>
+              <button class="nav-btn ${effectiveTab === "logs" ? "active" : ""}" onclick="S.rightTab='logs';loadPlanLogs('${esc(plan.rel_path)}');renderMain()">历史日志</button>
+            </div>
+          </div>
+        </div>
+        ${argsHtml}
+      </div>
+      ${bodyHtml}
+    </section>
+  `;
+  return leftHtml + rightHtml;
+}
+
+function renderAppsView() {
+  const allApps = S.state.catalog.apps || [];
+  let items = S.appFilter === "全部" ? allApps : allApps.filter(a => (a.engines || []).includes(S.appFilter));
+  const kw = S.appSearch.trim().toLowerCase();
+  if (kw) items = items.filter(a => a.name.toLowerCase().includes(kw) || a.summary.toLowerCase().includes(kw));
+  if (!S.selectedApp || !items.some(a => a.name === S.selectedApp)) S.selectedApp = items[0]?.name || null;
+  const app = items.find(a => a.name === S.selectedApp) || null;
+
+  const left = `<section class="card">
+    <div class="sub-tabs">
+      ${["全部","meterlib","swdbg","common"].map(f =>
+        `<button class="sub-tab ${S.appFilter === f ? "active" : ""}" onclick="S.appFilter='${f}';renderMain()">${f}</button>`
+      ).join("")}
+    </div>
+    <div class="search-box"><input type="text" id="appSearchInput" placeholder="搜索业务模块..." value="${esc(S.appSearch)}"></div>
+    <div class="list-body">
+      ${items.map(a => `<div class="list-item ${a.name === S.selectedApp ? "selected" : ""}" onclick="S.selectedApp='${esc(a.name)}';renderMain()">
+        <div class="list-row1"><span class="item-name">${esc(a.name.replace("application.",""))}</span><span class="badge">${esc(a.group)}</span></div>
+        <div class="item-sub">${esc(a.summary)}</div>
+      </div>`).join("") || `<div class="empty">无匹配业务模块</div>`}
+    </div>
+  </section>`;
+
+  const right = !app ? `<section class="card"><div class="empty">请选择业务模块</div></section>` : `
+    <section class="card"><div class="card-head"><span class="card-title">${esc(app.name)}</span><span class="badge">${esc(app.group)} · ${app.lines} 行</span></div>
+    <div class="detail-scroll">
+      <div class="kv-grid">
+        <div class="kv-box"><div class="lbl">文件路径</div><div class="val mono">${esc(app.rel_path)}</div></div>
+        <div class="kv-box"><div class="lbl">模块说明</div><div class="val">${esc(app.summary)}</div></div>
+      </div>
+      <div><div style="font-weight:700;margin-bottom:6px">依赖底层引擎</div>
+        <div class="chip-list">${(app.engines || []).map(e => `<span class="tag-chip link" onclick="jumpToEngine('${esc(e)}')">${esc(e)}</span>`).join("") || `<span class="tag-chip">无</span>`}</div>
+      </div>
+      <div><div style="font-weight:700;margin-bottom:6px">公开能力 (${app.exports.length})</div>
+        <div class="chip-list">${app.exports.map(e => `<span class="tag-chip">${esc(e)}</span>`).join("") || `<span class="tag-chip">无公开函数/类</span>`}</div>
+      </div>
+      <div><div style="font-weight:700;margin-bottom:6px">调用本模块的测试方案 (${app.dependents.length})</div>
+        <div class="chip-list">${app.dependents.map(p => `<span class="tag-chip link" onclick="jumpToPlan('${esc(p)}')">${esc(p)}</span>`).join("") || `<span class="tag-chip">暂无直接调用</span>`}</div>
+      </div>
+    </div></section>`;
+  return left + right;
+}
+
+function renderEnginesView() {
+  const cat = S.state.catalog;
+  const rows = [];
+  for (const eng of cat.engine_order || []) {
+    rows.push({ key: `eng:${eng}`, isGroup: true, eng, meta: cat.engine_meta[eng], mods: cat.engines[eng] || [] });
+    for (const m of cat.engines[eng] || []) rows.push({ key: `mod:${m.name}`, isGroup: false, eng, mod: m });
+  }
+  if (!S.selectedEngineKey || !rows.some(r => r.key === S.selectedEngineKey)) S.selectedEngineKey = rows[0]?.key || null;
+  const cur = rows.find(r => r.key === S.selectedEngineKey) || rows[0];
+
+  const left = `<section class="card">
+    <div class="card-head"><span class="card-title">底层引擎 (src/)</span><span class="badge">${rows.filter(r => !r.isGroup).length} 模块</span></div>
+    <div class="list-body">
+      ${rows.map(r => r.isGroup
+        ? `<div class="list-item ${r.key === S.selectedEngineKey ? "selected" : ""}" onclick="S.selectedEngineKey='${esc(r.key)}';renderMain()">
+            <div class="list-row1"><span class="item-name" style="color:var(--accent-text)">[${esc(r.eng)}] ${esc(r.meta.label)}</span><span class="badge eng">${r.mods.length} 个</span></div>
+            <div class="item-sub">${esc(r.meta.desc)}</div>
+          </div>`
+        : `<div class="list-item ${r.key === S.selectedEngineKey ? "selected" : ""}" style="padding-left:22px" onclick="S.selectedEngineKey='${esc(r.key)}';renderMain()">
+            <div class="list-row1"><span class="item-name">└ ${esc(r.mod.name.split(".")[1])}.py</span><span class="badge">${r.mod.lines} 行</span></div>
+          </div>`
+      ).join("")}
+    </div>
+  </section>`;
+
+  const engApps = (cat.apps || []).filter(a => (a.engines || []).includes(cur.eng));
+  let right = "";
+  if (cur.isGroup) {
+    const totalLines = cur.mods.reduce((s, m) => s + m.lines, 0);
+    right = `<section class="card"><div class="card-head"><span class="card-title">src/${esc(cur.eng)}/ · ${esc(cur.meta.label)}</span><span class="badge eng">${cur.mods.length} 模块 / ${totalLines} 行</span></div>
+      <div class="detail-scroll">
+        <div class="kv-box"><div class="lbl">引擎定位</div><div class="val">${esc(cur.meta.desc)}</div></div>
+        <div><div style="font-weight:700;margin-bottom:6px">包含模块</div>
+          <div class="chip-list">${cur.mods.map(m => `<span class="tag-chip link" onclick="S.selectedEngineKey='mod:${esc(m.name)}';renderMain()">${esc(m.name)} (${m.lines}行)</span>`).join("")}</div>
+        </div>
+        <div><div style="font-weight:700;margin-bottom:6px">支撑的下属业务层模块 (${engApps.length})</div>
+          <div class="chip-list">${engApps.map(a => `<span class="tag-chip link" onclick="jumpToApp('${esc(a.name)}')">[${esc(a.group)}] ${esc(a.name)}</span>`).join("")}</div>
+        </div>
+      </div></section>`;
+  } else {
+    const m = cur.mod;
+    right = `<section class="card"><div class="card-head"><span class="card-title">${esc(m.name)}</span><span class="badge">${m.lines} 行</span></div>
+      <div class="detail-scroll">
+        <div class="kv-grid">
+          <div class="kv-box"><div class="lbl">文件路径</div><div class="val mono">${esc(m.rel_path)}</div></div>
+          <div class="kv-box"><div class="lbl">模块说明</div><div class="val">${esc(m.summary)}</div></div>
+        </div>
+        <div><div style="font-weight:700;margin-bottom:6px">公开接口 (${m.exports.length})</div>
+          <div class="chip-list">${m.exports.map(e => `<span class="tag-chip">${esc(e)}</span>`).join("") || `<span class="tag-chip">无公开函数/类</span>`}</div>
+        </div>
+        <div><div style="font-weight:700;margin-bottom:6px">所属引擎下属业务 (${engApps.length})</div>
+          <div class="chip-list">${engApps.map(a => `<span class="tag-chip link" onclick="jumpToApp('${esc(a.name)}')">${esc(a.name)}</span>`).join("")}</div>
+        </div>
+      </div></section>`;
+  }
+  return left + right;
+}
+
+function shouldSkipFullRender() {
+  const el = document.activeElement;
+  if (!el) return false;
+  if (el.closest && el.closest(".args-drawer")) return true;
+  return false;
+}
+
+function renderMain(force = false) {
+  if (!S.state) return;
+  if (!force && shouldSkipFullRender()) return;
+  const activeEl = document.activeElement;
+  const focusId = activeEl && activeEl.id ? activeEl.id : null;
+  const selStart = activeEl && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+  const prevTerm = document.getElementById("termBox");
+  const prevData = document.getElementById("dataBody");
+  const prevFlow = document.getElementById("flowBody");
+  const stickTerm = !prevTerm || (prevTerm.scrollHeight - prevTerm.scrollTop - prevTerm.clientHeight < 28);
+  const stickData = !prevData || (prevData.scrollHeight - prevData.scrollTop - prevData.clientHeight < 28);
+  const savedTermTop = prevTerm ? prevTerm.scrollTop : 0;
+  const savedDataTop = prevData ? prevData.scrollTop : 0;
+  const savedFlowTop = prevFlow ? prevFlow.scrollTop : 0;
+
+  const root = document.getElementById("mainRoot");
+  if (S.view === "plans") root.innerHTML = renderPlansView();
+  else if (S.view === "apps") root.innerHTML = renderAppsView();
+  else root.innerHTML = renderEnginesView();
+
+  const bindInput = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", e => fn(e.target.value));
+  };
+  bindInput("planSearchInput", v => { S.planSearch = v; renderMain(true); });
+  bindInput("dataSearchInput", v => { S.dataSearch = v; renderMain(true); });
+  bindInput("appSearchInput", v => { S.appSearch = v; renderMain(true); });
+
+  if (focusId) {
+    const el = document.getElementById(focusId);
+    if (el) {
+      el.focus();
+      if (selStart != null && el.setSelectionRange) el.setSelectionRange(selStart, selStart);
+    }
+  }
+  const tb = document.getElementById("termBox");
+  if (tb) tb.scrollTop = stickTerm ? tb.scrollHeight : savedTermTop;
+  const db = document.getElementById("dataBody");
+  if (db && S.dataTab !== "output") db.scrollTop = stickData ? db.scrollHeight : savedDataTop;
+  const fb = document.getElementById("flowBody");
+  if (fb) fb.scrollTop = savedFlowTop;
+}
+
+window.setPlanTab = (tab) => { S.planTab = tab; renderMain(); };
+window.setDataTab = (tab) => { S.dataTab = tab; renderMain(); };
+window.setArgVal = (rel, flag, val) => {
+  S.argValues[rel] = S.argValues[rel] || {};
+  S.argValues[rel][flag] = val;
+  const plan = findPlanByRel(rel);
+  const el = document.getElementById("cmdPreview");
+  if (plan && el) {
+    const full = [plan.cmd_preview, ...buildPlanArgs(plan), S.extraRaw[rel] || ""].filter(Boolean).join(" ");
+    el.textContent = "$ " + full;
+  }
+};
+window.setExtraRaw = (rel, val) => {
+  S.extraRaw[rel] = val;
+  const plan = findPlanByRel(rel);
+  const el = document.getElementById("cmdPreview");
+  if (plan && el) {
+    const full = [plan.cmd_preview, ...buildPlanArgs(plan), val].filter(Boolean).join(" ");
+    el.textContent = "$ " + full;
+  }
+};
+window.clearPlanArgs = (rel) => { delete S.argValues[rel]; delete S.extraRaw[rel]; renderMain(true); };
+
+window.selectPlan = async (rel) => {
+  S.selectedPlanRel = rel;
+  if (!S.sessions[rel] && (S.state?.session_keys || []).includes(rel)) {
+    const res = await apiGet("/api/session?rel=" + encodeURIComponent(rel));
+    if (res.session) S.sessions[rel] = res.session;
+  }
+  S.rightTab = S.sessions[rel] ? "monitor" : "detail";
+  renderMain();
+};
+
+window.jumpToPlan = async (rel) => {
+  const plan = findPlanByRel(rel);
+  if (!plan) return;
+  S.view = "plans";
+  S.planTab = plan.kind;
+  S.planSearch = "";
+  renderTopbar();
+  await selectPlan(rel);
+};
+
+window.jumpToApp = (name) => {
+  S.view = "apps";
+  S.appFilter = "全部";
+  S.appSearch = "";
+  S.selectedApp = name;
+  renderTopbar();
+  renderMain();
+};
+
+window.jumpToEngine = (eng) => {
+  S.view = "engines";
+  S.selectedEngineKey = "eng:" + eng;
+  renderTopbar();
+  renderMain();
+};
+
+window.startSelectedPlan = async () => {
+  const plan = findPlanByRel(S.selectedPlanRel);
+  if (!plan) return;
+  const res = await apiPost("/api/run", {
+    rel_path: plan.rel_path,
+    args: buildPlanArgs(plan),
+    extra_raw: S.extraRaw[plan.rel_path] || "",
+    save_log: S.state.save_log,
+    open_console: S.openConsole,
+  });
+  if (!res.ok) {
+    toast(res.body.message || res.body.error || "启动失败", "err");
+    return;
+  }
+  if (res.body.session) S.sessions[plan.rel_path] = res.body.session;
+  S.rightTab = "monitor";
+  S.argsOpen = false;
+  toast(res.body.message || "测试已启动", "ok");
+  renderMain();
+};
+
+window.stopActiveRun = async () => {
+  const res = await apiPost("/api/stop");
+  toast(res.body.message || "已发送终止指令", res.ok ? "ok" : "err");
+};
+
+window.loadPlanLogs = async (rel, force = false) => {
+  if (!force && S.logsCache[rel]) return;
+  const res = await apiGet("/api/logs?rel=" + encodeURIComponent(rel));
+  S.logsCache[rel] = res.logs || [];
+  renderMain();
+};
+
+window.openLogItem = async (relPath, ext) => {
+  if (ext === ".html") {
+    window.open("/api/log-file?path=" + encodeURIComponent(relPath), "_blank");
+    return;
+  }
+  const res = await apiGet("/api/log-file?path=" + encodeURIComponent(relPath));
+  if (res.error) { toast(res.error, "err"); return; }
+  S.logPreview = res;
+  renderMain();
+};
+
+window.copyText = async (txt) => {
+  try {
+    await navigator.clipboard.writeText(txt || "");
+    toast("已复制到剪贴板", "ok");
+  } catch {
+    toast("复制失败", "err");
+  }
+};
+
+window.copyFrame = (idx) => {
+  const sess = S.sessions[S.selectedPlanRel];
+  const kw = S.dataSearch.trim().toLowerCase();
+  let rows = sess?.frame_rows || [];
+  if (kw) rows = rows.filter(r => `${r.direction} ${r.protocol} ${r.target} ${r.hex_str}`.toLowerCase().includes(kw));
+  if (rows[idx]) copyText(rows[idx].hex_str);
+};
+
+window.copyOutput = () => {
+  const sess = S.sessions[S.selectedPlanRel];
+  if (sess) copyText((sess.output_lines || []).join("\n"));
+};
+
+window.exportDataCsv = () => {
+  const sess = S.sessions[S.selectedPlanRel];
+  if (!sess || !(sess.data_rows || []).length) { toast("暂无可导出的表格数据", "err"); return; }
+  const q = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const lines = ["时刻,芯片,OAD,含义,数值结果,原始耗时"];
+  for (const r of sess.data_rows) {
+    lines.push([r.clock, r.chip, r.oad, r.label, r.value, r.extra].map(q).join(","));
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${sess.plan_name.replace(/\.py$/i, "")}_data.csv`;
+  a.click();
+  toast("已导出 CSV 文件", "ok");
+};
+
+document.querySelectorAll(".nav-btn").forEach(b => {
+  b.addEventListener("click", () => { S.view = b.dataset.view; renderTopbar(); renderMain(); });
+});
+document.getElementById("themeBtn").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") || "light";
+  applyTheme(cur === "light" ? "dark" : "light");
+});
+document.getElementById("saveLogCheck").addEventListener("change", async (e) => {
+  await apiPost("/api/settings", { save_log: e.target.checked });
+  toast(e.target.checked ? "已开启日志落盘" : "已关闭日志落盘（仅界面展示）");
+});
+document.getElementById("modelSelect").addEventListener("change", async (e) => {
+  await apiPost("/api/settings", { active_model: e.target.value });
+  toast("已切换型号: " + e.target.value);
+});
+document.getElementById("probeBtn").addEventListener("click", async () => {
+  const r = await apiPost("/api/probe");
+  toast(r.body.message || "开始检测", r.ok ? "" : "err");
+});
+document.getElementById("rescanBtn").addEventListener("click", async () => {
+  await apiPost("/api/rescan");
+  S.logsCache = {};
+  toast("已重新扫描工作区", "ok");
+});
+
+async function refreshSelectedSessionIfNeeded(prevActiveRel) {
+  if (prevActiveRel && (!S.state.active_run || S.state.active_run.plan_rel !== prevActiveRel)) {
+    const res = await apiGet("/api/session?rel=" + encodeURIComponent(prevActiveRel));
+    if (res.session) S.sessions[prevActiveRel] = res.session;
+    delete S.logsCache[prevActiveRel];
+  }
+}
+
+async function boot() {
+  applyTheme(localStorage.getItem("arale_theme") || "light");
+  S.state = await apiGet("/api/state");
+  renderTopbar();
+  renderMain();
+
+  let lastActiveRel = S.state.active_run?.plan_rel || null;
+  const es = new EventSource("/api/events");
+  es.addEventListener("update", async (ev) => {
+    const payload = JSON.parse(ev.data);
+    S.state = payload.state;
+    if (payload.active_session) {
+      S.sessions[payload.active_session.plan_rel] = payload.active_session;
+    }
+    await refreshSelectedSessionIfNeeded(lastActiveRel);
+    lastActiveRel = S.state.active_run?.plan_rel || null;
+    renderTopbar();
+    renderMain();
+  });
+
+  setInterval(() => { fetch("/api/heartbeat", { method: "POST" }).catch(() => {}); }, 3000);
+  window.addEventListener("pagehide", () => {
+    try { navigator.sendBeacon("/api/closing", "{}"); } catch {}
+  });
+}
+
+boot();
+</script>
+</body>
+</html>
