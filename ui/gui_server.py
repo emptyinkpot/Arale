@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ui.core import AraleController, list_plan_logs
+from ui.meter_sim import VirtualMeterLab
 
 INDEX_HTML = Path(__file__).resolve().parent / "index.html"
 
@@ -66,6 +67,7 @@ class GuiHTTPServer(ThreadingHTTPServer):
     def __init__(self, addr, handler_cls, controller: AraleController, auto_exit: bool):
         super().__init__(addr, handler_cls)
         self.controller = controller
+        self.sim = VirtualMeterLab()
         self.auto_exit = auto_exit
         self.ever_connected = False
         self.last_heartbeat = time.monotonic()
@@ -141,6 +143,11 @@ class AraleGuiHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             srv.touch_client()
             self._send_json(ctrl.state_dict())
+            return
+
+        if path == "/api/sim/state":
+            srv.touch_client()
+            self._send_json(srv.sim.state_dict())
             return
 
         if path == "/api/session":
@@ -275,6 +282,28 @@ class AraleGuiHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "message": "未连通电表或当前串口占用中"}, status=409)
                 return
             self._send_json({"ok": True, "message": "正在后台只读探明实表能力..."})
+            return
+
+        if path == "/api/sim/reset":
+            pid = body.get("proto_id")
+            self._send_json({"ok": True, "state": srv.sim.reset(str(pid) if pid else None)})
+            return
+
+        if path == "/api/sim/env":
+            res = srv.sim.update_env(body)
+            self._send_json({"ok": True, **res})
+            return
+
+        if path == "/api/sim/step-loop":
+            self._send_json({"ok": True, "state": srv.sim.step_loop()})
+            return
+
+        if path == "/api/sim/send":
+            cmd_id = str(body.get("cmd_id") or "get_energy")
+            channel = str(body.get("channel") or "CH485")
+            custom_oad = str(body.get("custom_oad") or "")
+            res = srv.sim.send_command(cmd_id, channel=channel, custom_oad=custom_oad)
+            self._send_json({"ok": True, **res})
             return
 
         if path == "/api/rescan":

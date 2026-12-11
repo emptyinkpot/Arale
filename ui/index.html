@@ -357,6 +357,88 @@ table.grid tbody tr.row-err td { color: var(--red); background: var(--red-soft);
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { background: var(--red); color: #fff; }
 .toast.ok { background: var(--green); color: #fff; }
+
+/* 电表演示台 */
+.main.sim-layout { display: flex; flex-direction: column; gap: 10px; }
+.sim-bar {
+  padding: 8px 14px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: var(--shadow); display: flex; align-items: center;
+  justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.sim-bar-left, .sim-bar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sim-mid { flex: 1.18; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; gap: 10px; }
+.sim-bottom { flex: .92; min-height: 225px; display: flex; flex-direction: column; }
+.sim-svg-wrap { flex: 1; min-height: 0; padding: 8px; display: flex; align-items: center; justify-content: center; overflow: auto; }
+svg.arch-svg { width: 100%; height: 100%; max-height: 445px; display: block; }
+.arch-node { cursor: pointer; transition: .18s; }
+.arch-node rect.node-bg { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.4; rx: 10; }
+.arch-node:hover rect.node-bg { stroke: var(--accent); fill: var(--surface-hover); }
+.arch-node.selected rect.node-bg { stroke: var(--accent); stroke-width: 2.3; fill: var(--accent-soft); }
+.arch-node.loop-on rect.node-bg { stroke: var(--cyan); stroke-width: 2.2; fill: var(--cyan-soft); }
+.arch-node.path-hit rect.node-bg { stroke: var(--amber); stroke-width: 2.6; fill: var(--amber-soft); }
+.arch-node.path-cur rect.node-bg { stroke: var(--green); stroke-width: 3; fill: var(--green-soft); }
+.arch-edge { stroke: var(--border-strong); stroke-width: 1.3; fill: none; }
+.arch-edge.active { stroke: var(--accent); stroke-width: 2.4; stroke-dasharray: 6 4; animation: flowDash .7s linear infinite; }
+@keyframes flowDash { to { stroke-dashoffset: -20; } }
+
+/* 仿真 LCD 液晶屏 */
+.lcd-shell {
+  background: linear-gradient(145deg, #d7e4cc, #c5d6b8); color: #192618;
+  border: 2px solid #8a9e7c; border-radius: 9px; padding: 10px 12px;
+  font-family: var(--mono); box-shadow: inset 0 2px 6px rgba(0,0,0,.14);
+}
+html[data-theme="dark"] .lcd-shell {
+  background: linear-gradient(145deg, #1b2e22, #132319); color: #b7f5c5; border-color: #2f573d;
+}
+.lcd-flags { display: flex; gap: 6px; flex-wrap: wrap; font-size: 10.5px; margin-bottom: 6px; }
+.lcd-flag { padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,.07); opacity: .35; font-weight: 700; }
+.lcd-flag.on { opacity: 1; background: rgba(5,150,105,.22); color: #065f46; }
+.lcd-flag.warn { opacity: 1; background: rgba(220,38,38,.22); color: #991b1b; }
+html[data-theme="dark"] .lcd-flag.on { color: #6ee7b7; }
+html[data-theme="dark"] .lcd-flag.warn { color: #fca5a5; }
+.lcd-main { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.lcd-val { font-size: 24px; font-weight: 800; letter-spacing: 1.5px; }
+.lcd-unit { font-size: 13px; font-weight: 700; opacity: .85; }
+.lcd-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; font-size: 11.5px; }
+
+.slider-row { display: grid; grid-template-columns: 78px 1fr 68px; align-items: center; gap: 8px; font-size: 12px; }
+.slider-row input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
+.sim-btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+/* 逐字节协议解剖 */
+.sim-comm-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 2.15fr 1fr; overflow: hidden; }
+.sim-dissect { overflow: auto; padding: 10px 12px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.sim-hist { overflow: auto; padding: 6px; }
+.seg-strip { display: flex; flex-wrap: wrap; gap: 4px; align-items: stretch; }
+.seg-chip {
+  padding: 3px 6px; border-radius: 5px; border: 1px solid var(--border); cursor: pointer;
+  display: flex; flex-direction: column; gap: 1px; font-family: var(--mono); transition: .12s;
+}
+.seg-chip:hover, .seg-chip.active { transform: translateY(-1px); box-shadow: var(--shadow); border-color: var(--accent); }
+.seg-chip .sl { font-size: 10px; opacity: .8; font-family: var(--sans); font-weight: 700; }
+.seg-chip .sh { font-size: 11.5px; font-weight: 700; word-break: break-all; }
+.seg-head { background: #e2e8f0; color: #334155; }
+.seg-len { background: #e0f2fe; color: #0369a1; }
+.seg-ctrl { background: #fef3c7; color: #b45309; }
+.seg-addr { background: #ede9fe; color: #6d28d9; }
+.seg-crc { background: #fce7f3; color: #be185d; }
+.seg-svc { background: #dcfce7; color: #15803d; }
+.seg-oad { background: #dbeafe; color: #1d4ed8; }
+.seg-data { background: #f1f5f9; color: #0f172a; }
+html[data-theme="dark"] .seg-head { background: rgba(148,163,184,.2); color: #cbd5e1; }
+html[data-theme="dark"] .seg-len { background: rgba(56,189,248,.18); color: #7dd3fc; }
+html[data-theme="dark"] .seg-ctrl { background: rgba(251,191,36,.18); color: #fcd34d; }
+html[data-theme="dark"] .seg-addr { background: rgba(167,139,250,.18); color: #c4b5fd; }
+html[data-theme="dark"] .seg-crc { background: rgba(244,114,182,.18); color: #f9a8d4; }
+html[data-theme="dark"] .seg-svc { background: rgba(52,211,153,.18); color: #6ee7b7; }
+html[data-theme="dark"] .seg-oad { background: rgba(96,165,250,.18); color: #93c5fd; }
+html[data-theme="dark"] .seg-data { background: rgba(148,163,184,.12); color: #e2e8f0; }
+.seg-explain {
+  padding: 6px 10px; border-radius: 6px; background: var(--surface-alt); border: 1px solid var(--border);
+  font-size: 12px; color: var(--text-sub);
+}
+.hop-list { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; }
+.hop-item { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -379,6 +461,7 @@ table.grid tbody tr.row-err td { color: var(--red); background: var(--red-soft);
       <button class="nav-btn active" data-view="plans">测试方案</button>
       <button class="nav-btn" data-view="apps">通用业务层</button>
       <button class="nav-btn" data-view="engines">底层引擎</button>
+      <button class="nav-btn" data-view="sim">🧭 电表演示台</button>
     </div>
     <button id="rescanBtn" class="btn sm" title="重新扫描仓库目录">刷新</button>
     <button id="themeBtn" class="btn sm" title="切换浅色 / 深色主题">🌙 深色</button>
@@ -425,6 +508,18 @@ const S = {
   selectedEngineKey: null,
   lastMainSig: "",
   toastTimer: null,
+  sim: null,
+  simSelectedNode: "comm_bus",
+  simRightTab: "panel", // "panel" | "inspect"
+  simChannel: "CH485",
+  simCustomOad: "40010200",
+  simActiveTrace: null,
+  simSelectedSeg: null,
+  simAnimPath: [],
+  simAnimIdx: -1,
+  simAnimTimer: null,
+  simLoopPlaying: false,
+  simLoopTimer: null,
 };
 
 function esc(v) {
@@ -1081,6 +1176,324 @@ function renderEnginesView() {
   return left + right;
 }
 
+function simNodeLiveFacts(nodeId, sim) {
+  const e = sim.env || {};
+  const cnt = sim.counters || {};
+  if (nodeId === "metering") return [
+    ["电压 / 电流", `${e.voltage_v?.toFixed(1)} V / ${e.current_a?.toFixed(1)} A`],
+    ["功率 / 因数", `${e.power_w?.toFixed(1)} W (PF=${e.pf?.toFixed(2)})`],
+    ["正向有功总", `${e.forward_total?.toFixed(4)} kWh`],
+    ["分费率 T1~T4", (e.forward_rates || []).map((v, i) => `T${i+1}:${v.toFixed(2)}`).join(" · ")],
+  ];
+  if (nodeId === "temp_adc") return [
+    ["当前端子温度", `${e.term_temp_c?.toFixed(1)} ℃`],
+    ["超温触发 / 恢复", `${e.temp_limit_h} ℃ / ${e.temp_limit_l} ℃`],
+    ["超温告警态", e.overtemp_active ? "⚠ 报警中 (3032)" : "正常"],
+    ["时钟电池电压", `${e.battery_v?.toFixed(2)} V`],
+  ];
+  if (nodeId === "relay_lcd") return [
+    ["负荷开关状态", e.relay_closed ? "合闸供电" : "拉闸断电"],
+    ["开表盖微动开关", e.cover_open ? "⚠ 已开盖" : "闭合正常"],
+    ["LCD 当前显示", `${sim.lcd?.current?.label}: ${sim.lcd?.current?.value} ${sim.lcd?.current?.unit}`],
+  ];
+  if (nodeId === "clock_rate") return [
+    ["实时表钟", e.clock],
+    ["当前生效费率", `T${e.rate_no} (${e.rate_name})`],
+    ["费率时段划分", "0-6谷 · 6-10平 · 10-18峰 · 18-22尖 · 22-24谷"],
+  ];
+  if (nodeId === "freeze_mgr") return Object.entries(sim.freezes || {}).map(([k, list]) => [
+    `冻结 ${k}`,
+    list.length ? `共 ${list.length} 条 · 最新 #${list[0].seq} @ ${list[0].stamp}` : "暂无记录",
+  ]);
+  if (nodeId === "event_mgr") return [
+    ["度电赋码/绿码", `累计 ${e.green_codes} 个`],
+    ...Object.entries(sim.events || {}).map(([k, list]) => [`事件 ${k}`, list.length ? `${list.length} 次 · ${list[0].detail}` : "0 次"]),
+  ];
+  if (nodeId === "storage") return [
+    ["电量与参数区", `正向总 ${e.forward_total?.toFixed(4)} kWh · 反向 ${e.reverse_total?.toFixed(4)} kWh`],
+    ["冻结循环区", `共 ${Object.values(cnt.freezes || {}).reduce((a, b) => a + b, 0)} 条已落盘记录`],
+    ["事件循环区", `共 ${Object.values(cnt.events || {}).reduce((a, b) => a + b, 0)} 条已落盘记录`],
+  ];
+  if (nodeId === "esam") return [
+    ["厂内编程模式", e.in_factory ? "已开启 (允许明文调试)" : "未开启"],
+    ["ESAM 会话认证", e.esam_authed ? "已认证 (允许敏感操作)" : "未认证"],
+    ["权限规则", "公开读放行；校时/拉合闸无权限返回 DAR=33"],
+  ];
+  return [
+    ["当前通信口", S.simChannel],
+    ["累计收发统计", `TX ${cnt.tx || 0} 帧 · RX ${cnt.rx || 0} 帧 · 主动上报 ${cnt.reports || 0} 次`],
+    ["支持协议", "DL/T698.45 与 DL/T645-07 同口自动识别"],
+  ];
+}
+
+function renderSimSvg(sim) {
+  const proto = sim.prototype;
+  const nodes = proto.nodes || [];
+  const edges = proto.edges || [];
+  const nodeMap = Object.fromEntries(nodes.map(n => [n.id, n]));
+  const animSet = new Set(S.simAnimIdx >= 0 ? S.simAnimPath.slice(0, S.simAnimIdx + 1) : []);
+  const curAnimNode = S.simAnimIdx >= 0 ? S.simAnimPath[S.simAnimIdx] : null;
+  const loopNodes = new Set((sim.loop?.stage?.nodes) || []);
+
+  const bands = [
+    { y: 12, h: 94, label: "L4 通信协议与安全门禁层", fill: "rgba(15, 98, 254, .05)" },
+    { y: 122, h: 100, label: "L2 核心业务处理层（时钟 / 费率 / 冻结 / 事件）", fill: "rgba(5, 150, 105, .05)" },
+    { y: 238, h: 92, label: "L3 非易失存储与镜像层", fill: "rgba(217, 119, 6, .05)" },
+    { y: 346, h: 98, label: "L1 感知前端与执行机构层", fill: "rgba(8, 145, 178, .05)" },
+  ];
+
+  const activeEdgePairs = new Set();
+  if (S.simAnimIdx > 0) {
+    for (let i = 0; i < S.simAnimIdx; i++) {
+      activeEdgePairs.add(`${S.simAnimPath[i]}->${S.simAnimPath[i + 1]}`);
+      activeEdgePairs.add(`${S.simAnimPath[i + 1]}->${S.simAnimPath[i]}`);
+    }
+  }
+
+  const edgeSvg = edges.map(([a, b]) => {
+    const na = nodeMap[a], nb = nodeMap[b];
+    if (!na || !nb) return "";
+    const x1 = na.x + na.w / 2, y1 = na.y + na.h / 2;
+    const x2 = nb.x + nb.w / 2, y2 = nb.y + nb.h / 2;
+    const isAct = activeEdgePairs.has(`${a}->${b}`);
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="arch-edge ${isAct ? "active" : ""}" marker-end="url(#arr${isAct ? "Act" : ""})" />`;
+  }).join("");
+
+  const nodeSvg = nodes.map(n => {
+    const cls = ["arch-node"];
+    if (n.id === S.simSelectedNode) cls.push("selected");
+    if (S.simLoopPlaying && loopNodes.has(n.id)) cls.push("loop-on");
+    if (animSet.has(n.id)) cls.push("path-hit");
+    if (n.id === curAnimNode) cls.push("path-cur");
+    let liveMini = "";
+    const e = sim.env;
+    if (n.id === "metering") liveMini = `${e.voltage_v.toFixed(0)}V · ${e.current_a.toFixed(1)}A · ${e.forward_total.toFixed(2)}kWh`;
+    else if (n.id === "temp_adc") liveMini = `${e.term_temp_c.toFixed(1)}℃ ${e.overtemp_active ? "⚠超温" : "正常"}`;
+    else if (n.id === "relay_lcd") liveMini = `${e.relay_closed ? "合闸" : "拉闸"} · ${e.cover_open ? "开盖!" : "闭盖"}`;
+    else if (n.id === "clock_rate") liveMini = `${e.clock.slice(11)} · T${e.rate_no}(${e.rate_name})`;
+    else if (n.id === "esam") liveMini = `${e.in_factory ? "厂内开" : "厂内关"} · ${e.esam_authed ? "已认证" : "未认证"}`;
+    else if (n.id === "freeze_mgr") liveMini = `日#${sim.freezes?.["5004"]?.[0]?.seq ?? 0} · 96区间#${sim.freezes?.["500C"]?.[0]?.seq ?? 0}`;
+    else if (n.id === "event_mgr") liveMini = `超温:${(sim.events?.["3032"] || []).length} · 绿码:${e.green_codes}`;
+    else liveMini = n.sub;
+    return `<g class="${cls.join(" ")}" onclick="simSelectNode('${esc(n.id)}')">
+      <rect class="node-bg" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" />
+      <text x="${n.x + 12}" y="${n.y + 23}" fill="var(--text)" font-size="13" font-weight="700">${esc(n.title)}</text>
+      <text x="${n.x + 12}" y="${n.y + 42}" fill="var(--text-dim)" font-size="11">${esc(n.sub)}</text>
+      <text x="${n.x + 12}" y="${n.y + 60}" fill="var(--accent-text)" font-size="11" font-family="var(--mono)" font-weight="700">${esc(liveMini)}</text>
+    </g>`;
+  }).join("");
+
+  return `<svg class="arch-svg" viewBox="0 0 940 456" preserveAspectRatio="xMidYMid meet">
+    <defs>
+      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)" />
+      </marker>
+      <marker id="arrAct" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+      </marker>
+    </defs>
+    ${bands.map(b => `<rect x="12" y="${b.y}" width="916" height="${b.h}" rx="10" fill="${b.fill}" stroke="var(--border)" stroke-dasharray="4 4" />
+      <text x="22" y="${b.y + 13}" fill="var(--text-dim)" font-size="10.5" font-weight="700">${esc(b.label)}</text>`).join("")}
+    ${edgeSvg}
+    ${nodeSvg}
+  </svg>`;
+}
+
+function renderSimView() {
+  const sim = S.sim;
+  if (!sim) {
+    loadSimState();
+    return `<section class="card" style="flex:1"><div class="empty">正在初始化抽象电表演示台...</div></section>`;
+  }
+  const e = sim.env;
+  const proto = sim.prototype;
+  const channels = proto.channels || [];
+  if (!channels.some(c => c.id === S.simChannel)) S.simChannel = channels[0]?.id || "CH485";
+  const selNode = (proto.nodes || []).find(n => n.id === S.simSelectedNode) || proto.nodes[0];
+  const trace = S.simActiveTrace || sim.last_trace;
+  const lcd = sim.lcd;
+
+  const topStrip = `<div class="sim-bar">
+    <div class="sim-bar-left">
+      <span style="font-weight:700">演示原型:</span>
+      <select onchange="simSwitchProto(this.value)">
+        ${(sim.prototypes || []).map(p => `<option value="${esc(p.id)}" ${p.id === sim.proto_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+      </select>
+      <span style="font-size:12px;color:var(--text-dim)">${esc(proto.tagline)}</span>
+      <button class="btn sm" onclick="simReset()">重置状态</button>
+    </div>
+    <div class="sim-bar-right">
+      <span class="pill ${S.simLoopPlaying ? "checking" : ""}" title="${esc(sim.loop.stage.desc)}">🔄 主循环: ${esc(sim.loop.stage.title)}</span>
+      <button class="btn sm" onclick="simStepLoop()">⏭ 单步节拍</button>
+      <button class="btn sm ${S.simLoopPlaying ? "danger" : "primary"}" onclick="simToggleLoop()">${S.simLoopPlaying ? "⏸ 暂停节拍" : "▶ 自动演示主循环"}</button>
+    </div>
+  </div>`;
+
+  let rightBody = "";
+  if (S.simRightTab === "panel") {
+    const fl = lcd.alarms;
+    rightBody = `<div class="detail-scroll" style="gap:11px;padding:11px 12px">
+      <div class="lcd-shell">
+        <div class="lcd-flags">
+          <span class="lcd-flag ${fl.relay_off ? "warn" : "on"}">${fl.relay_off ? "拉闸断电" : "合闸供电"}</span>
+          <span class="lcd-flag ${fl.factory ? "on" : ""}">厂内</span>
+          <span class="lcd-flag ${fl.esam ? "on" : ""}">ESAM</span>
+          <span class="lcd-flag ${fl.overtemp ? "warn" : ""}">端子超温</span>
+          <span class="lcd-flag ${fl.overcurrent ? "warn" : ""}">过流</span>
+          <span class="lcd-flag ${fl.cover ? "warn" : ""}">开盖</span>
+        </div>
+        <div class="lcd-main">
+          <span class="lcd-val">${esc(lcd.current.value)}</span>
+          <span class="lcd-unit">${esc(lcd.current.unit)}</span>
+        </div>
+        <div class="lcd-foot">
+          <span>[${esc(lcd.current.code)}] ${esc(lcd.current.label)} (${lcd.page + 1}/${lcd.total})</span>
+          <span style="display:flex;gap:4px">
+            <button class="btn sm" onclick="simUpdateEnv({lcd_delta:-1})">◀</button>
+            <button class="btn sm" onclick="simUpdateEnv({lcd_delta:1})">▶</button>
+          </span>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:7px">
+        <div style="font-weight:700;font-size:12px;color:var(--text-sub)">环境量与传感器实时注入</div>
+        <div class="slider-row">
+          <span>电网电压</span>
+          <input type="range" min="0" max="280" step="5" value="${e.voltage_v}" onchange="simUpdateEnv({voltage_v:Number(this.value)})">
+          <span class="mono" style="text-align:right;font-weight:700;color:${e.voltage_v < 130 ? "var(--red)" : "var(--text)"}">${e.voltage_v.toFixed(0)} V</span>
+        </div>
+        <div class="slider-row">
+          <span>负载电流</span>
+          <input type="range" min="0" max="100" step="2" value="${e.current_a}" onchange="simUpdateEnv({current_a:Number(this.value)})">
+          <span class="mono" style="text-align:right;font-weight:700;color:${e.current_a >= 60 ? "var(--red)" : "var(--text)"}">${e.current_a.toFixed(0)} A</span>
+        </div>
+        <div class="slider-row">
+          <span>端子温度</span>
+          <input type="range" min="-20" max="120" step="2.5" value="${e.term_temp_c}" onchange="simUpdateEnv({term_temp_c:Number(this.value)})">
+          <span class="mono" style="text-align:right;font-weight:700;color:${e.overtemp_active ? "var(--red)" : "var(--text)"}">${e.term_temp_c.toFixed(1)} ℃</span>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="font-weight:700;font-size:12px;color:var(--text-sub)">表钟快进（观察费率切换与冻结落盘）</div>
+        <div class="sim-btn-row">
+          <button class="btn sm" onclick="simUpdateEnv({advance:'min15'})">+15分(96区间)</button>
+          <button class="btn sm" onclick="simUpdateEnv({advance:'hour'})">跨整点</button>
+          <button class="btn sm" onclick="simUpdateEnv({advance:'rate'})">切费率时段</button>
+          <button class="btn sm" onclick="simUpdateEnv({advance:'day'})">跨零点(日冻)</button>
+          <button class="btn sm" onclick="simUpdateEnv({advance:'month'})">跨月(结算冻)</button>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:12px;padding-top:4px;border-top:1px dashed var(--border)">
+        <label class="check-label"><input type="checkbox" ${e.in_factory ? "checked" : ""} onchange="simUpdateEnv({in_factory:this.checked})"><span>厂内编程态</span></label>
+        <label class="check-label"><input type="checkbox" ${e.esam_authed ? "checked" : ""} onchange="simUpdateEnv({esam_authed:this.checked})"><span>ESAM 已认证</span></label>
+        <label class="check-label"><input type="checkbox" ${e.cover_open ? "checked" : ""} onchange="simUpdateEnv({cover_open:this.checked})"><span>开表盖开关</span></label>
+      </div>
+    </div>`;
+  } else {
+    const facts = simNodeLiveFacts(selNode.id, sim);
+    rightBody = `<div class="detail-scroll" style="gap:10px;padding:12px">
+      <div class="kv-box">
+        <div class="lbl">模块名称</div>
+        <div class="val">${esc(selNode.title)} <span style="font-weight:400;color:var(--text-dim)">(${esc(selNode.sub)})</span></div>
+      </div>
+      <div class="kv-box">
+        <div class="lbl">抽象原理与职责</div>
+        <div class="val" style="font-weight:500;line-height:1.5">${esc(selNode.role)}</div>
+      </div>
+      <div>
+        <div style="font-weight:700;font-size:12px;margin-bottom:5px">关联标准协议对象</div>
+        <div class="chip-list">${(selNode.objects || []).map(o => `<span class="tag-chip">${esc(o)}</span>`).join("")}</div>
+      </div>
+      <div>
+        <div style="font-weight:700;font-size:12px;margin-bottom:5px">实时内部状态快照</div>
+        <div class="kv-grid" style="grid-template-columns:1fr">${facts.map(([k, v]) => `<div class="kv-box" style="padding:7px 10px"><div class="lbl">${esc(k)}</div><div class="val mono" style="font-size:12px">${esc(v)}</div></div>`).join("")}</div>
+      </div>
+    </div>`;
+  }
+
+  const midHtml = `<div class="sim-mid">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">抽象电表四层结构与实时信号流（点击任意模块解剖原理）</span>
+        <span style="font-size:11.5px;color:var(--text-dim)">${esc(sim.loop.stage.desc)}</span>
+      </div>
+      <div class="sim-svg-wrap">${renderSimSvg(sim)}</div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <div class="data-tabs">
+          <button class="data-tab ${S.simRightTab === "panel" ? "active" : ""}" onclick="S.simRightTab='panel';renderMain(true)">物理面板与环境</button>
+          <button class="data-tab ${S.simRightTab === "inspect" ? "active" : ""}" onclick="S.simRightTab='inspect';renderMain(true)">模块解剖 (${esc(selNode.title.slice(0, 6))})</button>
+        </div>
+        <span class="badge">${esc(e.clock.slice(11))}</span>
+      </div>
+      ${rightBody}
+    </div>
+  </div>`;
+
+  const renderSegRow = (dirLabel, segs, hexStr, prefix) => {
+    if (!segs || !segs.length) return "";
+    return `<div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+        <span style="font-weight:700;font-size:12px;color:${prefix === "tx" ? "var(--accent-text)" : "var(--green)"}">${dirLabel}</span>
+        <button class="btn sm" onclick="copyText('${esc(hexStr)}')">复制 HEX</button>
+      </div>
+      <div class="seg-strip">${segs.map((s, i) => {
+        const sid = `${prefix}_${i}`;
+        const act = S.simSelectedSeg && S.simSelectedSeg.id === sid;
+        return `<div class="seg-chip ${esc(s.cls)} ${act ? "active" : ""}" onclick="simPickSeg('${sid}', ${i}, '${prefix}')" title="${esc(s.desc)}">
+          <span class="sl">${esc(s.label)}</span>
+          <span class="sh">${esc(s.hex)}</span>
+        </div>`;
+      }).join("")}</div>
+    </div>`;
+  };
+
+  let dissectHtml = `<div class="empty" style="padding:20px">点击上方任意情景指令（如「读正向有功电量」「698 远程拉闸」），即可在架构图上观察信号逐跳流动，并在此逐字节解剖真实 698 / 645 报文！</div>`;
+  if (trace) {
+    const darBadge = trace.dar === 0 ? `<span class="badge ok">DAR=0 成功</span>` : `<span class="badge fail">DAR=${trace.dar} 拒绝/异常</span>`;
+    dissectHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div style="font-weight:700;font-size:13px">[${esc(trace.channel)} · ${esc(trace.protocol)}] ${esc(trace.title)} — <span style="color:var(--accent-text)">${esc(trace.summary)}</span></div>
+        ${darBadge}
+      </div>
+      <div class="hop-list">${(trace.hops || []).map((h, i) => `<span class="hop-item">${i + 1}. ${esc(h)}</span>`).join("")}</div>
+      ${renderSegRow("发 → TX 请求帧（点击任意色块看字节含义）", trace.tx_segments, trace.tx_hex, "tx")}
+      ${renderSegRow("收 ← RX 应答 / 主动上报帧", trace.rx_segments, trace.rx_hex, "rx")}
+      ${S.simSelectedSeg ? `<div class="seg-explain"><strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}</div>` : ""}
+    `;
+  }
+
+  const bottomHtml = `<div class="card sim-bottom">
+    <div class="data-toolbar">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <select onchange="S.simChannel=this.value;renderMain(true)" title="选择通信通道">
+          ${channels.map(c => `<option value="${esc(c.id)}" ${c.id === S.simChannel ? "selected" : ""}>${esc(c.label)}</option>`).join("")}
+        </select>
+        ${(sim.presets || []).map(p => `<button class="btn sm" onclick="simSend('${esc(p.id)}')" title="${esc(p.desc)}">${esc(p.label)}</button>`).join("")}
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <input type="text" id="simOadInput" style="width:96px;font-family:var(--mono)" placeholder="自定义OAD" value="${esc(S.simCustomOad)}">
+        <button class="btn sm primary" onclick="simSend('custom_get')">读 OAD</button>
+      </div>
+    </div>
+    <div class="sim-comm-split">
+      <div class="sim-dissect">${dissectHtml}</div>
+      <div class="sim-hist">
+        <div style="font-size:11.5px;font-weight:700;color:var(--text-dim);padding:2px 6px 6px">模拟收发与上报流水 (${(sim.history || []).length})</div>
+        ${(sim.history || []).length ? (sim.history || []).map((h, i) => `<div class="list-item ${trace && trace.id === h.id ? "selected" : ""}" onclick="simReplayHistory(${i})">
+          <div class="list-row1"><span class="item-name">[${esc(h.channel)}] ${esc(h.title)}</span><span class="badge ${h.dar === 0 ? "ok" : "fail"}">${h.protocol === "698-REPORT" ? "上报" : (h.dar === 0 ? "OK" : "DAR=" + h.dar)}</span></div>
+          <div class="item-sub">${esc(h.clock)} · ${esc(h.summary)}</div>
+        </div>`).join("") : `<div class="empty" style="padding:18px">暂无收发记录</div>`}
+      </div>
+    </div>
+  </div>`;
+
+  return topStrip + midHtml + bottomHtml;
+}
+
 function shouldSkipFullRender() {
   const el = document.activeElement;
   if (!el) return false;
@@ -1090,6 +1503,7 @@ function shouldSkipFullRender() {
 
 function renderMain(force = false) {
   if (!S.state) return;
+  if (!force && S.view === "sim") return;
   if (!force && shouldSkipFullRender()) return;
   const activeEl = document.activeElement;
   const focusId = activeEl && activeEl.id ? activeEl.id : null;
@@ -1104,8 +1518,10 @@ function renderMain(force = false) {
   const savedFlowTop = prevFlow ? prevFlow.scrollTop : 0;
 
   const root = document.getElementById("mainRoot");
+  root.className = S.view === "sim" ? "main sim-layout" : "main";
   if (S.view === "plans") root.innerHTML = renderPlansView();
   else if (S.view === "apps") root.innerHTML = renderAppsView();
+  else if (S.view === "sim") root.innerHTML = renderSimView();
   else root.innerHTML = renderEnginesView();
 
   const bindInput = (id, fn) => {
@@ -1115,6 +1531,7 @@ function renderMain(force = false) {
   bindInput("planSearchInput", v => { S.planSearch = v; renderMain(true); });
   bindInput("dataSearchInput", v => { S.dataSearch = v; renderMain(true); });
   bindInput("appSearchInput", v => { S.appSearch = v; renderMain(true); });
+  bindInput("simOadInput", v => { S.simCustomOad = v; });
 
   if (focusId) {
     const el = document.getElementById(focusId);
@@ -1350,8 +1767,125 @@ window.triggerDiscover = async () => {
   toast(r.body.message || "开始探明", r.ok ? "ok" : "err");
 };
 
+function simAnimatePath(path) {
+  clearInterval(S.simAnimTimer);
+  S.simAnimPath = Array.isArray(path) ? path : [];
+  if (!S.simAnimPath.length) { S.simAnimIdx = -1; renderMain(true); return; }
+  S.simAnimIdx = 0;
+  renderMain(true);
+  S.simAnimTimer = setInterval(() => {
+    if (S.simAnimIdx < S.simAnimPath.length - 1) {
+      S.simAnimIdx += 1;
+      renderMain(true);
+    } else {
+      clearInterval(S.simAnimTimer);
+    }
+  }, 240);
+}
+
+window.loadSimState = async () => {
+  S.sim = await apiGet("/api/sim/state");
+  if (S.view === "sim") renderMain(true);
+};
+window.simSelectNode = (id) => {
+  S.simSelectedNode = id;
+  S.simRightTab = "inspect";
+  renderMain(true);
+};
+window.simSwitchProto = async (pid) => {
+  const r = await apiPost("/api/sim/reset", { proto_id: pid });
+  if (r.ok) {
+    S.sim = r.body.state;
+    S.simActiveTrace = null;
+    S.simSelectedSeg = null;
+    S.simAnimIdx = -1;
+    toast("已切换抽象原型", "ok");
+    renderMain(true);
+  }
+};
+window.simReset = async () => {
+  const r = await apiPost("/api/sim/reset", { proto_id: S.sim?.proto_id || "single_chip" });
+  if (r.ok) {
+    S.sim = r.body.state;
+    S.simActiveTrace = null;
+    S.simSelectedSeg = null;
+    S.simAnimIdx = -1;
+    toast("虚拟电表已重置", "ok");
+    renderMain(true);
+  }
+};
+window.simUpdateEnv = async (patch) => {
+  const prevLen = (S.sim?.history || []).length;
+  const r = await apiPost("/api/sim/env", patch);
+  if (r.ok) {
+    S.sim = r.body.state;
+    const notes = r.body.notes || [];
+    if (notes.length) toast(notes.join(" · "), "ok");
+    if ((S.sim.history || []).length > prevLen && S.sim.last_trace) {
+      S.simActiveTrace = S.sim.last_trace;
+      S.simSelectedSeg = null;
+      simAnimatePath(S.sim.last_trace.path);
+    } else {
+      renderMain(true);
+    }
+  }
+};
+window.simStepLoop = async () => {
+  const r = await apiPost("/api/sim/step-loop");
+  if (r.ok) {
+    S.sim = r.body.state;
+    S.simAnimIdx = -1;
+    renderMain(true);
+  }
+};
+window.simToggleLoop = () => {
+  S.simLoopPlaying = !S.simLoopPlaying;
+  clearInterval(S.simLoopTimer);
+  if (S.simLoopPlaying) {
+    simStepLoop();
+    S.simLoopTimer = setInterval(() => {
+      if (S.view === "sim" && S.simLoopPlaying) simStepLoop();
+    }, 1700);
+  }
+  renderMain(true);
+};
+window.simSend = async (cmdId) => {
+  const r = await apiPost("/api/sim/send", {
+    cmd_id: cmdId,
+    channel: S.simChannel,
+    custom_oad: S.simCustomOad,
+  });
+  if (r.ok) {
+    S.sim = r.body.state;
+    S.simActiveTrace = r.body.item;
+    S.simSelectedSeg = null;
+    simAnimatePath(r.body.item.path);
+  }
+};
+window.simReplayHistory = (idx) => {
+  const item = (S.sim?.history || [])[idx];
+  if (!item) return;
+  S.simActiveTrace = item;
+  S.simSelectedSeg = null;
+  simAnimatePath(item.path);
+};
+window.simPickSeg = (sid, idx, prefix) => {
+  const trace = S.simActiveTrace || S.sim?.last_trace;
+  if (!trace) return;
+  const list = prefix === "tx" ? trace.tx_segments : trace.rx_segments;
+  const seg = list?.[idx];
+  if (!seg) return;
+  S.simSelectedSeg = { id: sid, ...seg };
+  renderMain(true);
+};
+
 document.querySelectorAll(".nav-btn").forEach(b => {
-  b.addEventListener("click", () => { S.view = b.dataset.view; renderTopbar(); renderMain(); });
+  b.addEventListener("click", () => {
+    S.view = b.dataset.view;
+    renderTopbar();
+    if (S.view === "sim" && !S.sim) loadSimState();
+    renderMain(true);
+  });
 });
 document.getElementById("themeBtn").addEventListener("click", () => {
   const cur = document.documentElement.getAttribute("data-theme") || "light";
