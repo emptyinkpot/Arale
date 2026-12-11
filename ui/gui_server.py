@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ui.core import AraleController, list_plan_logs
-from ui.meter_sim import VirtualMeterLab
+from ui.meter_sim import VirtualMeterLab, dissect_raw_hex
 
 INDEX_HTML = Path(__file__).resolve().parent / "index.html"
 
@@ -304,6 +304,19 @@ class AraleGuiHandler(BaseHTTPRequestHandler):
             custom_oad = str(body.get("custom_oad") or "")
             res = srv.sim.send_command(cmd_id, channel=channel, custom_oad=custom_oad)
             self._send_json({"ok": True, **res})
+            return
+
+        if path == "/api/sim/dissect":
+            raw_hex = str(body.get("hex") or "")
+            res = dissect_raw_hex(raw_hex)
+            self._send_json(res, status=200 if res.get("ok") else 400)
+            return
+
+        if path == "/api/sim/scenario":
+            sid = str(body.get("scenario_id") or "")
+            step_idx = int(body.get("step_index", 0))
+            res = srv.sim.run_scenario_step(sid, step_idx)
+            self._send_json(res, status=200 if res.get("ok") else 400)
             return
 
         if path == "/api/rescan":

@@ -439,6 +439,35 @@ html[data-theme="dark"] .seg-data { background: rgba(148,163,184,.12); color: #e
 }
 .hop-list { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; }
 .hop-item { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+
+/* 模块内部微流程图 + AXDR 树 + 剧本引导 */
+.wf-list { display: flex; flex-direction: column; gap: 0; }
+.wf-step {
+  padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-alt);
+  display: flex; align-items: flex-start; gap: 8px; font-size: 12px;
+}
+.wf-step.wf-ok { border-color: var(--green-border); background: var(--green-soft); }
+.wf-step.wf-fail { border-color: var(--red-border); background: var(--red-soft); }
+.wf-icon { font-weight: 800; width: 16px; text-align: center; flex-shrink: 0; }
+.wf-arrow { padding-left: 16px; color: var(--text-dim); font-size: 11px; line-height: 1.1; }
+.bits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px; }
+.bit-card { padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-alt); font-size: 11.5px; }
+.bit-title { font-weight: 700; font-family: var(--mono); color: var(--accent-text); margin-bottom: 3px; }
+.bit-line { color: var(--text-sub); line-height: 1.45; }
+.axdr-box { border: 1px solid var(--border); border-radius: 7px; background: var(--surface-alt); padding: 7px 9px; font-family: var(--mono); font-size: 11.6px; }
+.axdr-node { padding: 2px 0; }
+.axdr-children { padding-left: 16px; border-left: 1.5px dashed var(--border-strong); margin-left: 6px; }
+.axdr-tag { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text); font-weight: 700; margin-right: 5px; }
+.scenario-banner {
+  padding: 8px 14px; border-radius: 9px; background: var(--accent-soft); border: 1px solid var(--accent);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.paste-row { display: flex; gap: 8px; align-items: flex-start; }
+.paste-row textarea {
+  flex: 1; min-height: 52px; resize: vertical; font-family: var(--mono); font-size: 12px;
+  background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; outline: none;
+}
+.paste-row textarea:focus { border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -520,6 +549,12 @@ const S = {
   simAnimTimer: null,
   simLoopPlaying: false,
   simLoopTimer: null,
+  simBottomTab: "live", // "live" | "paste"
+  simPasteHex: "",
+  simPasteRes: null,
+  simScenarioId: "",
+  simScenarioIdx: 0,
+  simScenarioTimer: null,
 };
 
 function esc(v) {
@@ -1313,21 +1348,42 @@ function renderSimView() {
   const trace = S.simActiveTrace || sim.last_trace;
   const lcd = sim.lcd;
 
+  const scenarios = sim.scenarios || [];
+  const activeSc = scenarios.find(s => s.id === S.simScenarioId) || null;
+  const activeStep = activeSc ? activeSc.steps[S.simScenarioIdx] : null;
+
   const topStrip = `<div class="sim-bar">
     <div class="sim-bar-left">
-      <span style="font-weight:700">演示原型:</span>
+      <span style="font-weight:700">原型:</span>
       <select onchange="simSwitchProto(this.value)">
         ${(sim.prototypes || []).map(p => `<option value="${esc(p.id)}" ${p.id === sim.proto_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
       </select>
-      <span style="font-size:12px;color:var(--text-dim)">${esc(proto.tagline)}</span>
-      <button class="btn sm" onclick="simReset()">重置状态</button>
+      <span style="font-weight:700;margin-left:4px">🎓 教学剧本:</span>
+      <select onchange="simStartScenario(this.value)">
+        <option value="">自由探索模式（选择剧本手把手带学）</option>
+        ${scenarios.map(sc => `<option value="${esc(sc.id)}" ${sc.id === S.simScenarioId ? "selected" : ""}>${esc(sc.title)}</option>`).join("")}
+      </select>
+      <button class="btn sm" onclick="simReset()">重置</button>
     </div>
     <div class="sim-bar-right">
       <span class="pill ${S.simLoopPlaying ? "checking" : ""}" title="${esc(sim.loop.stage.desc)}">🔄 主循环: ${esc(sim.loop.stage.title)}</span>
-      <button class="btn sm" onclick="simStepLoop()">⏭ 单步节拍</button>
-      <button class="btn sm ${S.simLoopPlaying ? "danger" : "primary"}" onclick="simToggleLoop()">${S.simLoopPlaying ? "⏸ 暂停节拍" : "▶ 自动演示主循环"}</button>
+      <button class="btn sm" onclick="simStepLoop()">⏭ 单步</button>
+      <button class="btn sm ${S.simLoopPlaying ? "danger" : "primary"}" onclick="simToggleLoop()">${S.simLoopPlaying ? "⏸ 暂停" : "▶ 自动主循环"}</button>
     </div>
-  </div>`;
+  </div>
+  ${activeSc && activeStep ? `<div class="scenario-banner">
+    <div style="flex:1;min-width:260px">
+      <div style="font-weight:700;font-size:12.8px;color:var(--accent-text)">🎓 ${esc(activeSc.title)} · 步骤 ${S.simScenarioIdx + 1}/${activeSc.steps.length}：${esc(activeStep.title)}</div>
+      <div style="font-size:12px;color:var(--text);margin-top:2px">${esc(activeStep.explain)}</div>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button class="btn sm" ${S.simScenarioIdx <= 0 ? "disabled" : ""} onclick="simGoScenario(${S.simScenarioIdx - 1})">◀ 上一步</button>
+      <button class="btn sm primary" onclick="simGoScenario(${S.simScenarioIdx})">▶ 重演本步</button>
+      <button class="btn sm primary" ${S.simScenarioIdx >= activeSc.steps.length - 1 ? "disabled" : ""} onclick="simGoScenario(${S.simScenarioIdx + 1})">下一步 ▶</button>
+      <button class="btn sm" onclick="simAutoScenario()">⏩ 自动演练</button>
+      <button class="btn sm" onclick="simExitScenario()">退出剧本</button>
+    </div>
+  </div>` : ""}`;
 
   let rightBody = "";
   if (S.simRightTab === "panel") {
@@ -1393,15 +1449,29 @@ function renderSimView() {
     </div>`;
   } else {
     const facts = simNodeLiveFacts(selNode.id, sim);
+    const wf = (sim.workflows || {})[selNode.id] || [];
+    const fst = (sim.node_flow_state || {})[selNode.id] || { ok: [], fail: [] };
+    const okSet = new Set(fst.ok || []);
+    const failSet = new Set(fst.fail || []);
     rightBody = `<div class="detail-scroll" style="gap:10px;padding:12px">
       <div class="kv-box">
-        <div class="lbl">模块名称</div>
-        <div class="val">${esc(selNode.title)} <span style="font-weight:400;color:var(--text-dim)">(${esc(selNode.sub)})</span></div>
+        <div class="lbl">${esc(selNode.title)} (${esc(selNode.sub)})</div>
+        <div class="val" style="font-weight:500;font-size:12.2px;line-height:1.5">${esc(selNode.role)}</div>
       </div>
-      <div class="kv-box">
-        <div class="lbl">抽象原理与职责</div>
-        <div class="val" style="font-weight:500;line-height:1.5">${esc(selNode.role)}</div>
-      </div>
+      ${wf.length ? `<div>
+        <div style="font-weight:700;font-size:12px;margin-bottom:5px">模块内部执行流程（随操作实时点亮分支）</div>
+        <div class="wf-list">${wf.map((w, wi) => {
+          const isFail = failSet.has(w.id);
+          const isOk = okSet.has(w.id);
+          const cls = isFail ? "wf-fail" : (isOk ? "wf-ok" : "");
+          const ic = isFail ? "✖" : (isOk ? "✔" : `${wi + 1}`);
+          const icColor = isFail ? "var(--red)" : (isOk ? "var(--green)" : "var(--text-dim)");
+          return `<div class="wf-step ${cls}">
+            <span class="wf-icon" style="color:${icColor}">${ic}</span>
+            <div><div style="font-weight:700">${esc(w.title)}</div><div style="font-size:11.2px;color:var(--text-dim)">${esc(w.cond)}</div></div>
+          </div>${wi < wf.length - 1 ? `<div class="wf-arrow">↓</div>` : ""}`;
+        }).join("")}</div>
+      </div>` : ""}
       <div>
         <div style="font-weight:700;font-size:12px;margin-bottom:5px">关联标准协议对象</div>
         <div class="chip-list">${(selNode.objects || []).map(o => `<span class="tag-chip">${esc(o)}</span>`).join("")}</div>
@@ -1433,14 +1503,26 @@ function renderSimView() {
     </div>
   </div>`;
 
-  const renderSegRow = (dirLabel, segs, hexStr, prefix) => {
-    if (!segs || !segs.length) return "";
-    return `<div>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
-        <span style="font-weight:700;font-size:12px;color:${prefix === "tx" ? "var(--accent-text)" : "var(--green)"}">${dirLabel}</span>
-        <button class="btn sm" onclick="copyText('${esc(hexStr)}')">复制 HEX</button>
+  const renderAxdrTree = (nodes) => {
+    if (!nodes || !nodes.length) return "";
+    return nodes.map(n => `<div class="axdr-node">
+      ${n.index ? `<span style="color:var(--text-dim);margin-right:4px">${esc(n.index)}</span>` : ""}
+      <span class="axdr-tag">${esc(n.tag)}</span>
+      <strong>${esc(n.type)}</strong>
+      ${n.hex ? `<span style="color:var(--text-dim);margin:0 6px">[${esc(n.hex)}]</span>` : ""}
+      <span style="color:var(--green);font-weight:700">${esc(n.value)}</span>
+      ${(n.children && n.children.length) ? `<div class="axdr-children">${renderAxdrTree(n.children)}</div>` : ""}
+    </div>`).join("");
+  };
+
+  const renderDeepBlock = (dirLabel, dissect, hexStr, prefix) => {
+    if (!dissect || !dissect.segments || !dissect.segments.length) return "";
+    return `<div style="display:flex;flex-direction:column;gap:6px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span style="font-weight:700;font-size:12px;color:${prefix === "tx" ? "var(--accent-text)" : "var(--green)"}">${dirLabel} ${dissect.crc_ok === true ? "· ✔ 校验通过" : (dissect.crc_ok === false ? "· ✖ 校验错误" : "")}</span>
+        ${hexStr ? `<button class="btn sm" onclick="copyText('${esc(hexStr)}')">复制 HEX</button>` : ""}
       </div>
-      <div class="seg-strip">${segs.map((s, i) => {
+      <div class="seg-strip">${dissect.segments.map((s, i) => {
         const sid = `${prefix}_${i}`;
         const act = S.simSelectedSeg && S.simSelectedSeg.id === sid;
         return `<div class="seg-chip ${esc(s.cls)} ${act ? "active" : ""}" onclick="simPickSeg('${sid}', ${i}, '${prefix}')" title="${esc(s.desc)}">
@@ -1448,11 +1530,27 @@ function renderSimView() {
           <span class="sh">${esc(s.hex)}</span>
         </div>`;
       }).join("")}</div>
+      ${(dissect.tree && dissect.tree.length) ? `<div class="axdr-box">${renderAxdrTree(dissect.tree)}</div>` : ""}
+      ${(dissect.bits && dissect.bits.length && prefix !== "tx") ? `<div class="bits-grid">${dissect.bits.map(b => `<div class="bit-card"><div class="bit-title">${esc(b.title)}</div>${(b.items || []).map(it => `<div class="bit-line">• ${esc(it)}</div>`).join("")}</div>`).join("")}</div>` : ""}
     </div>`;
   };
 
-  let dissectHtml = `<div class="empty" style="padding:20px">点击上方任意情景指令（如「读正向有功电量」「698 远程拉闸」），即可在架构图上观察信号逐跳流动，并在此逐字节解剖真实 698 / 645 报文！</div>`;
-  if (trace) {
+  let dissectHtml = "";
+  if (S.simBottomTab === "paste") {
+    const pr = S.simPasteRes;
+    dissectHtml = `
+      <div style="font-weight:700;font-size:12.5px">🔍 粘贴任意实表 698 / 645 十六进制报文逆向拆解</div>
+      <div class="paste-row">
+        <textarea id="simPasteInput" placeholder="粘贴完整 HEX 报文（如 68 17 00 43 05 11 11 11 11 11 11 A1 ... 16），支持带空格或 FE 前导码">${esc(S.simPasteHex)}</textarea>
+        <div style="display:flex;flex-direction:column;gap:5px">
+          <button class="btn sm primary" onclick="simRunPasteDissect()">逆向拆帧</button>
+          <button class="btn sm" onclick="simFillPasteSample()">填入示例帧</button>
+        </div>
+      </div>
+      ${pr ? (pr.ok ? renderDeepBlock(`解析结果 (${pr.protocol})`, pr, S.simPasteHex, "paste") : `<div class="err-banner">${esc(pr.error)}</div>`) : `<div style="font-size:12px;color:var(--text-dim)">可直接从「测试方案 → 原始帧流」复制真实电表报文贴到这里，自动检验 CRC 并画出逐字节与 AXDR 树。</div>`}
+      ${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? `<div class="seg-explain"><strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}</div>` : ""}
+    `;
+  } else if (trace) {
     const darBadge = trace.dar === 0 ? `<span class="badge ok">DAR=0 成功</span>` : `<span class="badge fail">DAR=${trace.dar} 拒绝/异常</span>`;
     dissectHtml = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
@@ -1460,22 +1558,28 @@ function renderSimView() {
         ${darBadge}
       </div>
       <div class="hop-list">${(trace.hops || []).map((h, i) => `<span class="hop-item">${i + 1}. ${esc(h)}</span>`).join("")}</div>
-      ${renderSegRow("发 → TX 请求帧（点击任意色块看字节含义）", trace.tx_segments, trace.tx_hex, "tx")}
-      ${renderSegRow("收 ← RX 应答 / 主动上报帧", trace.rx_segments, trace.rx_hex, "rx")}
+      ${renderDeepBlock("发 → TX 请求帧（点色块看详解 · 下附 RSD/RCSD/安全壳结构）", trace.tx_dissect, trace.tx_hex, "tx")}
+      ${renderDeepBlock("收 ← RX 应答 / 主动上报帧（下附 AXDR 递归树与位级链路头）", trace.rx_dissect, trace.rx_hex, "rx")}
       ${S.simSelectedSeg ? `<div class="seg-explain"><strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}</div>` : ""}
     `;
+  } else {
+    dissectHtml = `<div class="empty" style="padding:18px">选择顶部「🎓 教学剧本」一步步带学，或点击上方情景指令（如 05 03 记录读 / 10 安全壳拉闸），在此逐字节 + AXDR 递归树解剖真实 698/645 报文！</div>`;
   }
 
   const bottomHtml = `<div class="card sim-bottom">
     <div class="data-toolbar">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+        <div class="data-tabs" style="margin-right:4px">
+          <button class="data-tab ${S.simBottomTab === "live" ? "active" : ""}" onclick="S.simBottomTab='live';renderMain(true)">模拟收发解剖</button>
+          <button class="data-tab ${S.simBottomTab === "paste" ? "active" : ""}" onclick="S.simBottomTab='paste';renderMain(true)">🔍 贴帧逆向解析</button>
+        </div>
         <select onchange="S.simChannel=this.value;renderMain(true)" title="选择通信通道">
           ${channels.map(c => `<option value="${esc(c.id)}" ${c.id === S.simChannel ? "selected" : ""}>${esc(c.label)}</option>`).join("")}
         </select>
         ${(sim.presets || []).map(p => `<button class="btn sm" onclick="simSend('${esc(p.id)}')" title="${esc(p.desc)}">${esc(p.label)}</button>`).join("")}
       </div>
       <div style="display:flex;align-items:center;gap:6px">
-        <input type="text" id="simOadInput" style="width:96px;font-family:var(--mono)" placeholder="自定义OAD" value="${esc(S.simCustomOad)}">
+        <input type="text" id="simOadInput" style="width:92px;font-family:var(--mono)" placeholder="自定义OAD" value="${esc(S.simCustomOad)}">
         <button class="btn sm primary" onclick="simSend('custom_get')">读 OAD</button>
       </div>
     </div>
@@ -1532,6 +1636,7 @@ function renderMain(force = false) {
   bindInput("dataSearchInput", v => { S.dataSearch = v; renderMain(true); });
   bindInput("appSearchInput", v => { S.appSearch = v; renderMain(true); });
   bindInput("simOadInput", v => { S.simCustomOad = v; });
+  bindInput("simPasteInput", v => { S.simPasteHex = v; });
 
   if (focusId) {
     const el = document.getElementById(focusId);
@@ -1850,6 +1955,7 @@ window.simToggleLoop = () => {
   renderMain(true);
 };
 window.simSend = async (cmdId) => {
+  S.simBottomTab = "live";
   const r = await apiPost("/api/sim/send", {
     cmd_id: cmdId,
     channel: S.simChannel,
@@ -1865,17 +1971,81 @@ window.simSend = async (cmdId) => {
 window.simReplayHistory = (idx) => {
   const item = (S.sim?.history || [])[idx];
   if (!item) return;
+  S.simBottomTab = "live";
   S.simActiveTrace = item;
   S.simSelectedSeg = null;
   simAnimatePath(item.path);
 };
 window.simPickSeg = (sid, idx, prefix) => {
-  const trace = S.simActiveTrace || S.sim?.last_trace;
-  if (!trace) return;
-  const list = prefix === "tx" ? trace.tx_segments : trace.rx_segments;
-  const seg = list?.[idx];
+  let list = [];
+  if (prefix === "paste") {
+    list = S.simPasteRes?.segments || [];
+  } else {
+    const trace = S.simActiveTrace || S.sim?.last_trace;
+    list = (prefix === "tx" ? trace?.tx_dissect?.segments : trace?.rx_dissect?.segments) || [];
+  }
+  const seg = list[idx];
   if (!seg) return;
   S.simSelectedSeg = { id: sid, ...seg };
+  renderMain(true);
+};
+window.simRunPasteDissect = async () => {
+  const r = await apiPost("/api/sim/dissect", { hex: S.simPasteHex });
+  S.simPasteRes = r.body;
+  S.simSelectedSeg = null;
+  renderMain(true);
+};
+window.simFillPasteSample = () => {
+  const tr = S.simActiveTrace || S.sim?.last_trace;
+  S.simPasteHex = tr?.rx_hex || tr?.tx_hex || "68 17 00 43 05 11 11 11 11 11 11 A1 5E E2 05 01 01 00 10 04 00 00 58 63 16";
+  simRunPasteDissect();
+};
+window.simStartScenario = (sid) => {
+  clearInterval(S.simScenarioTimer);
+  S.simScenarioId = sid;
+  S.simScenarioIdx = 0;
+  if (!sid) { renderMain(true); return; }
+  simGoScenario(0);
+};
+window.simGoScenario = async (idx) => {
+  if (!S.simScenarioId) return;
+  S.simScenarioIdx = idx;
+  S.simBottomTab = "live";
+  const r = await apiPost("/api/sim/scenario", { scenario_id: S.simScenarioId, step_index: idx });
+  if (!r.ok) { toast(r.body.error || "剧本步骤失败", "err"); return; }
+  S.sim = r.body.state;
+  if (r.body.step?.focus) {
+    S.simSelectedNode = r.body.step.focus;
+    S.simRightTab = "inspect";
+  }
+  if (r.body.item) {
+    S.simActiveTrace = r.body.item;
+    S.simSelectedSeg = null;
+    simAnimatePath(r.body.item.path);
+  } else {
+    S.simAnimIdx = -1;
+    renderMain(true);
+  }
+};
+window.simAutoScenario = () => {
+  clearInterval(S.simScenarioTimer);
+  const sc = (S.sim?.scenarios || []).find(s => s.id === S.simScenarioId);
+  if (!sc) return;
+  let cur = S.simScenarioIdx;
+  simGoScenario(cur);
+  S.simScenarioTimer = setInterval(() => {
+    cur += 1;
+    if (cur >= sc.steps.length || S.view !== "sim" || !S.simScenarioId) {
+      clearInterval(S.simScenarioTimer);
+      return;
+    }
+    simGoScenario(cur);
+  }, 2600);
+};
+window.simExitScenario = () => {
+  clearInterval(S.simScenarioTimer);
+  S.simScenarioId = "";
+  S.simScenarioIdx = 0;
   renderMain(true);
 };
 
