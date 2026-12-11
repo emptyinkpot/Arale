@@ -34,6 +34,12 @@
   --shadow: 0 1px 3px rgba(15, 23, 42, .06), 0 1px 2px rgba(15, 23, 42, .04);
   --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
   --sans: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --main-left: 330px;
+  --flow-h: 172px;
+  --logs-left: 320px;
+  --sim-mid-h: 53%;
+  --sim-svg-w: 61%;
+  --sim-dissect-w: 68%;
 }
 html[data-theme="dark"] {
   --bg: #0b1120;
@@ -137,9 +143,27 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px v
 
 /* 主内容区 */
 .main {
-  flex: 1; min-height: 0; display: grid; grid-template-columns: 330px 1fr;
-  gap: 12px; padding: 12px; overflow: hidden;
+  flex: 1; min-height: 0; display: grid; grid-template-columns: var(--main-left) 10px minmax(360px, 1fr);
+  gap: 0; padding: 12px; overflow: hidden;
 }
+body.resizing-v, body.resizing-v * { cursor: col-resize !important; user-select: none !important; }
+body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select: none !important; }
+.split-v, .split-h {
+  position: relative; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  z-index: 4; touch-action: none;
+}
+.split-v { width: 10px; cursor: col-resize; }
+.split-h { height: 10px; cursor: row-resize; width: 100%; }
+.split-v::after, .split-h::after {
+  content: ""; border-radius: 999px; background: var(--border-strong); transition: .12s; opacity: .55;
+}
+.split-v::after { width: 3px; height: 34px; }
+.split-h::after { height: 3px; width: 42px; }
+.split-v:hover::after, .split-v.active::after, .split-h:hover::after, .split-h.active::after {
+  background: var(--accent); opacity: 1;
+}
+.split-v:hover::after, .split-v.active::after { height: 54px; width: 4px; }
+.split-h:hover::after, .split-h.active::after { width: 64px; height: 4px; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
@@ -211,11 +235,11 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px v
 }
 
 /* 实时看板 */
-.monitor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.monitor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0; overflow: hidden; }
 .metrics-strip {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   padding: 8px 14px; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: var(--shadow); font-size: 12.5px;
+  border-radius: 10px; box-shadow: var(--shadow); font-size: 12.5px; margin-bottom: 10px; flex-shrink: 0;
 }
 .metric-kv { display: inline-flex; align-items: center; gap: 5px; }
 .metric-k { color: var(--text-dim); }
@@ -226,7 +250,7 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px v
 }
 
 /* 流程图 */
-.flow-card { max-height: 196px; flex-shrink: 0; }
+.flow-card { height: var(--flow-h); min-height: 82px; flex-shrink: 0; }
 .flow-body {
   padding: 10px 12px; overflow-y: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
@@ -345,7 +369,7 @@ table.grid tbody tr.row-err td { color: var(--red); background: var(--red-soft);
 .tag-chip.link { cursor: pointer; color: var(--accent-text); border-color: var(--accent-soft); background: var(--accent-soft); }
 .tag-chip.link:hover { border-color: var(--accent); }
 
-.logs-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px 1fr; gap: 10px; overflow: hidden; }
+.logs-split { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--logs-left) 10px minmax(260px, 1fr); gap: 0; overflow: hidden; }
 .empty { padding: 36px 16px; text-align: center; color: var(--text-dim); font-size: 13px; }
 
 .toast {
@@ -359,17 +383,18 @@ table.grid tbody tr.row-err td { color: var(--red); background: var(--red-soft);
 .toast.ok { background: var(--green); color: #fff; }
 
 /* 电表演示台 */
-.main.sim-layout { display: flex; flex-direction: column; gap: 10px; }
+.main.sim-layout { display: flex; flex-direction: column; gap: 8px; }
 .sim-bar {
   padding: 8px 14px; background: var(--surface); border: 1px solid var(--border);
   border-radius: 10px; box-shadow: var(--shadow); display: flex; align-items: center;
-  justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  justify-content: space-between; gap: 12px; flex-wrap: wrap; flex-shrink: 0;
 }
 .sim-bar-left, .sim-bar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.sim-mid { flex: 1.18; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; gap: 10px; }
-.sim-bottom { flex: .92; min-height: 225px; display: flex; flex-direction: column; }
+.sim-body-split { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.sim-mid { height: var(--sim-mid-h); min-height: 170px; flex-shrink: 0; display: grid; grid-template-columns: var(--sim-svg-w) 10px minmax(200px, 1fr); gap: 0; }
+.sim-bottom { flex: 1; min-height: 150px; display: flex; flex-direction: column; }
 .sim-svg-wrap { flex: 1; min-height: 0; padding: 8px; display: flex; align-items: center; justify-content: center; overflow: auto; }
-svg.arch-svg { width: 100%; height: 100%; max-height: 445px; display: block; }
+svg.arch-svg { width: 100%; height: 100%; display: block; }
 .arch-node { cursor: pointer; transition: .18s; }
 .arch-node rect.node-bg { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.4; rx: 10; }
 .arch-node:hover rect.node-bg { stroke: var(--accent); fill: var(--surface-hover); }
@@ -406,9 +431,9 @@ html[data-theme="dark"] .lcd-flag.warn { color: #fca5a5; }
 .sim-btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
 
 /* 逐字节协议解剖 */
-.sim-comm-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 2.15fr 1fr; overflow: hidden; }
-.sim-dissect { overflow: auto; padding: 10px 12px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
-.sim-hist { overflow: auto; padding: 6px; }
+.sim-comm-split { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--sim-dissect-w) 10px minmax(160px, 1fr); overflow: hidden; }
+.sim-dissect { overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.sim-hist { overflow: auto; padding: 6px; border-left: 1px solid var(--border); }
 .seg-strip { display: flex; flex-wrap: wrap; gap: 4px; align-items: stretch; }
 .seg-chip {
   padding: 3px 6px; border-radius: 5px; border: 1px solid var(--border); cursor: pointer;
@@ -844,14 +869,14 @@ function renderDataArea(sess, plan) {
   // 原始输出
   let lines = sess.output_lines || [];
   if (kw) lines = lines.filter(l => l.toLowerCase().includes(kw));
-  return `<div class="term-box" id="termBox">${esc(lines.join("\n") || (sess.open_console ? "当前使用独立黑窗运行（B 通道关键输出同步显示于此）" : "等待脚本标准输出..."))}</div>`;
+  return `<div class="term-box" id="termBox" data-scroll-key="term-box">${esc(lines.join("\n") || (sess.open_console ? "当前使用独立黑窗运行（B 通道关键输出同步显示于此）" : "等待脚本标准输出..."))}</div>`;
 }
 
 function renderPlanDetail(plan) {
   const m = getCurrentModel();
   const chips = m ? Object.entries(m.chips || {}).map(([k, v]) => `${k}=${v}`).join(" · ") : "-";
   const lr = S.state.last_runs?.[plan.rel_path];
-  return `<div class="card" style="flex:1"><div class="detail-scroll">
+  return `<div class="card" style="flex:1"><div class="detail-scroll" data-scroll-key="plan-detail">
     <div class="kv-grid">
       <div class="kv-box"><div class="lbl">测试方案标题</div><div class="val">${esc(plan.title)}</div></div>
       <div class="kv-box"><div class="lbl">脚本路径与规模</div><div class="val mono">${esc(plan.rel_path)} (${plan.lines} 行)</div></div>
@@ -882,13 +907,13 @@ function renderPlanLogs(plan) {
     return `<div class="card" style="flex:1"><div class="empty">正在读取历史日志列表...</div></div>`;
   }
   const preview = S.logPreview;
-  return `<div class="logs-split">
+  return `<div class="logs-split" id="logsSplit">
     <div class="card">
       <div class="card-head">
         <span class="card-title">历史记录 (${logs.length})</span>
         <button class="btn sm" onclick="loadPlanLogs('${esc(plan.rel_path)}', true)">刷新</button>
       </div>
-      <div class="list-body">
+      <div class="list-body" data-scroll-key="logs-list">
         ${logs.length ? logs.map(l => {
           const sel = preview && preview.rel_path === l.rel_path;
           const kb = (l.size / 1024).toFixed(1) + " KB";
@@ -899,12 +924,13 @@ function renderPlanLogs(plan) {
         }).join("") : `<div class="empty">该方案暂无历史日志</div>`}
       </div>
     </div>
+    <div class="split-v" title="拖动调整历史列表宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'logsLeft')" ondblclick="resetSplit('logsLeft')"></div>
     <div class="card">
       <div class="card-head">
         <span class="card-title">${preview ? esc(preview.name) : "日志 / JSON 预览"}</span>
         ${preview ? `<button class="btn sm" onclick="copyText(S.logPreview.content)">复制内容</button>` : ""}
       </div>
-      <div class="term-box">${preview ? esc(preview.content) : "点击左侧 .log / .json 文件在此预览，点击 .html 报告将在新窗口打开完整页面。"}</div>
+      <div class="term-box" data-scroll-key="logs-preview">${preview ? esc(preview.content) : "点击左侧 .log / .json 文件在此预览，点击 .html 报告将在新窗口打开完整页面。"}</div>
     </div>
   </div>`;
 }
@@ -928,7 +954,7 @@ function renderPlansView() {
       <div class="search-box">
         <input type="text" id="planSearchInput" placeholder="搜索测试方案名称或描述..." value="${esc(S.planSearch)}">
       </div>
-      <div class="list-body">
+      <div class="list-body" data-scroll-key="plans-left">
         ${plans.length ? plans.map(p => {
           const isAct = p.rel_path === activeRel;
           const lr = S.state.last_runs?.[p.rel_path];
@@ -945,7 +971,7 @@ function renderPlansView() {
   `;
 
   if (!plan) {
-    return leftHtml + `<section class="card"><div class="empty">请从左侧选择一个测试方案</div></section>`;
+    return leftHtml + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div><section class="card"><div class="empty">请从左侧选择一个测试方案</div></section>`;
   }
 
   const sess = S.sessions[plan.rel_path] || null;
@@ -1047,9 +1073,9 @@ function renderPlansView() {
           <span class="card-title">步骤流程图 (${stepDone}/${stepTotal} 步)</span>
           <span style="font-size:11.5px;color:var(--text-dim)">${flowMeta}</span>
         </div>
-        <div class="flow-body" id="flowBody">${renderFlowchart(steps, sess ? sess.state : "pending")}</div>
+        <div class="flow-body" id="flowBody" data-scroll-key="flow-body">${renderFlowchart(steps, sess ? sess.state : "pending")}</div>
       </div>
-
+      <div class="split-h" title="拖动调整流程图高度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'flowH')" ondblclick="resetSplit('flowH')"></div>
       <div class="card data-card">
         <div class="data-toolbar">
           <div class="data-tabs">
@@ -1068,7 +1094,7 @@ function renderPlansView() {
             ${S.dataTab === "output" ? `<button class="btn sm" onclick="copyOutput()">复制输出</button>` : ""}
           </div>
         </div>
-        <div class="data-body" id="dataBody">${renderDataArea(sess, plan)}</div>
+        <div class="data-body" id="dataBody" data-scroll-key="data-body">${renderDataArea(sess, plan)}</div>
       </div>
     </div>`;
   } else if (effectiveTab === "logs") {
@@ -1107,7 +1133,7 @@ function renderPlansView() {
       ${bodyHtml}
     </section>
   `;
-  return leftHtml + rightHtml;
+  return leftHtml + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + rightHtml;
 }
 
 function renderAppsView() {
@@ -1125,7 +1151,7 @@ function renderAppsView() {
       ).join("")}
     </div>
     <div class="search-box"><input type="text" id="appSearchInput" placeholder="搜索业务模块..." value="${esc(S.appSearch)}"></div>
-    <div class="list-body">
+    <div class="list-body" data-scroll-key="apps-left">
       ${items.map(a => `<div class="list-item ${a.name === S.selectedApp ? "selected" : ""}" onclick="S.selectedApp='${esc(a.name)}';renderMain()">
         <div class="list-row1"><span class="item-name">${esc(a.name.replace("application.",""))}</span><span class="badge">${esc(a.group)}</span></div>
         <div class="item-sub">${esc(a.summary)}</div>
@@ -1135,7 +1161,7 @@ function renderAppsView() {
 
   const right = !app ? `<section class="card"><div class="empty">请选择业务模块</div></section>` : `
     <section class="card"><div class="card-head"><span class="card-title">${esc(app.name)}</span><span class="badge">${esc(app.group)} · ${app.lines} 行</span></div>
-    <div class="detail-scroll">
+    <div class="detail-scroll" data-scroll-key="apps-right">
       <div class="kv-grid">
         <div class="kv-box"><div class="lbl">文件路径</div><div class="val mono">${esc(app.rel_path)}</div></div>
         <div class="kv-box"><div class="lbl">模块说明</div><div class="val">${esc(app.summary)}</div></div>
@@ -1150,7 +1176,7 @@ function renderAppsView() {
         <div class="chip-list">${app.dependents.map(p => `<span class="tag-chip link" onclick="jumpToPlan('${esc(p)}')">${esc(p)}</span>`).join("") || `<span class="tag-chip">暂无直接调用</span>`}</div>
       </div>
     </div></section>`;
-  return left + right;
+  return left + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + right;
 }
 
 function renderEnginesView() {
@@ -1165,7 +1191,7 @@ function renderEnginesView() {
 
   const left = `<section class="card">
     <div class="card-head"><span class="card-title">底层引擎 (src/)</span><span class="badge">${rows.filter(r => !r.isGroup).length} 模块</span></div>
-    <div class="list-body">
+    <div class="list-body" data-scroll-key="eng-left">
       ${rows.map(r => r.isGroup
         ? `<div class="list-item ${r.key === S.selectedEngineKey ? "selected" : ""}" onclick="S.selectedEngineKey='${esc(r.key)}';renderMain()">
             <div class="list-row1"><span class="item-name" style="color:var(--accent-text)">[${esc(r.eng)}] ${esc(r.meta.label)}</span><span class="badge eng">${r.mods.length} 个</span></div>
@@ -1183,7 +1209,7 @@ function renderEnginesView() {
   if (cur.isGroup) {
     const totalLines = cur.mods.reduce((s, m) => s + m.lines, 0);
     right = `<section class="card"><div class="card-head"><span class="card-title">src/${esc(cur.eng)}/ · ${esc(cur.meta.label)}</span><span class="badge eng">${cur.mods.length} 模块 / ${totalLines} 行</span></div>
-      <div class="detail-scroll">
+      <div class="detail-scroll" data-scroll-key="eng-right">
         <div class="kv-box"><div class="lbl">引擎定位</div><div class="val">${esc(cur.meta.desc)}</div></div>
         <div><div style="font-weight:700;margin-bottom:6px">包含模块</div>
           <div class="chip-list">${cur.mods.map(m => `<span class="tag-chip link" onclick="S.selectedEngineKey='mod:${esc(m.name)}';renderMain()">${esc(m.name)} (${m.lines}行)</span>`).join("")}</div>
@@ -1195,7 +1221,7 @@ function renderEnginesView() {
   } else {
     const m = cur.mod;
     right = `<section class="card"><div class="card-head"><span class="card-title">${esc(m.name)}</span><span class="badge">${m.lines} 行</span></div>
-      <div class="detail-scroll">
+      <div class="detail-scroll" data-scroll-key="eng-right">
         <div class="kv-grid">
           <div class="kv-box"><div class="lbl">文件路径</div><div class="val mono">${esc(m.rel_path)}</div></div>
           <div class="kv-box"><div class="lbl">模块说明</div><div class="val">${esc(m.summary)}</div></div>
@@ -1208,7 +1234,7 @@ function renderEnginesView() {
         </div>
       </div></section>`;
   }
-  return left + right;
+  return left + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + right;
 }
 
 function simNodeLiveFacts(nodeId, sim) {
@@ -1291,7 +1317,7 @@ function renderSimSvg(sim) {
     const x1 = na.x + na.w / 2, y1 = na.y + na.h / 2;
     const x2 = nb.x + nb.w / 2, y2 = nb.y + nb.h / 2;
     const isAct = activeEdgePairs.has(`${a}->${b}`);
-    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="arch-edge ${isAct ? "active" : ""}" marker-end="url(#arr${isAct ? "Act" : ""})" />`;
+    return `<line data-edge="${esc(a)}->${esc(b)}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="arch-edge ${isAct ? "active" : ""}" marker-end="url(#arr${isAct ? "Act" : ""})" />`;
   }).join("");
 
   const nodeSvg = nodes.map(n => {
@@ -1310,7 +1336,7 @@ function renderSimSvg(sim) {
     else if (n.id === "freeze_mgr") liveMini = `日#${sim.freezes?.["5004"]?.[0]?.seq ?? 0} · 96区间#${sim.freezes?.["500C"]?.[0]?.seq ?? 0}`;
     else if (n.id === "event_mgr") liveMini = `超温:${(sim.events?.["3032"] || []).length} · 绿码:${e.green_codes}`;
     else liveMini = n.sub;
-    return `<g class="${cls.join(" ")}" onclick="simSelectNode('${esc(n.id)}')">
+    return `<g data-node-id="${esc(n.id)}" class="${cls.join(" ")}" onclick="simSelectNode('${esc(n.id)}')">
       <rect class="node-bg" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" />
       <text x="${n.x + 12}" y="${n.y + 23}" fill="var(--text)" font-size="13" font-weight="700">${esc(n.title)}</text>
       <text x="${n.x + 12}" y="${n.y + 42}" fill="var(--text-dim)" font-size="11">${esc(n.sub)}</text>
@@ -1388,7 +1414,7 @@ function renderSimView() {
   let rightBody = "";
   if (S.simRightTab === "panel") {
     const fl = lcd.alarms;
-    rightBody = `<div class="detail-scroll" style="gap:11px;padding:11px 12px">
+    rightBody = `<div class="detail-scroll" data-scroll-key="sim-right" style="gap:11px;padding:11px 12px">
       <div class="lcd-shell">
         <div class="lcd-flags">
           <span class="lcd-flag ${fl.relay_off ? "warn" : "on"}">${fl.relay_off ? "拉闸断电" : "合闸供电"}</span>
@@ -1453,7 +1479,7 @@ function renderSimView() {
     const fst = (sim.node_flow_state || {})[selNode.id] || { ok: [], fail: [] };
     const okSet = new Set(fst.ok || []);
     const failSet = new Set(fst.fail || []);
-    rightBody = `<div class="detail-scroll" style="gap:10px;padding:12px">
+    rightBody = `<div class="detail-scroll" data-scroll-key="sim-right" style="gap:10px;padding:12px">
       <div class="kv-box">
         <div class="lbl">${esc(selNode.title)} (${esc(selNode.sub)})</div>
         <div class="val" style="font-weight:500;font-size:12.2px;line-height:1.5">${esc(selNode.role)}</div>
@@ -1483,14 +1509,15 @@ function renderSimView() {
     </div>`;
   }
 
-  const midHtml = `<div class="sim-mid">
+  const midHtml = `<div class="sim-mid" id="simMid">
     <div class="card">
       <div class="card-head">
         <span class="card-title">抽象电表四层结构与实时信号流（点击任意模块解剖原理）</span>
         <span style="font-size:11.5px;color:var(--text-dim)">${esc(sim.loop.stage.desc)}</span>
       </div>
-      <div class="sim-svg-wrap">${renderSimSvg(sim)}</div>
+      <div class="sim-svg-wrap" data-scroll-key="sim-svg">${renderSimSvg(sim)}</div>
     </div>
+    <div class="split-v" title="拖动调整架构图与右侧面板宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'simSvgW')" ondblclick="resetSplit('simSvgW')"></div>
     <div class="card">
       <div class="card-head">
         <div class="data-tabs">
@@ -1525,7 +1552,7 @@ function renderSimView() {
       <div class="seg-strip">${dissect.segments.map((s, i) => {
         const sid = `${prefix}_${i}`;
         const act = S.simSelectedSeg && S.simSelectedSeg.id === sid;
-        return `<div class="seg-chip ${esc(s.cls)} ${act ? "active" : ""}" onclick="simPickSeg('${sid}', ${i}, '${prefix}')" title="${esc(s.desc)}">
+        return `<div data-sid="${sid}" class="seg-chip ${esc(s.cls)} ${act ? "active" : ""}" onclick="simPickSeg('${sid}', ${i}, '${prefix}')" title="${esc(s.desc)}">
           <span class="sl">${esc(s.label)}</span>
           <span class="sh">${esc(s.hex)}</span>
         </div>`;
@@ -1548,7 +1575,7 @@ function renderSimView() {
         </div>
       </div>
       ${pr ? (pr.ok ? renderDeepBlock(`解析结果 (${pr.protocol})`, pr, S.simPasteHex, "paste") : `<div class="err-banner">${esc(pr.error)}</div>`) : `<div style="font-size:12px;color:var(--text-dim)">可直接从「测试方案 → 原始帧流」复制真实电表报文贴到这里，自动检验 CRC 并画出逐字节与 AXDR 树。</div>`}
-      ${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? `<div class="seg-explain"><strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}</div>` : ""}
+      <div id="segExplainBox" class="seg-explain" style="${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? "" : "display:none"}">${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? `<strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}` : ""}</div>
     `;
   } else if (trace) {
     const darBadge = trace.dar === 0 ? `<span class="badge ok">DAR=0 成功</span>` : `<span class="badge fail">DAR=${trace.dar} 拒绝/异常</span>`;
@@ -1560,7 +1587,7 @@ function renderSimView() {
       <div class="hop-list">${(trace.hops || []).map((h, i) => `<span class="hop-item">${i + 1}. ${esc(h)}</span>`).join("")}</div>
       ${renderDeepBlock("发 → TX 请求帧（点色块看详解 · 下附 RSD/RCSD/安全壳结构）", trace.tx_dissect, trace.tx_hex, "tx")}
       ${renderDeepBlock("收 ← RX 应答 / 主动上报帧（下附 AXDR 递归树与位级链路头）", trace.rx_dissect, trace.rx_hex, "rx")}
-      ${S.simSelectedSeg ? `<div class="seg-explain"><strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}</div>` : ""}
+      <div id="segExplainBox" class="seg-explain" style="${S.simSelectedSeg ? "" : "display:none"}">${S.simSelectedSeg ? `<strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}` : ""}</div>
     `;
   } else {
     dissectHtml = `<div class="empty" style="padding:18px">选择顶部「🎓 教学剧本」一步步带学，或点击上方情景指令（如 05 03 记录读 / 10 安全壳拉闸），在此逐字节 + AXDR 递归树解剖真实 698/645 报文！</div>`;
@@ -1583,9 +1610,10 @@ function renderSimView() {
         <button class="btn sm primary" onclick="simSend('custom_get')">读 OAD</button>
       </div>
     </div>
-    <div class="sim-comm-split">
-      <div class="sim-dissect">${dissectHtml}</div>
-      <div class="sim-hist">
+    <div class="sim-comm-split" id="simCommSplit">
+      <div class="sim-dissect" data-scroll-key="sim-dissect">${dissectHtml}</div>
+      <div class="split-v" title="拖动调整解剖区与流水区宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'simDissectW')" ondblclick="resetSplit('simDissectW')"></div>
+      <div class="sim-hist" data-scroll-key="sim-hist">
         <div style="font-size:11.5px;font-weight:700;color:var(--text-dim);padding:2px 6px 6px">模拟收发与上报流水 (${(sim.history || []).length})</div>
         ${(sim.history || []).length ? (sim.history || []).map((h, i) => `<div class="list-item ${trace && trace.id === h.id ? "selected" : ""}" onclick="simReplayHistory(${i})">
           <div class="list-row1"><span class="item-name">[${esc(h.channel)}] ${esc(h.title)}</span><span class="badge ${h.dar === 0 ? "ok" : "fail"}">${h.protocol === "698-REPORT" ? "上报" : (h.dar === 0 ? "OK" : "DAR=" + h.dar)}</span></div>
@@ -1595,7 +1623,7 @@ function renderSimView() {
     </div>
   </div>`;
 
-  return topStrip + midHtml + bottomHtml;
+  return topStrip + `<div class="sim-body-split" id="simBodySplit">${midHtml}<div class="split-h" title="拖动调整上下区域高度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'simMidH')" ondblclick="resetSplit('simMidH')"></div>${bottomHtml}</div>`;
 }
 
 function shouldSkipFullRender() {
@@ -1612,14 +1640,16 @@ function renderMain(force = false) {
   const activeEl = document.activeElement;
   const focusId = activeEl && activeEl.id ? activeEl.id : null;
   const selStart = activeEl && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
-  const prevTerm = document.getElementById("termBox");
-  const prevData = document.getElementById("dataBody");
-  const prevFlow = document.getElementById("flowBody");
-  const stickTerm = !prevTerm || (prevTerm.scrollHeight - prevTerm.scrollTop - prevTerm.clientHeight < 28);
-  const stickData = !prevData || (prevData.scrollHeight - prevData.scrollTop - prevData.clientHeight < 28);
-  const savedTermTop = prevTerm ? prevTerm.scrollTop : 0;
-  const savedDataTop = prevData ? prevData.scrollTop : 0;
-  const savedFlowTop = prevFlow ? prevFlow.scrollTop : 0;
+
+  const scrollSnap = {};
+  document.querySelectorAll("[data-scroll-key]").forEach(el => {
+    const k = el.getAttribute("data-scroll-key");
+    scrollSnap[k] = {
+      top: el.scrollTop,
+      left: el.scrollLeft,
+      atBottom: (el.scrollHeight - el.scrollTop - el.clientHeight) < 28,
+    };
+  });
 
   const root = document.getElementById("mainRoot");
   root.className = S.view === "sim" ? "main sim-layout" : "main";
@@ -1641,18 +1671,94 @@ function renderMain(force = false) {
   if (focusId) {
     const el = document.getElementById(focusId);
     if (el) {
-      el.focus();
+      el.focus({ preventScroll: true });
       if (selStart != null && el.setSelectionRange) el.setSelectionRange(selStart, selStart);
     }
   }
-  const tb = document.getElementById("termBox");
-  if (tb) tb.scrollTop = stickTerm ? tb.scrollHeight : savedTermTop;
-  const db = document.getElementById("dataBody");
-  if (db && S.dataTab !== "output" && S.dataTab !== "sheet") db.scrollTop = stickData ? db.scrollHeight : savedDataTop;
-  else if (db && S.dataTab === "sheet") db.scrollTop = savedDataTop;
-  const fb = document.getElementById("flowBody");
-  if (fb) fb.scrollTop = savedFlowTop;
+  document.querySelectorAll("[data-scroll-key]").forEach(el => {
+    const k = el.getAttribute("data-scroll-key");
+    const snap = scrollSnap[k];
+    if (!snap) return;
+    const autoStick = (k === "term-box") || (k === "data-body" && (S.dataTab === "frames" || S.dataTab === "events" || S.dataTab === "data"));
+    el.scrollTop = (autoStick && snap.atBottom) ? el.scrollHeight : snap.top;
+    el.scrollLeft = snap.left;
+  });
 }
+
+const SPLIT_DEFAULTS = {
+  mainLeft: { css: "--main-left", unit: "px", val: 330, min: 220, max: 620, axis: "x" },
+  flowH: { css: "--flow-h", unit: "px", val: 172, min: 82, max: 460, axis: "y" },
+  logsLeft: { css: "--logs-left", unit: "px", val: 320, min: 200, max: 560, axis: "x" },
+  simMidH: { css: "--sim-mid-h", unit: "%", val: 53, min: 24, max: 78, axis: "y", parentId: "simBodySplit" },
+  simSvgW: { css: "--sim-svg-w", unit: "%", val: 61, min: 34, max: 80, axis: "x", parentId: "simMid" },
+  simDissectW: { css: "--sim-dissect-w", unit: "%", val: 68, min: 38, max: 85, axis: "x", parentId: "simCommSplit" },
+};
+
+function loadSavedSplits() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("arale_splits") || "{}");
+    for (const [k, def] of Object.entries(SPLIT_DEFAULTS)) {
+      const v = Number(saved[k]);
+      const use = Number.isFinite(v) ? Math.max(def.min, Math.min(def.max, v)) : def.val;
+      document.documentElement.style.setProperty(def.css, use + def.unit);
+    }
+  } catch {}
+}
+
+function saveSplitVal(key, val) {
+  try {
+    const saved = JSON.parse(localStorage.getItem("arale_splits") || "{}");
+    saved[key] = Math.round(val * 10) / 10;
+    localStorage.setItem("arale_splits", JSON.stringify(saved));
+  } catch {}
+}
+
+window.resetSplit = (key) => {
+  const def = SPLIT_DEFAULTS[key];
+  if (!def) return;
+  document.documentElement.style.setProperty(def.css, def.val + def.unit);
+  saveSplitVal(key, def.val);
+  toast("已恢复默认分栏大小");
+};
+
+window.startSplitDrag = (ev, key) => {
+  const def = SPLIT_DEFAULTS[key];
+  if (!def) return;
+  ev.preventDefault();
+  const handle = ev.currentTarget;
+  const container = def.parentId ? document.getElementById(def.parentId) : handle.parentElement;
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  const startCoord = def.axis === "x" ? ev.clientX : ev.clientY;
+  const prevEl = handle.previousElementSibling;
+  const startSize = prevEl ? (def.axis === "x" ? prevEl.getBoundingClientRect().width : prevEl.getBoundingClientRect().height) : def.val;
+  let lastVal = def.val;
+  let moved = false;
+  handle.classList.add("active");
+  document.body.classList.add(def.axis === "x" ? "resizing-v" : "resizing-h");
+
+  const onMove = (e) => {
+    moved = true;
+    const delta = (def.axis === "x" ? e.clientX : e.clientY) - startCoord;
+    const rawPx = startSize + delta;
+    if (def.unit === "%") {
+      const total = Math.max(100, def.axis === "x" ? rect.width : rect.height);
+      lastVal = Math.max(def.min, Math.min(def.max, (rawPx / total) * 100));
+    } else {
+      lastVal = Math.max(def.min, Math.min(def.max, rawPx));
+    }
+    document.documentElement.style.setProperty(def.css, lastVal.toFixed(1) + def.unit);
+  };
+  const onUp = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    handle.classList.remove("active");
+    document.body.classList.remove("resizing-v", "resizing-h");
+    if (moved) saveSplitVal(key, lastVal);
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+};
 
 window.setPlanTab = (tab) => { S.planTab = tab; renderMain(); };
 window.setDataTab = (tab) => { S.dataTab = tab; renderMain(); };
@@ -1872,16 +1978,42 @@ window.triggerDiscover = async () => {
   toast(r.body.message || "开始探明", r.ok ? "ok" : "err");
 };
 
-function simAnimatePath(path) {
+function simSyncSvgClasses() {
+  const animSet = new Set(S.simAnimIdx >= 0 ? S.simAnimPath.slice(0, S.simAnimIdx + 1) : []);
+  const curAnimNode = S.simAnimIdx >= 0 ? S.simAnimPath[S.simAnimIdx] : null;
+  const activeEdgePairs = new Set();
+  if (S.simAnimIdx > 0) {
+    for (let i = 0; i < S.simAnimIdx; i++) {
+      activeEdgePairs.add(`${S.simAnimPath[i]}->${S.simAnimPath[i + 1]}`);
+      activeEdgePairs.add(`${S.simAnimPath[i + 1]}->${S.simAnimPath[i]}`);
+    }
+  }
+  document.querySelectorAll("g.arch-node[data-node-id]").forEach(el => {
+    const nid = el.getAttribute("data-node-id");
+    el.classList.toggle("path-hit", animSet.has(nid));
+    el.classList.toggle("path-cur", nid === curAnimNode);
+  });
+  document.querySelectorAll("line.arch-edge[data-edge]").forEach(el => {
+    const act = activeEdgePairs.has(el.getAttribute("data-edge"));
+    el.classList.toggle("active", act);
+    el.setAttribute("marker-end", act ? "url(#arrAct)" : "url(#arr)");
+  });
+}
+
+function simAnimatePath(path, needsRender = true) {
   clearInterval(S.simAnimTimer);
   S.simAnimPath = Array.isArray(path) ? path : [];
-  if (!S.simAnimPath.length) { S.simAnimIdx = -1; renderMain(true); return; }
+  if (!S.simAnimPath.length) {
+    S.simAnimIdx = -1;
+    if (needsRender) renderMain(true); else simSyncSvgClasses();
+    return;
+  }
   S.simAnimIdx = 0;
-  renderMain(true);
+  if (needsRender) renderMain(true); else simSyncSvgClasses();
   S.simAnimTimer = setInterval(() => {
     if (S.simAnimIdx < S.simAnimPath.length - 1) {
       S.simAnimIdx += 1;
-      renderMain(true);
+      simSyncSvgClasses();
     } else {
       clearInterval(S.simAnimTimer);
     }
@@ -1987,7 +2119,14 @@ window.simPickSeg = (sid, idx, prefix) => {
   const seg = list[idx];
   if (!seg) return;
   S.simSelectedSeg = { id: sid, ...seg };
-  renderMain(true);
+  document.querySelectorAll(".seg-chip[data-sid]").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("data-sid") === sid);
+  });
+  const box = document.getElementById("segExplainBox");
+  if (box) {
+    box.style.display = "block";
+    box.innerHTML = `<strong>${esc(seg.label)}</strong> (<span class="mono">${esc(seg.hex)}</span>)：${esc(seg.desc)}`;
+  }
 };
 window.simRunPasteDissect = async () => {
   const r = await apiPost("/api/sim/dissect", { hex: S.simPasteHex });
@@ -2089,6 +2228,7 @@ async function refreshSelectedSessionIfNeeded(prevActiveRel) {
 
 async function boot() {
   applyTheme(localStorage.getItem("arale_theme") || "light");
+  loadSavedSplits();
   S.state = await apiGet("/api/state");
   renderTopbar();
   renderMain();
