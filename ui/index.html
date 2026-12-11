@@ -3,533 +3,627 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Arale · 智能电表实验室控制台</title>
+<title>Arale · 智能电表实验室工作台</title>
 <style>
 :root {
-  --bg: #f4f7fb;
-  --surface: #ffffff;
-  --surface-alt: #f8fafc;
-  --surface-hover: #eef4ff;
-  --border: #dfe6f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --text-sub: #475569;
-  --text-dim: #64748b;
-  --accent: #0f62fe;
-  --accent-soft: #e8f0fe;
-  --accent-text: #0b4fd6;
-  --green: #059669;
-  --green-soft: #ecfdf5;
-  --green-border: #a7f3d0;
-  --amber: #d97706;
-  --amber-soft: #fffbeb;
-  --amber-border: #fde68a;
+  --bg-0: #ffffff;
+  --bg-1: #f6f7f9;
+  --bg-2: #edf0f5;
+  --bg-hover: #eef2f8;
+  --bg-active: #e6effe;
+  --border: #dfe3eb;
+  --border-sub: #eceff4;
+  --border-strong: #c7cedc;
+  --text: #111827;
+  --text-sub: #4b5563;
+  --text-dim: #7b8496;
+  --accent: #1d5ef0;
+  --accent-soft: rgba(29, 94, 240, .10);
+  --accent-text: #1649c4;
+  --green: #0d9468;
+  --green-soft: rgba(13, 148, 104, .11);
+  --amber: #c27803;
+  --amber-soft: rgba(194, 120, 3, .12);
   --red: #dc2626;
-  --red-soft: #fef2f2;
-  --red-border: #fecaca;
-  --cyan: #0891b2;
-  --cyan-soft: #ecfeff;
-  --term-bg: #f8fafc;
+  --red-soft: rgba(220, 38, 38, .11);
+  --cyan: #0e7490;
+  --cyan-soft: rgba(14, 116, 144, .11);
+  --grid-dot: rgba(15, 23, 42, .07);
+  --term-bg: #fafbfc;
   --term-text: #1e293b;
-  --shadow: 0 1px 3px rgba(15, 23, 42, .06), 0 1px 2px rgba(15, 23, 42, .04);
   --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
   --sans: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --main-left: 330px;
-  --flow-h: 172px;
-  --logs-left: 320px;
-  --sim-mid-h: 53%;
-  --sim-svg-w: 61%;
-  --sim-dissect-w: 68%;
+  --main-left: 248px;
+  --step-rail-w: 224px;
+  --logs-left: 280px;
+  --sim-left-w: 238px;
+  --sim-right-w: 290px;
+  --sim-mid-h: 49%;
+  --sim-hist-h: 40%;
 }
 html[data-theme="dark"] {
-  --bg: #0b1120;
-  --surface: #131c31;
-  --surface-alt: #18233a;
-  --surface-hover: #1e2d4a;
-  --border: #24324d;
-  --border-strong: #334669;
-  --text: #e2e8f0;
-  --text-sub: #94a3b8;
-  --text-dim: #64748b;
+  --bg-0: #0f1117;
+  --bg-1: #151821;
+  --bg-2: #1c202c;
+  --bg-hover: #1f2535;
+  --bg-active: rgba(59, 130, 246, .18);
+  --border: #252b3b;
+  --border-sub: #1c212e;
+  --border-strong: #363f56;
+  --text: #e5e7eb;
+  --text-sub: #9ca3af;
+  --text-dim: #6b7280;
   --accent: #3b82f6;
   --accent-soft: rgba(59, 130, 246, .16);
   --accent-text: #93c5fd;
   --green: #10b981;
-  --green-soft: rgba(16, 185, 129, .14);
-  --green-border: rgba(16, 185, 129, .35);
+  --green-soft: rgba(16, 185, 129, .15);
   --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, .14);
-  --amber-border: rgba(245, 158, 11, .35);
+  --amber-soft: rgba(245, 158, 11, .16);
   --red: #f87171;
-  --red-soft: rgba(239, 68, 68, .15);
-  --red-border: rgba(239, 68, 68, .35);
+  --red-soft: rgba(248, 113, 113, .15);
   --cyan: #22d3ee;
-  --cyan-soft: rgba(34, 211, 238, .14);
-  --term-bg: #0a0f1c;
+  --cyan-soft: rgba(34, 211, 238, .15);
+  --grid-dot: rgba(226, 232, 240, .06);
+  --term-bg: #0c0e14;
   --term-text: #cbd5e1;
-  --shadow: 0 2px 6px rgba(0, 0, 0, .35);
 }
 * { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; height: 100%; overflow: hidden;
-  background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px;
+  background: var(--bg-0); color: var(--text); font-family: var(--sans);
+  font-size: 12px; line-height: 1.4; font-variant-numeric: tabular-nums;
 }
 body { display: flex; flex-direction: column; }
-
-/* 顶栏 */
-.topbar {
-  height: 54px; min-height: 54px; padding: 0 16px;
-  background: var(--surface); border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  box-shadow: var(--shadow); z-index: 10;
-}
-.top-left, .top-center, .top-right { display: flex; align-items: center; gap: 10px; }
-.brand {
-  display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px;
-  letter-spacing: .2px; color: var(--text); white-space: nowrap;
-}
-.brand-dot {
-  width: 24px; height: 24px; border-radius: 7px; background: var(--accent);
-  color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 800;
-}
-select, input[type="text"], input[type="number"] {
-  background: var(--surface-alt); color: var(--text); border: 1px solid var(--border);
-  border-radius: 7px; padding: 5px 9px; font-size: 12.5px; font-family: var(--sans); outline: none;
-}
-select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-
-.pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
-  font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: var(--surface-alt);
-  white-space: nowrap;
-}
-.pill.ok { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
-.pill.checking { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
-.pill.fail { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
-.pill.running { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); cursor: pointer; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.pulse { animation: pulse 1.2s infinite; }
-@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
-
-.nav-group {
-  display: flex; background: var(--surface-alt); border: 1px solid var(--border);
-  border-radius: 8px; padding: 2px; gap: 2px;
-}
-.nav-btn {
-  border: none; background: transparent; color: var(--text-sub); padding: 5px 12px;
-  border-radius: 6px; cursor: pointer; font-size: 12.5px; font-weight: 600;
-}
-.nav-btn.active { background: var(--surface); color: var(--accent-text); box-shadow: var(--shadow); }
-.nav-btn:hover:not(.active) { color: var(--text); }
-
-.btn {
-  border: 1px solid var(--border); background: var(--surface); color: var(--text);
-  border-radius: 7px; padding: 5px 11px; cursor: pointer; font-size: 12.5px; font-weight: 600;
-  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: .12s;
-}
-.btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
-.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-.btn.primary:hover { filter: brightness(1.07); }
-.btn.danger { background: var(--red); color: #fff; border-color: var(--red); }
-.btn.danger:hover { filter: brightness(1.08); }
-.btn.sm { padding: 3px 8px; font-size: 12px; }
-.btn:disabled { opacity: .5; cursor: not-allowed; }
-
-.check-label {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-sub);
-  cursor: pointer; user-select: none; white-space: nowrap;
-}
-.check-label input { accent-color: var(--accent); cursor: pointer; margin: 0; }
-
-/* 主内容区 */
-.main {
-  flex: 1; min-height: 0; display: grid; grid-template-columns: var(--main-left) 10px minmax(360px, 1fr);
-  gap: 0; padding: 12px; overflow: hidden;
-}
 body.resizing-v, body.resizing-v * { cursor: col-resize !important; user-select: none !important; }
 body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select: none !important; }
-.split-v, .split-h {
-  position: relative; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
-  z-index: 4; touch-action: none;
-}
-.split-v { width: 10px; cursor: col-resize; }
-.split-h { height: 10px; cursor: row-resize; width: 100%; }
-.split-v::after, .split-h::after {
-  content: ""; border-radius: 999px; background: var(--border-strong); transition: .12s; opacity: .55;
-}
-.split-v::after { width: 3px; height: 34px; }
-.split-h::after { height: 3px; width: 42px; }
-.split-v:hover::after, .split-v.active::after, .split-h:hover::after, .split-h.active::after {
-  background: var(--accent); opacity: 1;
-}
-.split-v:hover::after, .split-v.active::after { height: 54px; width: 4px; }
-.split-h:hover::after, .split-h.active::after { width: 64px; height: 4px; }
-.card {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
-}
-.card-head {
-  padding: 10px 12px; border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  background: var(--surface-alt);
-}
-.card-title { font-weight: 700; font-size: 13px; color: var(--text); }
 
-/* 左侧列表 */
-.sub-tabs { display: flex; gap: 4px; padding: 8px 10px 0; }
-.sub-tab {
-  flex: 1; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text-sub);
-  border-radius: 7px; padding: 5px 6px; cursor: pointer; font-size: 12px; font-weight: 600; text-align: center;
-}
-.sub-tab.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
-.search-box { padding: 8px 10px; border-bottom: 1px solid var(--border); }
-.search-box input { width: 100%; }
-.list-body { flex: 1; overflow-y: auto; padding: 6px; }
-.list-item {
-  padding: 8px 10px; border-radius: 8px; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
-  border: 1px solid transparent; margin-bottom: 3px;
-}
-.list-item:hover { background: var(--surface-hover); }
-.list-item.selected { background: var(--accent-soft); border-color: var(--accent); }
-.list-row1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.item-name { font-weight: 600; font-family: var(--mono); font-size: 12.2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item-sub { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge {
-  font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
-  background: var(--surface-alt); color: var(--text-sub); border: 1px solid var(--border); white-space: nowrap;
-}
-.badge.ok { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
-.badge.fail { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
-.badge.run { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
-.badge.eng { background: var(--cyan-soft); color: var(--cyan); border-color: transparent; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--text-dim); }
+.trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 右侧工作区 */
-.right-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
-.action-bar {
-  padding: 10px 14px; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px;
-}
-.action-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.plan-heading { min-width: 0; flex: 1; }
-.plan-title { font-size: 14.5px; font-weight: 700; color: var(--text); }
-.plan-meta { font-size: 11.5px; color: var(--text-dim); font-family: var(--mono); margin-top: 2px; }
-.action-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 2px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
 
-/* 可视化 CLI 参数面板 */
+/* 顶栏 (36px 紧凑状态头) */
+.topbar {
+  height: 36px; min-height: 36px; padding: 0 10px 0 0;
+  background: var(--bg-1); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 20;
+}
+.top-left, .top-center, .top-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.brand-slot {
+  width: 42px; height: 36px; border-right: 1px solid var(--border);
+  display: grid; place-items: center; flex-shrink: 0; color: var(--accent);
+}
+.brand-name { font-weight: 800; font-size: 12.5px; letter-spacing: .5px; color: var(--text); padding-left: 4px; }
+.v-sep { width: 1px; height: 16px; background: var(--border); flex-shrink: 0; margin: 0 2px; }
+
+select, input[type="text"], input[type="number"] {
+  background: var(--bg-0); color: var(--text); border: 1px solid var(--border-strong);
+  border-radius: 3px; padding: 2px 7px; height: 24px; font-size: 11.8px;
+  font-family: var(--sans); outline: none;
+}
+select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+
+.btn {
+  border: 1px solid var(--border-strong); background: var(--bg-0); color: var(--text);
+  border-radius: 3px; padding: 0 8px; height: 24px; cursor: pointer;
+  font-size: 11.8px; font-weight: 600; font-family: var(--sans);
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; transition: background .1s, border-color .1s;
+}
+.btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--text-dim); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--text-sub); }
+.btn.ghost:hover:not(:disabled) { background: var(--bg-2); color: var(--text); }
+.btn.ghost.active { background: var(--bg-active); color: var(--accent-text); }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+.btn.danger { background: var(--red); color: #fff; border-color: var(--red); }
+.btn.danger:hover:not(:disabled) { filter: brightness(1.08); }
+.btn.xs { height: 21px; padding: 0 6px; font-size: 11.2px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+
+.chk {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-sub);
+  cursor: pointer; user-select: none; white-space: nowrap;
+}
+.chk input { accent-color: var(--accent); margin: 0; cursor: pointer; }
+
+.status-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; height: 22px;
+  border-radius: 2px; font-size: 11.5px; font-weight: 600;
+  border: 1px solid var(--border); background: var(--bg-0); color: var(--text-sub);
+  white-space: nowrap; max-width: 340px;
+}
+.status-chip.ok { border-color: rgba(13,148,104,.35); background: var(--green-soft); color: var(--green); }
+.status-chip.checking, .status-chip.running { border-color: rgba(194,120,3,.35); background: var(--amber-soft); color: var(--amber); }
+.status-chip.fail { border-color: rgba(220,38,38,.35); background: var(--red-soft); color: var(--red); }
+.status-chip.clickable { cursor: pointer; }
+.status-chip.clickable:hover { filter: brightness(.96); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.dot.ok { background: var(--green); }
+.dot.run { background: var(--amber); }
+.dot.fail { background: var(--red); }
+.dot.idle { background: var(--border-strong); }
+.pulse { animation: pulse 1.2s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+/* 工作台主体骨架 */
+.shell { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.act-bar {
+  width: 42px; min-width: 42px; background: var(--bg-1); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 4px 0; z-index: 15;
+}
+.act-group { display: flex; flex-direction: column; width: 100%; align-items: center; gap: 2px; }
+.act-btn {
+  position: relative; width: 42px; height: 38px; border: none; background: transparent;
+  color: var(--text-dim); cursor: pointer; display: grid; place-items: center; transition: color .1s, background .1s;
+}
+.act-btn:hover { color: var(--text); background: var(--bg-hover); }
+.act-btn.active { color: var(--accent); background: var(--bg-0); }
+.act-btn.active::before {
+  content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; background: var(--accent);
+}
+.act-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+.workspace { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; background: var(--bg-0); }
+
+/* 1px 隐形可拖拽分割线 (7px 命中热区，无多余灰缝) */
+.sash-v {
+  position: relative; width: 1px; background: var(--border); flex-shrink: 0; z-index: 8; cursor: col-resize; touch-action: none;
+}
+.sash-v::after { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; right: -3px; }
+.sash-v:hover, .sash-v.active { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.sash-h {
+  position: relative; height: 1px; width: 100%; background: var(--border); flex-shrink: 0; z-index: 8; cursor: row-resize; touch-action: none;
+}
+.sash-h::after { content: ""; position: absolute; left: 0; right: 0; top: -3px; bottom: -3px; }
+.sash-h:hover, .sash-h.active { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+/* 底部 22px 极细状态栏 */
+.statusbar {
+  height: 22px; min-height: 22px; padding: 0 10px;
+  background: var(--bg-1); border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  font-size: 11px; color: var(--text-sub); font-family: var(--mono);
+}
+.sb-left, .sb-right { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; }
+.sb-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+
+/* 通用面板与平铺栏 */
+.pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg-0); }
+.pane.alt { background: var(--bg-1); }
+.pane-bar {
+  height: 28px; min-height: 28px; padding: 0 8px; background: var(--bg-1);
+  border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.pane-title { font-size: 11.2px; font-weight: 700; color: var(--text-sub); text-transform: uppercase; letter-spacing: .3px; }
+.pane-scroll { flex: 1; min-height: 0; overflow: auto; }
+
+/* 左侧方案/模块列表 (27px 极高密度单行) */
+.sidebar-left { width: var(--main-left); min-width: 190px; flex-shrink: 0; }
+.seg-tabs { display: flex; border-bottom: 1px solid var(--border); background: var(--bg-1); }
+.seg-tab {
+  flex: 1; height: 27px; border: none; border-bottom: 2px solid transparent; background: transparent;
+  color: var(--text-sub); cursor: pointer; font-size: 11.5px; font-weight: 600;
+}
+.seg-tab:hover { color: var(--text); background: var(--bg-hover); }
+.seg-tab.active { color: var(--accent-text); border-bottom-color: var(--accent); background: var(--bg-0); }
+.flat-search {
+  display: flex; align-items: center; border-bottom: 1px solid var(--border); background: var(--bg-0); padding: 0 8px; height: 27px;
+}
+.flat-search input {
+  width: 100%; border: none; background: transparent; height: 24px; padding: 0; font-size: 11.8px; color: var(--text); outline: none;
+}
+.row-item {
+  height: 27px; padding: 0 8px; border-bottom: 1px solid var(--border-sub);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  cursor: pointer; user-select: none; font-size: 11.8px;
+}
+.row-item:hover { background: var(--bg-hover); }
+.row-item.selected { background: var(--bg-active); color: var(--accent-text); }
+.row-item.selected .row-meta { color: var(--accent-text); }
+.row-item-l { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.row-code { font-family: var(--mono); font-size: 11px; color: var(--text-dim); flex-shrink: 0; }
+.row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.row-meta { font-family: var(--mono); font-size: 10.8px; color: var(--text-dim); flex-shrink: 0; }
+.row-meta.ok { color: var(--green); font-weight: 600; }
+.row-meta.fail { color: var(--red); font-weight: 600; }
+.row-meta.run { color: var(--amber); font-weight: 700; }
+
+/* 测试方案右侧 36px 单行操作头 */
+.plan-header {
+  height: 36px; min-height: 36px; padding: 0 10px; background: var(--bg-1);
+  border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.plan-head-l { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.plan-head-title { font-weight: 700; font-size: 12.8px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-head-path { font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-head-r { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.inline-tabs { display: flex; align-items: center; height: 100%; gap: 1px; }
+.inline-tab {
+  height: 28px; padding: 0 9px; border: none; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--text-sub); cursor: pointer; font-size: 11.6px; font-weight: 600; white-space: nowrap;
+}
+.inline-tab:hover { color: var(--text); }
+.inline-tab.active { color: var(--accent-text); border-bottom-color: var(--accent); }
+
+/* 参数抽屉 (贴合无外框) */
 .args-drawer {
-  border-top: 1px dashed var(--border); padding-top: 9px;
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px;
+  background: var(--bg-1); border-bottom: 1px solid var(--border); padding: 8px 10px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px;
 }
-.arg-field {
-  background: var(--surface-alt); border: 1px solid var(--border); border-radius: 7px;
-  padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
+.arg-cell {
+  background: var(--bg-0); border: 1px solid var(--border); border-radius: 2px;
+  padding: 5px 7px; display: flex; flex-direction: column; gap: 3px;
 }
-.arg-flag { font-family: var(--mono); font-size: 11.5px; font-weight: 700; color: var(--accent-text); }
-.arg-help { font-size: 11px; color: var(--text-dim); }
-.arg-extra { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
-.arg-extra input { flex: 1; font-family: var(--mono); }
-.cmd-preview {
-  grid-column: 1 / -1; font-family: var(--mono); font-size: 11.5px; color: var(--text-sub);
-  background: var(--surface-alt); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
-  overflow-x: auto; white-space: nowrap;
-}
-
-/* 实时看板 */
-.monitor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0; overflow: hidden; }
-.metrics-strip {
-  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding: 8px 14px; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: var(--shadow); font-size: 12.5px; margin-bottom: 10px; flex-shrink: 0;
-}
-.metric-kv { display: inline-flex; align-items: center; gap: 5px; }
-.metric-k { color: var(--text-dim); }
-.metric-v { font-weight: 700; font-family: var(--mono); }
-.err-banner {
-  width: 100%; padding: 6px 10px; border-radius: 7px; background: var(--red-soft);
-  border: 1px solid var(--red-border); color: var(--red); font-weight: 600; font-size: 12px;
+.arg-flag { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--accent-text); }
+.arg-help { font-size: 10.6px; color: var(--text-dim); }
+.arg-wide { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; }
+.arg-wide input { flex: 1; font-family: var(--mono); }
+.cmd-bar {
+  grid-column: 1 / -1; font-family: var(--mono); font-size: 11px; color: var(--text-sub);
+  background: var(--bg-0); border: 1px solid var(--border); padding: 4px 7px; overflow-x: auto; white-space: nowrap;
 }
 
-/* 流程图 */
-.flow-card { height: var(--flow-h); min-height: 82px; flex-shrink: 0; }
-.flow-body {
-  padding: 10px 12px; overflow-y: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+/* 方案A：左窄列垂直步骤轨 + 右全高数据工作区 */
+.monitor-split { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.step-rail { width: var(--step-rail-w); min-width: 150px; flex-shrink: 0; background: var(--bg-1); }
+.step-rail.collapsed { display: none; }
+.step-list { padding: 4px 0; }
+.step-row {
+  position: relative; padding: 5px 8px 5px 22px; border-bottom: 1px solid var(--border-sub);
+  cursor: pointer; transition: background .08s;
 }
-.step-node {
-  display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: 8px;
-  border: 1px solid var(--border); background: var(--surface-alt); min-width: 148px; max-width: 260px;
+.step-row:hover { background: var(--bg-hover); }
+.step-row.running { background: var(--amber-soft); }
+.step-row.fail { background: var(--red-soft); }
+.step-row.skipped { opacity: .5; }
+.step-row::before {
+  content: ""; position: absolute; left: 10px; top: 0; bottom: 0; width: 1px; background: var(--border-strong);
 }
-.step-node.ok { border-color: var(--green-border); background: var(--green-soft); }
-.step-node.running { border-color: var(--amber-border); background: var(--amber-soft); }
-.step-node.fail { border-color: var(--red-border); background: var(--red-soft); }
-.step-node.pending { border-style: dashed; background: var(--surface); opacity: .82; }
-.step-node.skipped { border-style: dashed; background: var(--surface-alt); opacity: .52; }
-.step-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 12px; }
-.step-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-time { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
-.step-detail { font-size: 11.2px; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-arrow { color: var(--text-dim); font-weight: 700; font-size: 13px; }
+.step-row:first-child::before { top: 11px; }
+.step-row:last-child::before { bottom: calc(100% - 11px); }
+.step-marker {
+  position: absolute; left: 6px; top: 8px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--bg-1); border: 1.5px solid var(--border-strong); z-index: 1;
+}
+.step-row.ok .step-marker { background: var(--green); border-color: var(--green); }
+.step-row.running .step-marker { background: var(--amber); border-color: var(--amber); animation: pulse 1.1s infinite; }
+.step-row.fail .step-marker { background: var(--red); border-color: var(--red); }
+.step-row.skipped .step-marker { border-style: dashed; }
+.step-h { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.step-t { font-weight: 600; font-size: 11.6px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-tm { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
+.step-d { font-size: 10.8px; color: var(--text-sub); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-row.expanded .step-d { white-space: normal; word-break: break-all; }
 
-/* 实验格式化数据表 */
-.sheet-wrap { padding: 10px 12px; display: flex; flex-direction: column; gap: 12px; }
-.sheet-section {
-  border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface);
+.err-strip {
+  padding: 5px 10px; background: var(--red-soft); border-bottom: 1px solid rgba(220,38,38,.3);
+  color: var(--red); font-weight: 600; font-size: 11.5px; flex-shrink: 0;
 }
-.sheet-head {
-  padding: 7px 11px; background: var(--surface-alt); border-bottom: 1px solid var(--border);
+
+/* 高密度数据表格 (25px 行高，满屏平铺，零套娃卡片) */
+.data-bar {
+  height: 29px; min-height: 29px; padding: 0 8px; background: var(--bg-1);
+  border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.sheet-hdr {
+  height: 25px; padding: 0 10px; background: var(--bg-2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.sheet-hdr:first-child { border-top: none; }
+.sheet-hdr-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sheet-title { font-weight: 700; font-size: 11.6px; color: var(--text); }
+.sheet-sub { font-size: 11px; color: var(--text-dim); }
+.sheet-stat { font-family: var(--mono); font-size: 11px; color: var(--text-sub); white-space: nowrap; }
+.sheet-stat.ok { color: var(--green); font-weight: 700; }
+.sheet-stat.run { color: var(--amber); font-weight: 700; }
+
+table.grid { width: 100%; border-collapse: collapse; font-size: 11.6px; table-layout: auto; }
+table.grid th {
+  position: sticky; top: 0; z-index: 2; height: 24px; padding: 0 8px; text-align: left;
+  background: var(--bg-1); color: var(--text-sub); font-weight: 700; font-size: 11px;
+  border-bottom: 1px solid var(--border); border-right: 1px solid var(--border-sub); white-space: nowrap;
+}
+table.grid td {
+  height: 24px; padding: 2px 8px; border-bottom: 1px solid var(--border-sub); border-right: 1px solid var(--border-sub);
+  vertical-align: middle; word-break: break-all;
+}
+table.grid th:last-child, table.grid td:last-child { border-right: none; }
+table.grid tbody tr:hover { background: var(--bg-hover); }
+table.grid tbody tr.row-err { background: var(--red-soft); }
+table.grid tbody tr.row-warn { background: var(--amber-soft); }
+table.grid tbody tr.row-ok { background: var(--green-soft); }
+table.grid tbody tr.row-muted td { color: var(--text-dim); opacity: .72; background: var(--bg-1); }
+@keyframes rowFlash { 0% { background: var(--accent-soft); } 100% { background: transparent; } }
+table.grid tbody tr.row-fresh { animation: rowFlash .9s ease-out; }
+.cell-empty { color: var(--text-dim); opacity: .55; }
+.st-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.st-tag.ok { color: var(--green); }
+.st-tag.running { color: var(--amber); }
+.st-tag.warn { color: var(--amber); }
+.st-tag.fail { color: var(--red); }
+.st-tag.pending { color: var(--text-dim); }
+.st-tag.unsupported { color: var(--text-dim); text-decoration: line-through; }
+.st-tag.na { color: var(--cyan); }
+.hex-cell { font-family: var(--mono); font-size: 11px; color: var(--text-sub); max-width: 520px; }
+
+.event-row {
+  padding: 2px 10px; border-bottom: 1px solid var(--border-sub);
+  font-family: var(--mono); font-size: 11.2px; display: flex; gap: 8px; align-items: baseline;
+}
+.ev-badge { font-weight: 700; min-width: 38px; text-align: center; font-size: 10.5px; padding: 0 4px; border-radius: 2px; background: var(--bg-2); color: var(--text-sub); }
+.ev-badge.OK { background: var(--green-soft); color: var(--green); }
+.ev-badge.ERR, .ev-badge.STOP { background: var(--red-soft); color: var(--red); }
+.ev-badge.INFO, .ev-badge.RUN { background: var(--accent-soft); color: var(--accent-text); }
+
+.term-box {
+  height: 100%; overflow: auto; background: var(--term-bg); color: var(--term-text);
+  font-family: var(--mono); font-size: 11.4px; line-height: 1.48; padding: 8px 10px;
+  white-space: pre-wrap; word-break: break-all;
+}
+
+/* 详情 / 业务 / 引擎 扁平键值表 */
+.prop-sec { border-bottom: 1px solid var(--border); }
+.prop-sec-h {
+  height: 25px; padding: 0 10px; background: var(--bg-1); border-bottom: 1px solid var(--border-sub);
+  display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 11.2px; color: var(--text-sub);
+}
+table.kv-tbl { width: 100%; border-collapse: collapse; font-size: 11.8px; }
+table.kv-tbl td { padding: 4px 10px; border-bottom: 1px solid var(--border-sub); vertical-align: top; }
+table.kv-tbl td.k { width: 145px; color: var(--text-dim); background: var(--bg-1); border-right: 1px solid var(--border-sub); font-weight: 600; white-space: nowrap; }
+table.kv-tbl tr:last-child td { border-bottom: none; }
+.chip-wrap { padding: 7px 10px; display: flex; flex-wrap: wrap; gap: 4px; }
+.flat-chip {
+  font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 2px;
+  background: var(--bg-1); border: 1px solid var(--border); color: var(--text-sub);
+}
+.flat-chip.link { cursor: pointer; color: var(--accent-text); border-color: rgba(29,94,240,.28); background: var(--accent-soft); }
+.flat-chip.link:hover { border-color: var(--accent); }
+
+/* 历史日志双栏 */
+.logs-split { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.logs-left { width: var(--logs-left); min-width: 190px; flex-shrink: 0; }
+
+/* ================= 电表演示台 (三栏工程工作台) ================= */
+.sim-left { width: var(--sim-left-w); min-width: 175px; flex-shrink: 0; background: var(--bg-1); }
+.sim-right { width: var(--sim-right-w); min-width: 220px; flex-shrink: 0; background: var(--bg-1); }
+.sim-center { flex: 1; min-width: 320px; }
+
+.sim-cmd-area { flex: 1; min-height: 110px; display: flex; flex-direction: column; overflow: hidden; }
+.sim-hist-area { height: var(--sim-hist-h); min-height: 90px; flex-shrink: 0; display: flex; flex-direction: column; overflow: hidden; }
+.cmd-grp-h {
+  height: 22px; padding: 0 8px; background: var(--bg-2); border-bottom: 1px solid var(--border-sub);
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 10.6px; font-weight: 700; color: var(--text-dim); letter-spacing: .3px;
+}
+.cmd-item {
+  height: 25px; padding: 0 8px; border-bottom: 1px solid var(--border-sub);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  cursor: pointer; font-size: 11.6px; color: var(--text); background: var(--bg-0);
+}
+.cmd-item:hover { background: var(--bg-active); color: var(--accent-text); }
+.cmd-tag { font-family: var(--mono); font-size: 10px; padding: 0 4px; border-radius: 2px; background: var(--bg-2); color: var(--text-dim); flex-shrink: 0; }
+.cmd-item:hover .cmd-tag { background: var(--accent); color: #fff; }
+
+.sim-top-strip {
+  height: 32px; min-height: 32px; padding: 0 8px; background: var(--bg-1);
+  border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.scenario-strip {
+  padding: 5px 10px; background: var(--accent-soft); border-bottom: 1px solid rgba(29,94,240,.28);
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
-.sheet-title { font-weight: 700; font-size: 12.5px; color: var(--text); }
-.sheet-sub { font-size: 11.5px; color: var(--text-dim); margin-left: 8px; font-weight: 400; }
-.cell-placeholder { color: var(--text-dim); font-style: italic; opacity: .68; font-weight: 400; }
-.row-pill {
-  display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
-  border: 1px solid var(--border); background: var(--surface-alt); color: var(--text-dim); white-space: nowrap;
+.sim-svg-pane {
+  height: var(--sim-mid-h); min-height: 150px; flex-shrink: 0;
+  background-color: var(--bg-0);
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  overflow: auto; display: flex; align-items: center; justify-content: center; padding: 6px;
 }
-.row-pill.running { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
-.row-pill.ok { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
-.row-pill.warn { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
-.row-pill.fail { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
-.row-pill.unsupported { background: var(--surface-alt); color: var(--text-dim); border-style: dashed; }
-.row-pill.na { background: var(--cyan-soft); color: var(--cyan); border-color: transparent; }
-tr.row-muted td { color: var(--text-dim); opacity: .74; background: var(--surface-alt); }
-@keyframes rowPulse { 0% { background: var(--accent-soft); } 100% { background: transparent; } }
-tr.row-fresh { animation: rowPulse 1.1s ease-out; }
+svg.arch-svg { width: 100%; height: 100%; display: block; }
+.arch-node { cursor: pointer; }
+.arch-node rect.node-bg { fill: var(--bg-0); stroke: var(--border-strong); stroke-width: 1.2; rx: 2; }
+.arch-node:hover rect.node-bg { stroke: var(--accent); fill: var(--bg-hover); }
+.arch-node.selected rect.node-bg { stroke: var(--accent); stroke-width: 2; fill: var(--bg-active); }
+.arch-node.loop-on rect.node-bg { stroke: var(--cyan); stroke-width: 2; }
+.arch-node.path-hit rect.node-bg { stroke: var(--amber); stroke-width: 2.2; fill: var(--amber-soft); }
+.arch-node.path-cur rect.node-bg { stroke: var(--green); stroke-width: 2.6; fill: var(--green-soft); }
+.arch-edge { stroke: var(--border-strong); stroke-width: 1.2; fill: none; }
+.arch-edge.active { stroke: var(--accent); stroke-width: 2.2; stroke-dasharray: 5 3; animation: flowDash .65s linear infinite; }
+@keyframes flowDash { to { stroke-dashoffset: -16; } }
 
-/* 实表能力画像弹窗 */
+/* 高级高密度彩色协议字节条 (示波器/逻辑分析仪解码条风) */
+.dissect-pane { flex: 1; min-height: 140px; }
+.dissect-body { flex: 1; min-height: 0; overflow: auto; padding: 7px 10px; display: flex; flex-direction: column; gap: 7px; }
+.hop-crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 11px; color: var(--text-sub); }
+.hop-step { padding: 0 5px; background: var(--bg-1); border: 1px solid var(--border); border-radius: 2px; font-family: var(--mono); }
+.hop-sep { color: var(--text-dim); }
+
+.frame-block { border: 1px solid var(--border); background: var(--bg-0); }
+.frame-hdr {
+  height: 23px; padding: 0 8px; background: var(--bg-1); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.2px;
+}
+.seg-ribbon {
+  display: flex; flex-wrap: wrap; gap: 2px; padding: 5px 6px; background: var(--bg-0);
+  border-bottom: 1px solid var(--border-sub);
+}
+.seg-chip {
+  position: relative; padding: 2px 6px 3px; border-radius: 2px; cursor: pointer;
+  border: 1px solid transparent; border-top-width: 2px;
+  display: inline-flex; flex-direction: column; gap: 0; font-family: var(--mono);
+  transition: filter .08s, box-shadow .08s;
+}
+.seg-chip:hover { filter: brightness(.95); box-shadow: 0 0 0 1px var(--accent); z-index: 2; }
+.seg-chip.active { box-shadow: 0 0 0 1.5px var(--accent); z-index: 3; }
+.seg-chip .sl { font-size: 9.5px; line-height: 1.25; font-family: var(--sans); font-weight: 700; opacity: .82; letter-spacing: .1px; }
+.seg-chip .sh { font-size: 11.2px; line-height: 1.3; font-weight: 700; word-break: break-all; }
+
+.seg-head { background: #f1f3f7; border-color: #d6dbe5; border-top-color: #64748b; color: #334155; }
+.seg-len  { background: #eef6fc; border-color: #c8e2f5; border-top-color: #0284c7; color: #075985; }
+.seg-ctrl { background: #fdf6e7; border-color: #f2dcab; border-top-color: #d97706; color: #92400e; }
+.seg-addr { background: #f3effd; border-color: #d8cdfa; border-top-color: #7c3aed; color: #5b21b6; }
+.seg-crc  { background: #fdefef; border-color: #f4cdd5; border-top-color: #db2777; color: #9d174d; }
+.seg-svc  { background: #ebf8f2; border-color: #bce6d4; border-top-color: #059669; color: #065f46; }
+.seg-oad  { background: #edf3fe; border-color: #c4d8fc; border-top-color: #2563eb; color: #1e40af; }
+.seg-data { background: #f5f6f8; border-color: #dde1e9; border-top-color: #475569; color: #1e293b; }
+
+html[data-theme="dark"] .seg-head { background: rgba(148,163,184,.12); border-color: rgba(148,163,184,.25); border-top-color: #94a3b8; color: #cbd5e1; }
+html[data-theme="dark"] .seg-len  { background: rgba(56,189,248,.11); border-color: rgba(56,189,248,.24); border-top-color: #38bdf8; color: #7dd3fc; }
+html[data-theme="dark"] .seg-ctrl { background: rgba(251,191,36,.11); border-color: rgba(251,191,36,.24); border-top-color: #fbbf24; color: #fcd34d; }
+html[data-theme="dark"] .seg-addr { background: rgba(167,139,250,.11); border-color: rgba(167,139,250,.24); border-top-color: #a78bfa; color: #c4b5fd; }
+html[data-theme="dark"] .seg-crc  { background: rgba(244,114,182,.11); border-color: rgba(244,114,182,.24); border-top-color: #f472b6; color: #f9a8d4; }
+html[data-theme="dark"] .seg-svc  { background: rgba(52,211,153,.11); border-color: rgba(52,211,153,.24); border-top-color: #34d399; color: #6ee7b7; }
+html[data-theme="dark"] .seg-oad  { background: rgba(96,165,250,.12); border-color: rgba(96,165,250,.26); border-top-color: #60a5fa; color: #93c5fd; }
+html[data-theme="dark"] .seg-data { background: rgba(148,163,184,.08); border-color: rgba(148,163,184,.18); border-top-color: #64748b; color: #e2e8f0; }
+
+.seg-explain {
+  padding: 5px 8px; background: var(--accent-soft); border-left: 2px solid var(--accent);
+  font-size: 11.4px; color: var(--text);
+}
+.decode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); border-top: 1px solid var(--border-sub); }
+.decode-col { padding: 5px 8px; border-right: 1px solid var(--border-sub); }
+.decode-col:last-child { border-right: none; }
+.decode-col-h { font-size: 10.6px; font-weight: 700; color: var(--text-dim); margin-bottom: 3px; text-transform: uppercase; }
+.axdr-node { font-family: var(--mono); font-size: 11px; line-height: 1.5; }
+.axdr-children { padding-left: 13px; border-left: 1px solid var(--border-strong); margin-left: 5px; }
+.axdr-tag { padding: 0 4px; border-radius: 2px; background: var(--accent-soft); color: var(--accent-text); font-weight: 700; margin-right: 4px; }
+.bit-row { font-size: 11px; line-height: 1.45; color: var(--text-sub); }
+.bit-k { font-family: var(--mono); font-weight: 700; color: var(--accent-text); margin-right: 4px; }
+
+/* 右侧检查器：紧凑段码 LCD + 环境控制 + 模块原理微流程 */
+.insp-sec { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.insp-h { font-size: 10.8px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: .3px; }
+.lcd-bezel {
+  background: #cddbc2; color: #162415; border: 1px solid #7f9473; border-radius: 2px;
+  padding: 7px 9px; font-family: var(--mono); box-shadow: inset 0 1px 4px rgba(0,0,0,.15);
+}
+html[data-theme="dark"] .lcd-bezel { background: #142419; color: #9cf0b3; border-color: #294c35; }
+.lcd-flags { display: flex; gap: 4px; flex-wrap: wrap; font-size: 10px; margin-bottom: 4px; }
+.lcd-f { padding: 0 4px; background: rgba(0,0,0,.07); opacity: .32; font-weight: 700; }
+.lcd-f.on { opacity: 1; background: rgba(5,150,105,.22); color: #065f46; }
+.lcd-f.warn { opacity: 1; background: rgba(220,38,38,.22); color: #991b1b; }
+html[data-theme="dark"] .lcd-f.on { color: #6ee7b7; }
+html[data-theme="dark"] .lcd-f.warn { color: #fca5a5; }
+.lcd-num { display: flex; align-items: baseline; justify-content: space-between; }
+.lcd-val { font-size: 21px; font-weight: 800; letter-spacing: 1px; line-height: 1.15; }
+.lcd-unit { font-size: 11.5px; font-weight: 700; }
+.lcd-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; font-size: 10.8px; border-top: 1px dashed rgba(0,0,0,.15); padding-top: 4px; }
+.slider-r { display: grid; grid-template-columns: 58px 1fr 56px; align-items: center; gap: 6px; font-size: 11.4px; }
+.slider-r input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; height: 14px; }
+.btn-grid { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.wf-item {
+  position: relative; padding: 4px 6px 4px 18px; border-bottom: 1px solid var(--border-sub); font-size: 11.2px;
+}
+.wf-item::before { content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px; background: var(--border-strong); }
+.wf-item:first-child::before { top: 9px; }
+.wf-item:last-child::before { bottom: calc(100% - 9px); }
+.wf-dot {
+  position: absolute; left: 4px; top: 7px; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--bg-1); border: 1.5px solid var(--border-strong);
+}
+.wf-item.wf-ok { background: var(--green-soft); }
+.wf-item.wf-ok .wf-dot { background: var(--green); border-color: var(--green); }
+.wf-item.wf-fail { background: var(--red-soft); }
+.wf-item.wf-fail .wf-dot { background: var(--red); border-color: var(--red); }
+
+.paste-box { display: flex; gap: 6px; }
+.paste-box textarea {
+  flex: 1; min-height: 46px; resize: vertical; font-family: var(--mono); font-size: 11.4px;
+  background: var(--bg-0); color: var(--text); border: 1px solid var(--border-strong); border-radius: 2px; padding: 5px 7px; outline: none;
+}
+
+.empty { padding: 26px 14px; text-align: center; color: var(--text-dim); font-size: 11.8px; }
+
+/* 实表能力弹窗 (紧凑工业表风) */
 .modal-mask {
-  position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 80;
-  display: none; align-items: center; justify-content: center; padding: 20px;
+  position: fixed; inset: 0; background: rgba(15, 23, 42, .42); z-index: 80;
+  display: none; align-items: center; justify-content: center; padding: 16px;
 }
 .modal-mask.open { display: flex; }
 .modal-box {
-  width: min(920px, 94vw); max-height: 86vh; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 12px; box-shadow: 0 18px 48px rgba(0,0,0,.28); display: flex; flex-direction: column; overflow: hidden;
+  width: min(940px, 95vw); max-height: 88vh; background: var(--bg-0); border: 1px solid var(--border-strong);
+  border-radius: 3px; box-shadow: 0 14px 40px rgba(0,0,0,.28); display: flex; flex-direction: column; overflow: hidden;
 }
-.modal-body { flex: 1; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
-
-/* 数据表格与输出 */
-.data-card { flex: 1; min-height: 0; }
-.data-toolbar {
-  padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--surface-alt);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-}
-.data-tabs { display: flex; gap: 4px; }
-.data-tab {
-  border: 1px solid var(--border); background: var(--surface); color: var(--text-sub);
-  border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; font-weight: 600;
-}
-.data-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-.data-tools { display: flex; align-items: center; gap: 8px; }
-.data-body { flex: 1; overflow: auto; }
-
-table.grid { width: 100%; border-collapse: collapse; font-size: 12.2px; }
-table.grid thead th {
-  position: sticky; top: 0; background: var(--surface-alt); color: var(--text-sub);
-  text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); font-weight: 700; z-index: 2;
-}
-table.grid tbody td {
-  padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: middle;
-}
-table.grid tbody tr:hover { background: var(--surface-hover); }
-table.grid tbody tr.row-ok td { color: var(--green); }
-table.grid tbody tr.row-warn td { color: var(--amber); background: var(--amber-soft); }
-table.grid tbody tr.row-err td { color: var(--red); background: var(--red-soft); }
-.mono { font-family: var(--mono); }
-.hex-cell { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
-
-.term-box {
-  height: 100%; overflow: auto; padding: 10px 12px; background: var(--term-bg); color: var(--term-text);
-  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
-}
-.event-line {
-  padding: 4px 12px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12px;
-  display: flex; gap: 8px; align-items: baseline;
-}
-.ev-tag {
-  font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
-  background: var(--accent-soft); color: var(--accent-text); min-width: 44px; text-align: center;
-}
-.ev-tag.ERR, .ev-tag.STOP { background: var(--red-soft); color: var(--red); }
-.ev-tag.BLE, .ev-tag.COM { background: var(--cyan-soft); color: var(--cyan); }
-.ev-tag.END { background: var(--green-soft); color: var(--green); }
-
-/* 方案详情与历史日志 */
-.detail-scroll { flex: 1; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
-.kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.kv-box {
-  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt);
-}
-.kv-box .lbl { font-size: 11.5px; color: var(--text-dim); margin-bottom: 4px; }
-.kv-box .val { font-size: 13px; font-weight: 600; word-break: break-all; }
-.chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.tag-chip {
-  padding: 3px 9px; border-radius: 6px; background: var(--surface-alt); border: 1px solid var(--border);
-  font-family: var(--mono); font-size: 11.8px; color: var(--text);
-}
-.tag-chip.link { cursor: pointer; color: var(--accent-text); border-color: var(--accent-soft); background: var(--accent-soft); }
-.tag-chip.link:hover { border-color: var(--accent); }
-
-.logs-split { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--logs-left) 10px minmax(260px, 1fr); gap: 0; overflow: hidden; }
-.empty { padding: 36px 16px; text-align: center; color: var(--text-dim); font-size: 13px; }
+.modal-body { flex: 1; overflow: auto; }
 
 .toast {
-  position: fixed; right: 18px; bottom: 18px; z-index: 99; padding: 10px 14px; border-radius: 9px;
-  background: var(--text); color: var(--surface); font-size: 12.5px; font-weight: 600;
-  box-shadow: 0 8px 24px rgba(0,0,0,.2); opacity: 0; transform: translateY(10px);
-  pointer-events: none; transition: .18s;
+  position: fixed; right: 12px; bottom: 30px; z-index: 90;
+  background: var(--text); color: var(--bg-0); padding: 6px 12px; border-radius: 2px;
+  font-size: 11.8px; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,.22);
+  opacity: 0; transform: translateY(6px); pointer-events: none; transition: .15s;
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { background: var(--red); color: #fff; }
 .toast.ok { background: var(--green); color: #fff; }
-
-/* 电表演示台 */
-.main.sim-layout { display: flex; flex-direction: column; gap: 8px; }
-.sim-bar {
-  padding: 8px 14px; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: var(--shadow); display: flex; align-items: center;
-  justify-content: space-between; gap: 12px; flex-wrap: wrap; flex-shrink: 0;
-}
-.sim-bar-left, .sim-bar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.sim-body-split { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.sim-mid { height: var(--sim-mid-h); min-height: 170px; flex-shrink: 0; display: grid; grid-template-columns: var(--sim-svg-w) 10px minmax(200px, 1fr); gap: 0; }
-.sim-bottom { flex: 1; min-height: 150px; display: flex; flex-direction: column; }
-.sim-svg-wrap { flex: 1; min-height: 0; padding: 8px; display: flex; align-items: center; justify-content: center; overflow: auto; }
-svg.arch-svg { width: 100%; height: 100%; display: block; }
-.arch-node { cursor: pointer; transition: .18s; }
-.arch-node rect.node-bg { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.4; rx: 10; }
-.arch-node:hover rect.node-bg { stroke: var(--accent); fill: var(--surface-hover); }
-.arch-node.selected rect.node-bg { stroke: var(--accent); stroke-width: 2.3; fill: var(--accent-soft); }
-.arch-node.loop-on rect.node-bg { stroke: var(--cyan); stroke-width: 2.2; fill: var(--cyan-soft); }
-.arch-node.path-hit rect.node-bg { stroke: var(--amber); stroke-width: 2.6; fill: var(--amber-soft); }
-.arch-node.path-cur rect.node-bg { stroke: var(--green); stroke-width: 3; fill: var(--green-soft); }
-.arch-edge { stroke: var(--border-strong); stroke-width: 1.3; fill: none; }
-.arch-edge.active { stroke: var(--accent); stroke-width: 2.4; stroke-dasharray: 6 4; animation: flowDash .7s linear infinite; }
-@keyframes flowDash { to { stroke-dashoffset: -20; } }
-
-/* 仿真 LCD 液晶屏 */
-.lcd-shell {
-  background: linear-gradient(145deg, #d7e4cc, #c5d6b8); color: #192618;
-  border: 2px solid #8a9e7c; border-radius: 9px; padding: 10px 12px;
-  font-family: var(--mono); box-shadow: inset 0 2px 6px rgba(0,0,0,.14);
-}
-html[data-theme="dark"] .lcd-shell {
-  background: linear-gradient(145deg, #1b2e22, #132319); color: #b7f5c5; border-color: #2f573d;
-}
-.lcd-flags { display: flex; gap: 6px; flex-wrap: wrap; font-size: 10.5px; margin-bottom: 6px; }
-.lcd-flag { padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,.07); opacity: .35; font-weight: 700; }
-.lcd-flag.on { opacity: 1; background: rgba(5,150,105,.22); color: #065f46; }
-.lcd-flag.warn { opacity: 1; background: rgba(220,38,38,.22); color: #991b1b; }
-html[data-theme="dark"] .lcd-flag.on { color: #6ee7b7; }
-html[data-theme="dark"] .lcd-flag.warn { color: #fca5a5; }
-.lcd-main { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.lcd-val { font-size: 24px; font-weight: 800; letter-spacing: 1.5px; }
-.lcd-unit { font-size: 13px; font-weight: 700; opacity: .85; }
-.lcd-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; font-size: 11.5px; }
-
-.slider-row { display: grid; grid-template-columns: 78px 1fr 68px; align-items: center; gap: 8px; font-size: 12px; }
-.slider-row input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
-.sim-btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
-
-/* 逐字节协议解剖 */
-.sim-comm-split { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--sim-dissect-w) 10px minmax(160px, 1fr); overflow: hidden; }
-.sim-dissect { overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-.sim-hist { overflow: auto; padding: 6px; border-left: 1px solid var(--border); }
-.seg-strip { display: flex; flex-wrap: wrap; gap: 4px; align-items: stretch; }
-.seg-chip {
-  padding: 3px 6px; border-radius: 5px; border: 1px solid var(--border); cursor: pointer;
-  display: flex; flex-direction: column; gap: 1px; font-family: var(--mono); transition: .12s;
-}
-.seg-chip:hover, .seg-chip.active { transform: translateY(-1px); box-shadow: var(--shadow); border-color: var(--accent); }
-.seg-chip .sl { font-size: 10px; opacity: .8; font-family: var(--sans); font-weight: 700; }
-.seg-chip .sh { font-size: 11.5px; font-weight: 700; word-break: break-all; }
-.seg-head { background: #e2e8f0; color: #334155; }
-.seg-len { background: #e0f2fe; color: #0369a1; }
-.seg-ctrl { background: #fef3c7; color: #b45309; }
-.seg-addr { background: #ede9fe; color: #6d28d9; }
-.seg-crc { background: #fce7f3; color: #be185d; }
-.seg-svc { background: #dcfce7; color: #15803d; }
-.seg-oad { background: #dbeafe; color: #1d4ed8; }
-.seg-data { background: #f1f5f9; color: #0f172a; }
-html[data-theme="dark"] .seg-head { background: rgba(148,163,184,.2); color: #cbd5e1; }
-html[data-theme="dark"] .seg-len { background: rgba(56,189,248,.18); color: #7dd3fc; }
-html[data-theme="dark"] .seg-ctrl { background: rgba(251,191,36,.18); color: #fcd34d; }
-html[data-theme="dark"] .seg-addr { background: rgba(167,139,250,.18); color: #c4b5fd; }
-html[data-theme="dark"] .seg-crc { background: rgba(244,114,182,.18); color: #f9a8d4; }
-html[data-theme="dark"] .seg-svc { background: rgba(52,211,153,.18); color: #6ee7b7; }
-html[data-theme="dark"] .seg-oad { background: rgba(96,165,250,.18); color: #93c5fd; }
-html[data-theme="dark"] .seg-data { background: rgba(148,163,184,.12); color: #e2e8f0; }
-.seg-explain {
-  padding: 6px 10px; border-radius: 6px; background: var(--surface-alt); border: 1px solid var(--border);
-  font-size: 12px; color: var(--text-sub);
-}
-.hop-list { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; }
-.hop-item { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-
-/* 模块内部微流程图 + AXDR 树 + 剧本引导 */
-.wf-list { display: flex; flex-direction: column; gap: 0; }
-.wf-step {
-  padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-alt);
-  display: flex; align-items: flex-start; gap: 8px; font-size: 12px;
-}
-.wf-step.wf-ok { border-color: var(--green-border); background: var(--green-soft); }
-.wf-step.wf-fail { border-color: var(--red-border); background: var(--red-soft); }
-.wf-icon { font-weight: 800; width: 16px; text-align: center; flex-shrink: 0; }
-.wf-arrow { padding-left: 16px; color: var(--text-dim); font-size: 11px; line-height: 1.1; }
-.bits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px; }
-.bit-card { padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-alt); font-size: 11.5px; }
-.bit-title { font-weight: 700; font-family: var(--mono); color: var(--accent-text); margin-bottom: 3px; }
-.bit-line { color: var(--text-sub); line-height: 1.45; }
-.axdr-box { border: 1px solid var(--border); border-radius: 7px; background: var(--surface-alt); padding: 7px 9px; font-family: var(--mono); font-size: 11.6px; }
-.axdr-node { padding: 2px 0; }
-.axdr-children { padding-left: 16px; border-left: 1.5px dashed var(--border-strong); margin-left: 6px; }
-.axdr-tag { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text); font-weight: 700; margin-right: 5px; }
-.scenario-banner {
-  padding: 8px 14px; border-radius: 9px; background: var(--accent-soft); border: 1px solid var(--accent);
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-}
-.paste-row { display: flex; gap: 8px; align-items: flex-start; }
-.paste-row textarea {
-  flex: 1; min-height: 52px; resize: vertical; font-family: var(--mono); font-size: 12px;
-  background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; outline: none;
-}
-.paste-row textarea:focus { border-color: var(--accent); }
 </style>
 </head>
 <body>
+
 <header class="topbar">
   <div class="top-left">
-    <div class="brand"><span class="brand-dot">⚡</span><span>Arale 控制台</span></div>
-    <select id="modelSelect" title="切换电表型号"></select>
+    <div class="brand-slot" title="Arale 智能电表实验室工作台">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+    </div>
+    <span class="brand-name">ARALE</span>
+    <span class="v-sep"></span>
+    <select id="modelSelect" title="切换目标电表型号"></select>
   </div>
   <div class="top-center">
-    <div id="connPill" class="pill checking"><span class="dot pulse"></span><span>正在检测电表连接...</span></div>
-    <div id="capPill" class="pill" style="display:none;cursor:pointer" title="点击查看当前实表能力画像"></div>
-    <button id="probeBtn" class="btn sm" title="重新检测串口与管理芯表钟">重测连接</button>
-    <label class="check-label" title="取消勾选时设置 RUNLOG_NO_FILE=1，仅在界面显示不写磁盘日志">
+    <div id="connPill" class="status-chip checking"><span class="dot pulse"></span><span class="trunc">检测电表连接...</span></div>
+    <div id="capPill" class="status-chip clickable" style="display:none" title="点击查看当前实表只读能力画像"></div>
+  </div>
+  <div class="top-right">
+    <button id="probeBtn" class="btn xs" title="重新检测串口与管理芯表钟">重测串口</button>
+    <label class="chk" title="取消勾选时设置 RUNLOG_NO_FILE=1，仅在界面显示不写磁盘日志">
       <input type="checkbox" id="saveLogCheck" checked>
       <span>日志落盘</span>
     </label>
-  </div>
-  <div class="top-right">
-    <div class="nav-group">
-      <button class="nav-btn active" data-view="plans">测试方案</button>
-      <button class="nav-btn" data-view="apps">通用业务层</button>
-      <button class="nav-btn" data-view="engines">底层引擎</button>
-      <button class="nav-btn" data-view="sim">🧭 电表演示台</button>
-    </div>
-    <button id="rescanBtn" class="btn sm" title="重新扫描仓库目录">刷新</button>
-    <button id="themeBtn" class="btn sm" title="切换浅色 / 深色主题">🌙 深色</button>
+    <span class="v-sep"></span>
+    <button id="rescanBtn" class="btn xs ghost" title="重新扫描仓库目录">刷新目录</button>
   </div>
 </header>
 
-<main class="main" id="mainRoot"></main>
+<div class="shell">
+  <nav class="act-bar">
+    <div class="act-group">
+      <button class="act-btn active" data-view="plans" title="测试方案 (黑盒 / 白盒 / 运维)">
+        <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+      </button>
+      <button class="act-btn" data-view="apps" title="通用业务层 (application/)">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      </button>
+      <button class="act-btn" data-view="engines" title="底层引擎 (src/)">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+      </button>
+      <button class="act-btn" data-view="sim" title="抽象电表演示台 (698 / 645 交互学习)">
+        <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      </button>
+    </div>
+    <div class="act-group">
+      <button class="act-btn" id="themeBtn" title="切换浅色 / 深色主题">
+        <svg id="themeIcon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+    </div>
+  </nav>
+  <main class="workspace" id="mainRoot"></main>
+</div>
+
+<footer class="statusbar" id="statusBar"></footer>
+
 <div id="capModal" class="modal-mask" onclick="if(event.target===this)closeCapModal()">
   <div class="modal-box">
-    <div class="card-head">
-      <span class="card-title">📊 当前实表只读能力画像</span>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn sm" onclick="triggerDiscover()">重新探明</button>
-        <button class="btn sm" onclick="closeCapModal()">关闭</button>
+    <div class="pane-bar">
+      <span class="pane-title">当前实表只读能力画像</span>
+      <div style="display:flex;gap:5px;align-items:center">
+        <button class="btn xs" onclick="triggerDiscover()">重新探明</button>
+        <button class="btn xs" onclick="closeCapModal()">关闭</button>
       </div>
     </div>
     <div class="modal-body" id="capModalBody"></div>
@@ -544,27 +638,27 @@ const S = {
   planTab: "tests_com",
   planSearch: "",
   selectedPlanRel: null,
-  rightTab: "monitor", // "monitor" | "detail" | "logs"
-  dataTab: "sheet",    // "sheet" | "data" | "frames" | "events" | "output"
+  rightTab: "monitor",
+  dataTab: "sheet",
   dataSearch: "",
   onlyIssues: false,
-  autoFollow: true,
   openConsole: false,
   argsOpen: false,
-  argValues: {},       // { rel_path: { flag: val } }
-  extraRaw: {},        // { rel_path: str }
-  sessions: {},        // { rel_path: sessionDict }
-  logsCache: {},       // { rel_path: [logItem] }
-  logPreview: null,    // { name, rel_path, content }
+  stepRailOpen: true,
+  expandedStepIdx: -1,
+  argValues: {},
+  extraRaw: {},
+  sessions: {},
+  logsCache: {},
+  logPreview: null,
   appFilter: "全部",
   appSearch: "",
   selectedApp: null,
   selectedEngineKey: null,
-  lastMainSig: "",
   toastTimer: null,
   sim: null,
   simSelectedNode: "comm_bus",
-  simRightTab: "panel", // "panel" | "inspect"
+  simRightTab: "panel",
   simChannel: "CH485",
   simCustomOad: "40010200",
   simActiveTrace: null,
@@ -574,7 +668,7 @@ const S = {
   simAnimTimer: null,
   simLoopPlaying: false,
   simLoopTimer: null,
-  simBottomTab: "live", // "live" | "paste"
+  simBottomTab: "live",
   simPasteHex: "",
   simPasteRes: null,
   simScenarioId: "",
@@ -591,13 +685,18 @@ function toast(msg, kind = "") {
   el.textContent = msg;
   el.className = "toast show" + (kind ? " " + kind : "");
   clearTimeout(S.toastTimer);
-  S.toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+  S.toastTimer = setTimeout(() => el.classList.remove("show"), 3000);
 }
 
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   localStorage.setItem("arale_theme", theme);
-  document.getElementById("themeBtn").textContent = theme === "dark" ? "☀️ 浅色" : "🌙 深色";
+  const ic = document.getElementById("themeIcon");
+  if (ic) {
+    ic.innerHTML = theme === "dark"
+      ? `<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>`
+      : `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`;
+  }
 }
 
 async function apiGet(url) {
@@ -664,12 +763,18 @@ function buildPlanArgs(plan) {
   return args;
 }
 
+function shortPlanCode(name) {
+  const m = String(name || "").match(/^_?test_(\d+_\d+)/i);
+  if (m) return m[1];
+  return String(name || "").replace(/\.py$/i, "").slice(0, 8);
+}
+
 function renderTopbar() {
   if (!S.state) return;
   const sel = document.getElementById("modelSelect");
   const models = S.state.catalog.models || [];
   sel.innerHTML = models.map(m =>
-    `<option value="${esc(m.name)}" ${m.name === S.state.active_model ? "selected" : ""}>${esc(m.name)} (${esc(m.table_addr)})</option>`
+    `<option value="${esc(m.name)}" ${m.name === S.state.active_model ? "selected" : ""}>${esc(m.name)} · ${esc(m.table_addr)}</option>`
   ).join("") || `<option value="">未检测到型号</option>`;
 
   document.getElementById("saveLogCheck").checked = !!S.state.save_log;
@@ -678,8 +783,8 @@ function renderTopbar() {
   const act = S.state.active_run;
 
   if (act && act.state === "running") {
-    pill.className = "pill running";
-    pill.innerHTML = `<span class="dot pulse"></span><span>运行中: ${esc(act.plan_name)} (${Number(act.elapsed).toFixed(1)}s · TX ${act.tx_count}/RX ${act.rx_count})</span>`;
+    pill.className = "status-chip running clickable";
+    pill.innerHTML = `<span class="dot pulse"></span><span class="trunc">运行中 ${esc(act.plan_name)} · ${Number(act.elapsed).toFixed(1)}s · TX ${act.tx_count}/RX ${act.rx_count}</span>`;
     pill.onclick = () => jumpToPlan(act.plan_rel);
     probeBtn.disabled = true;
   } else {
@@ -687,19 +792,19 @@ function renderTopbar() {
     pill.onclick = null;
     probeBtn.disabled = false;
     if (c.state === "ok") {
-      pill.className = "pill ok";
-      pill.innerHTML = `<span class="dot"></span><span>${esc(c.port)} 已连通 · 表钟 ${esc(c.clock || "-")}</span>`;
+      pill.className = "status-chip ok";
+      pill.innerHTML = `<span class="dot"></span><span class="trunc">${esc(c.port)} 已连通 · 表钟 ${esc(c.clock || "-")}</span>`;
     } else if (c.state === "checking") {
-      pill.className = "pill checking";
+      pill.className = "status-chip checking";
       pill.innerHTML = `<span class="dot pulse"></span><span>正在检测电表连接...</span>`;
     } else {
-      pill.className = "pill fail";
+      pill.className = "status-chip fail";
       pill.title = c.detail || "";
-      pill.innerHTML = `<span class="dot"></span><span>电表未连通 · ${esc((c.detail || "请检查串口").slice(0, 34))}</span>`;
+      pill.innerHTML = `<span class="dot"></span><span class="trunc">未连通 · ${esc((c.detail || "请检查串口").slice(0, 34))}</span>`;
     }
   }
 
-  document.querySelectorAll(".nav-btn").forEach(b => {
+  document.querySelectorAll(".act-btn[data-view]").forEach(b => {
     b.classList.toggle("active", b.dataset.view === S.view);
   });
 
@@ -707,22 +812,65 @@ function renderTopbar() {
   const cs = S.state.cap_state || "idle";
   if (cs === "probing") {
     capPill.style.display = "inline-flex";
-    capPill.className = "pill checking";
-    capPill.innerHTML = `<span class="dot pulse"></span><span>探明表能力中...</span>`;
+    capPill.className = "status-chip checking";
+    capPill.innerHTML = `<span class="dot pulse"></span><span>探明实表能力...</span>`;
     capPill.onclick = null;
   } else if (cs === "ok" && S.state.capabilities) {
     capPill.style.display = "inline-flex";
-    capPill.className = "pill ok";
-    capPill.innerHTML = `<span>📊 表画像: ${esc(S.state.cap_detail || "已就绪")}</span>`;
+    capPill.className = "status-chip ok clickable";
+    capPill.innerHTML = `<span class="dot"></span><span class="trunc">表画像: ${esc(S.state.cap_detail || "已就绪")}</span>`;
     capPill.onclick = openCapModal;
   } else if (cs === "fail") {
     capPill.style.display = "inline-flex";
-    capPill.className = "pill fail";
-    capPill.innerHTML = `<span>能力探明失败 · 点击重试</span>`;
+    capPill.className = "status-chip fail clickable";
+    capPill.innerHTML = `<span class="dot"></span><span>能力探明失败 · 重试</span>`;
     capPill.onclick = triggerDiscover;
   } else {
     capPill.style.display = "none";
   }
+
+  renderStatusBar();
+}
+
+function renderStatusBar() {
+  const sb = document.getElementById("statusBar");
+  if (!sb || !S.state) return;
+  const c = S.state.conn || {};
+  const m = getCurrentModel();
+  let left = "";
+  let right = `<span class="sb-item">型号 ${esc(m ? m.name : "-")}</span>`;
+  right += `<span class="sb-item">串口 ${esc(c.port || "-")}</span>`;
+  if (c.clock) right += `<span class="sb-item">表钟 ${esc(c.clock)}</span>`;
+
+  if (S.view === "plans") {
+    const plan = findPlanByRel(S.selectedPlanRel);
+    const sess = plan ? S.sessions[plan.rel_path] : null;
+    if (sess) {
+      const stTxt = { running: "RUNNING", ok: "DONE", fail: `ERR(${sess.returncode})`, stopped: "STOPPED" }[sess.state] || sess.state;
+      left = `<span class="sb-item">${esc(plan.rel_path)}</span>`
+        + `<span class="sb-item">${stTxt} · ${Number(sess.elapsed).toFixed(1)}s</span>`
+        + `<span class="sb-item">步骤 ${sess.step_done ?? 0}/${sess.step_total ?? (sess.steps || []).length}</span>`
+        + (sess.in_factory != null ? `<span class="sb-item">厂内=${sess.in_factory ? "是" : "否"}</span>` : "")
+        + `<span class="sb-item">TX ${sess.tx_count} / RX ${sess.rx_count}</span>`;
+    } else if (plan) {
+      const bp = plan.blueprint || { steps: [], tables: [] };
+      left = `<span class="sb-item">${esc(plan.rel_path)} (${plan.lines}L)</span>`
+        + `<span class="sb-item">蓝图 ${(bp.steps || []).length} 步 / ${(bp.tables || []).length} 表</span>`
+        + `<span class="sb-item">最近日志 ${esc(plan.last_log || "-")}</span>`;
+    }
+  } else if (S.view === "sim" && S.sim) {
+    const e = S.sim.env || {};
+    const cnt = S.sim.counters || {};
+    left = `<span class="sb-item">SIM ${esc(S.sim.prototype?.name || "")}</span>`
+      + `<span class="sb-item">${e.voltage_v?.toFixed(0)}V ${e.current_a?.toFixed(1)}A ${e.term_temp_c?.toFixed(1)}℃</span>`
+      + `<span class="sb-item">费率 T${e.rate_no}(${esc(e.rate_name)})</span>`
+      + `<span class="sb-item">SIM TX ${cnt.tx || 0} / RX ${cnt.rx || 0} / 上报 ${cnt.reports || 0}</span>`;
+  } else if (S.view === "apps") {
+    left = `<span class="sb-item">业务层 · ${esc(S.selectedApp || "-")}</span>`;
+  } else {
+    left = `<span class="sb-item">底层引擎 · ${esc(S.selectedEngineKey || "-")}</span>`;
+  }
+  sb.innerHTML = `<div class="sb-left">${left}</div><div class="sb-right">${right}</div>`;
 }
 
 function rowClass(style) {
@@ -733,89 +881,77 @@ function rowClass(style) {
   return "";
 }
 
-function renderFlowchart(steps, state) {
+function renderStepRail(steps) {
   if (!steps || !steps.length) return `<div class="empty">暂无流程步骤</div>`;
-  const icons = { ok: "✔", running: "▶", fail: "✖", pending: "○", skipped: "–" };
-  let html = "";
-  steps.forEach((st, idx) => {
+  return `<div class="step-list">${steps.map((st, idx) => {
     const cnt = st.count > 1 ? ` ×${st.count}` : "";
-    const el = st.elapsed != null ? `${Number(st.elapsed).toFixed(2)}s` : (st.status === "pending" ? "待执行" : (st.status === "skipped" ? "未执行" : ""));
-    html += `
-      <div class="step-node ${esc(st.status || "pending")}" title="${esc(st.title + (st.detail ? " — " + st.detail : ""))}">
-        <div class="step-top">
-          <span class="step-title">${icons[st.status] || "○"} ${esc(st.title)}${cnt}</span>
-          <span class="step-time">${esc(el)}</span>
-        </div>
-        <div class="step-detail">${esc(st.detail || "-")}</div>
+    const el = st.elapsed != null ? `${Number(st.elapsed).toFixed(2)}s` : (st.status === "pending" ? "待执行" : (st.status === "skipped" ? "跳过" : ""));
+    const exp = S.expandedStepIdx === idx ? "expanded" : "";
+    return `<div class="step-row ${esc(st.status || "pending")} ${exp}" onclick="S.expandedStepIdx=(S.expandedStepIdx===${idx}?-1:${idx});renderMain(true)" title="${esc(st.title + (st.detail ? " — " + st.detail : ""))}">
+      <span class="step-marker"></span>
+      <div class="step-h">
+        <span class="step-t">${idx + 1}. ${esc(st.title)}${cnt}</span>
+        <span class="step-tm">${esc(el)}</span>
       </div>
-    `;
-    if (idx < steps.length - 1) {
-      html += `<span class="step-arrow">→</span>`;
-    }
-  });
-  return html;
+      <div class="step-d">${esc(st.detail || "-")}</div>
+    </div>`;
+  }).join("")}</div>`;
 }
 
 function renderSheetTables(tables, sess) {
   const kw = S.dataSearch.trim().toLowerCase();
   if (!tables || !tables.length) return `<div class="empty">当前方案未配置预留数据表</div>`;
-  const pillMap = {
-    pending: "待采集",
-    running: "采集中",
-    ok: "已采集",
-    warn: "告警",
-    fail: "异常",
-    unsupported: "不支持",
-    na: "未配置",
+  const stLabels = {
+    pending: "待采集", running: "采集中", ok: "已采集", warn: "告警", fail: "异常", unsupported: "不支持", na: "未配置",
   };
-  return `<div class="sheet-wrap">${tables.map(tbl => {
+  return tables.map(tbl => {
     let rows = tbl.rows || [];
     if (S.onlyIssues) rows = rows.filter(r => r.status === "warn" || r.status === "fail" || r.status === "unsupported");
-    if (kw) {
-      rows = rows.filter(r => Object.values(r.cells || {}).join(" ").toLowerCase().includes(kw));
-    }
+    if (kw) rows = rows.filter(r => Object.values(r.cells || {}).join(" ").toLowerCase().includes(kw));
     const total = tbl.total_rows ?? (tbl.rows || []).length;
     const unsup = tbl.unsupported_rows ?? (tbl.rows || []).filter(r => r.status === "unsupported").length;
     const na = tbl.na_rows ?? (tbl.rows || []).filter(r => r.status === "na").length;
     const appRows = tbl.applicable_rows ?? Math.max(0, total - unsup - na);
     const filled = tbl.filled_rows ?? (tbl.rows || []).filter(r => r.status === "ok" || r.status === "warn" || r.status === "fail").length;
-    const exclParts = [];
-    if (unsup) exclParts.push(`不支持 ${unsup}`);
-    if (na) exclParts.push(`未配置 ${na}`);
-    const exclTxt = exclParts.length ? ` · ${exclParts.join(" · ")}` : "";
-    const progTxt = sess
-      ? `已采 ${filled} / 应采 ${appRows}${exclTxt}`
-      : (total ? `应采 ${appRows} 项${exclTxt}` : "运行后动态追加");
+    const excl = [];
+    if (unsup) excl.push(`不支持 ${unsup}`);
+    if (na) excl.push(`未配置 ${na}`);
+    const exclTxt = excl.length ? ` · ${excl.join(" · ")}` : "";
+    const progTxt = sess ? `已采 ${filled}/${appRows}${exclTxt}` : (total ? `应采 ${appRows}${exclTxt}` : "动态追加");
     const progCls = appRows > 0 && filled >= appRows ? "ok" : (filled > 0 ? "run" : "");
-    return `<div class="sheet-section">
-      <div class="sheet-head">
-        <div><span class="sheet-title">${esc(tbl.title)}</span>${tbl.subtitle ? `<span class="sheet-sub">${esc(tbl.subtitle)}</span>` : ""}</div>
-        <span class="badge ${progCls}">${esc(progTxt)}</span>
+
+    return `<div class="sheet-hdr">
+      <div class="sheet-hdr-l trunc">
+        <span class="sheet-title">${esc(tbl.title)}</span>
+        ${tbl.subtitle ? `<span class="sheet-sub trunc">${esc(tbl.subtitle)}</span>` : ""}
       </div>
-      ${rows.length ? `<table class="grid">
-        <thead><tr>
-          ${(tbl.columns || []).map(c => `<th ${c.width ? `style="width:${esc(c.width)}"` : ""}>${esc(c.label)}</th>`).join("")}
-          <th style="width:76px">状态</th>
-        </tr></thead>
-        <tbody>${rows.map(r => {
-          const isFresh = sess && sess.state === "running" && r.updated_seq && r.updated_seq >= sess.seq - 1;
-          const isMuted = r.status === "unsupported" || r.status === "na";
-          const rCls = r.status === "fail" ? "row-err" : (r.status === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : "")));
-          return `<tr class="${rCls}">
-            ${(tbl.columns || []).map((c, ci) => {
-              const v = r.cells ? r.cells[c.key] : null;
-              const hasVal = v !== undefined && v !== null && String(v) !== "";
-              const cls = c.mono ? "mono" : "";
-              const fw = hasVal && ci > 0 && !isMuted ? "font-weight:600" : "";
-              const emptyLbl = r.status === "unsupported" ? "—" : (r.status === "na" ? "—" : "待采集");
-              return `<td class="${cls}" style="${fw}">${hasVal ? esc(v) : `<span class="cell-placeholder">${emptyLbl}</span>`}</td>`;
-            }).join("")}
-            <td><span class="row-pill ${esc(r.status || "pending")}">${esc(pillMap[r.status] || "待采集")}</span></td>
-          </tr>`;
-        }).join("")}</tbody>
-      </table>` : `<div class="empty" style="padding:18px">${sess ? "当前筛选下无数据行，等待业务数据返回..." : "预留通用格式表，点击「▶ 开始测试」后实时填入每条业务数据"}</div>`}
-    </div>`;
-  }).join("")}</div>`;
+      <span class="sheet-stat ${progCls}">${esc(progTxt)}</span>
+    </div>
+    ${rows.length ? `<table class="grid">
+      <thead><tr>
+        ${(tbl.columns || []).map(c => `<th ${c.width ? `style="width:${esc(c.width)}"` : ""}>${esc(c.label)}</th>`).join("")}
+        <th style="width:72px">状态</th>
+      </tr></thead>
+      <tbody>${rows.map(r => {
+        const isFresh = sess && sess.state === "running" && r.updated_seq && r.updated_seq >= sess.seq - 1;
+        const isMuted = r.status === "unsupported" || r.status === "na";
+        const rCls = r.status === "fail" ? "row-err" : (r.status === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : "")));
+        const st = r.status || "pending";
+        const dotCls = st === "ok" ? "ok" : (st === "fail" ? "fail" : ((st === "running" || st === "warn") ? "run" : "idle"));
+        return `<tr class="${rCls}">
+          ${(tbl.columns || []).map((c, ci) => {
+            const v = r.cells ? r.cells[c.key] : null;
+            const hasVal = v !== undefined && v !== null && String(v) !== "";
+            const cls = c.mono ? "mono" : "";
+            const fw = hasVal && ci > 0 && !isMuted ? "font-weight:600" : "";
+            const emptyLbl = isMuted ? "—" : "·";
+            return `<td class="${cls}" style="${fw}">${hasVal ? esc(v) : `<span class="cell-empty">${emptyLbl}</span>`}</td>`;
+          }).join("")}
+          <td><span class="st-tag ${esc(st)}"><span class="dot ${dotCls}"></span>${esc(stLabels[st] || "待采集")}</span></td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table>` : `<div class="empty" style="padding:14px">${sess ? "当前筛选下无数据行，等待业务数据返回..." : "预留格式表，点击「开始测试」后逐行实时填充"}</div>`}`;
+  }).join("");
 }
 
 function renderDataArea(sess, plan) {
@@ -824,19 +960,17 @@ function renderDataArea(sess, plan) {
     const tables = sess ? (sess.tables || plan?.blueprint?.tables || []) : (plan?.blueprint?.tables || []);
     return renderSheetTables(tables, sess);
   }
-  if (!sess) {
-    return `<div class="empty">点击右上角「▶ 开始测试」后，此处将实时展示该视图内容。</div>`;
-  }
+  if (!sess) return `<div class="empty">点击「开始测试」后，此处实时展示运行输出。</div>`;
   if (S.dataTab === "data") {
     let rows = sess.data_rows || [];
     if (S.onlyIssues) rows = rows.filter(r => /red|yellow/.test(r.style || ""));
     if (kw) rows = rows.filter(r => `${r.chip} ${r.oad} ${r.label} ${r.value} ${r.extra}`.toLowerCase().includes(kw));
     if (!rows.length) return `<div class="empty">${sess.state === "running" ? "等待业务数据返回..." : "当前筛选下无业务数据"}</div>`;
     return `<table class="grid">
-      <thead><tr><th style="width:74px">时刻</th><th style="width:66px">芯片</th><th style="width:104px">OAD / 项</th><th style="width:140px">含义</th><th>数值 / 结果</th><th style="width:160px">原始 / 耗时</th></tr></thead>
+      <thead><tr><th style="width:68px">时刻</th><th style="width:58px">芯片</th><th style="width:94px">OAD / 项</th><th style="width:136px">含义</th><th>数值 / 结果</th><th style="width:150px">原始 / 耗时</th></tr></thead>
       <tbody>${rows.map(r => `<tr class="${rowClass(r.style)}">
         <td class="mono">${esc(r.clock)}</td><td>${esc(r.chip)}</td><td class="mono">${esc(r.oad)}</td>
-        <td>${esc(r.label)}</td><td class="mono" style="font-weight:600">${esc(r.value)}</td><td class="mono">${esc(r.extra)}</td>
+        <td>${esc(r.label)}</td><td class="mono" style="font-weight:600">${esc(r.value)}</td><td class="mono muted">${esc(r.extra)}</td>
       </tr>`).join("")}</tbody></table>`;
   }
   if (S.dataTab === "frames") {
@@ -844,15 +978,15 @@ function renderDataArea(sess, plan) {
     if (kw) rows = rows.filter(r => `${r.direction} ${r.protocol} ${r.target} ${r.hex_str}`.toLowerCase().includes(kw));
     if (!rows.length) return `<div class="empty">暂无串口或蓝牙帧收发记录</div>`;
     return `<table class="grid">
-      <thead><tr><th style="width:74px">时刻</th><th style="width:82px">方向</th><th style="width:52px">协议</th><th style="width:110px">对象</th><th style="width:104px">长度 / 耗时</th><th>完整 HEX 帧</th><th style="width:58px">操作</th></tr></thead>
+      <thead><tr><th style="width:68px">时刻</th><th style="width:70px">方向</th><th style="width:46px">协议</th><th style="width:98px">对象</th><th style="width:92px">长度/耗时</th><th>HEX 帧</th><th style="width:88px">操作</th></tr></thead>
       <tbody>${rows.map((r, i) => `<tr>
         <td class="mono">${esc(r.clock)}</td>
         <td style="font-weight:700;color:${r.direction.startsWith("发") ? "var(--accent-text)" : "var(--green)"}">${esc(r.direction)}</td>
         <td class="mono">${esc(r.protocol)}</td>
         <td class="mono">${esc(r.target)}</td>
-        <td class="mono">${esc(r.length)}</td>
+        <td class="mono muted">${esc(r.length)}</td>
         <td class="hex-cell">${esc(r.hex_str)}</td>
-        <td><button class="btn sm" onclick="copyFrame(${i})">复制</button></td>
+        <td style="white-space:nowrap"><button class="btn xs ghost" onclick="copyFrame(${i})">复制</button><button class="btn xs ghost" onclick="inspectFrameInSim(${i})" title="发送到演示台做逐字节拆帧">拆帧</button></td>
       </tr>`).join("")}</tbody></table>`;
   }
   if (S.dataTab === "events") {
@@ -860,13 +994,12 @@ function renderDataArea(sess, plan) {
     if (S.onlyIssues) rows = rows.filter(r => /red|yellow/.test(r.style || "") || r.tag === "ERR" || r.tag === "STOP");
     if (kw) rows = rows.filter(r => `${r.tag} ${r.text}`.toLowerCase().includes(kw));
     if (!rows.length) return `<div class="empty">暂无运行事件</div>`;
-    return rows.map(r => `<div class="event-line">
-      <span style="color:var(--text-dim)">${esc(r.clock)}</span>
-      <span class="ev-tag ${esc(r.tag)}">${esc(r.tag)}</span>
+    return rows.map(r => `<div class="event-row">
+      <span class="muted">${esc(r.clock)}</span>
+      <span class="ev-badge ${esc(r.tag)}">${esc(r.tag)}</span>
       <span style="color:${r.style?.includes("red") ? "var(--red)" : r.style?.includes("green") ? "var(--green)" : "var(--text)"}">${esc(r.text)}</span>
     </div>`).join("");
   }
-  // 原始输出
   let lines = sess.output_lines || [];
   if (kw) lines = lines.filter(l => l.toLowerCase().includes(kw));
   return `<div class="term-box" id="termBox" data-scroll-key="term-box">${esc(lines.join("\n") || (sess.open_console ? "当前使用独立黑窗运行（B 通道关键输出同步显示于此）" : "等待脚本标准输出..."))}</div>`;
@@ -876,61 +1009,64 @@ function renderPlanDetail(plan) {
   const m = getCurrentModel();
   const chips = m ? Object.entries(m.chips || {}).map(([k, v]) => `${k}=${v}`).join(" · ") : "-";
   const lr = S.state.last_runs?.[plan.rel_path];
-  return `<div class="card" style="flex:1"><div class="detail-scroll" data-scroll-key="plan-detail">
-    <div class="kv-grid">
-      <div class="kv-box"><div class="lbl">测试方案标题</div><div class="val">${esc(plan.title)}</div></div>
-      <div class="kv-box"><div class="lbl">脚本路径与规模</div><div class="val mono">${esc(plan.rel_path)} (${plan.lines} 行)</div></div>
-      <div class="kv-box"><div class="lbl">当前目标型号</div><div class="val">${esc(m ? `${m.name} · ${m.project_name}` : "-")}</div></div>
-      <div class="kv-box"><div class="lbl">MCU / 表号 / AF</div><div class="val mono">${esc(m ? `${m.mcu} | ${m.table_addr} | ${chips}` : "-")}</div></div>
-      <div class="kv-box"><div class="lbl">本次会话运行记录</div><div class="val">${lr ? `退出码 ${lr.rc} · 耗时 ${lr.elapsed}s @ ${lr.ts}` : "尚未运行"}</div></div>
-      <div class="kv-box"><div class="lbl">最近磁盘日志</div><div class="val mono">${esc(plan.last_log || "-")}</div></div>
+  return `<div class="pane-scroll" data-scroll-key="plan-detail">
+    <div class="prop-sec">
+      <div class="prop-sec-h">方案元数据</div>
+      <table class="kv-tbl">
+        <tr><td class="k">方案标题</td><td>${esc(plan.title)}</td></tr>
+        <tr><td class="k">脚本路径</td><td class="mono">${esc(plan.rel_path)} (${plan.lines} 行)</td></tr>
+        <tr><td class="k">目标型号</td><td>${esc(m ? `${m.name} · ${m.project_name}` : "-")}</td></tr>
+        <tr><td class="k">MCU / 表号 / AF</td><td class="mono">${esc(m ? `${m.mcu} | ${m.table_addr} | ${chips}` : "-")}</td></tr>
+        <tr><td class="k">本次运行记录</td><td class="mono">${lr ? `RC=${lr.rc} · ${lr.elapsed}s @ ${lr.ts}` : "尚未运行"}</td></tr>
+        <tr><td class="k">最近磁盘日志</td><td class="mono">${esc(plan.last_log || "-")}</td></tr>
+      </table>
     </div>
-    <div>
-      <div style="font-weight:700;margin-bottom:6px">涉及底层引擎</div>
-      <div class="chip-list">${(plan.engines || []).map(e => `<span class="tag-chip link" onclick="jumpToEngine('${esc(e)}')">${esc(e)}</span>`).join("") || `<span class="tag-chip">-</span>`}</div>
+    <div class="prop-sec">
+      <div class="prop-sec-h">底层引擎 (${(plan.engines || []).length})</div>
+      <div class="chip-wrap">${(plan.engines || []).map(e => `<span class="flat-chip link" onclick="jumpToEngine('${esc(e)}')">${esc(e)}</span>`).join("") || `<span class="flat-chip">-</span>`}</div>
     </div>
-    <div>
-      <div style="font-weight:700;margin-bottom:6px">依赖业务层模块 (${(plan.apps || []).length})</div>
-      <div class="chip-list">${(plan.apps || []).map(a => `<span class="tag-chip link" onclick="jumpToApp('${esc(a)}')">${esc(a)}</span>`).join("") || `<span class="tag-chip">直接调用引擎/白盒</span>`}</div>
+    <div class="prop-sec">
+      <div class="prop-sec-h">依赖业务层模块 (${(plan.apps || []).length})</div>
+      <div class="chip-wrap">${(plan.apps || []).map(a => `<span class="flat-chip link" onclick="jumpToApp('${esc(a)}')">${esc(a)}</span>`).join("") || `<span class="flat-chip">直接调用引擎/白盒</span>`}</div>
     </div>
-    <div>
-      <div style="font-weight:700;margin-bottom:6px">命令行参数 (${(plan.cli_options || []).length})</div>
-      <div class="chip-list">${(plan.cli_options || []).map(o => `<span class="tag-chip">${esc(o.flag)}${o.default != null ? "=" + esc(o.default) : ""}</span>`).join("") || `<span class="tag-chip">默认无需额外参数</span>`}</div>
+    <div class="prop-sec">
+      <div class="prop-sec-h">命令行参数 (${(plan.cli_options || []).length})</div>
+      <div class="chip-wrap">${(plan.cli_options || []).map(o => `<span class="flat-chip">${esc(o.flag)}${o.default != null ? "=" + esc(o.default) : ""}</span>`).join("") || `<span class="flat-chip">默认无需额外参数</span>`}</div>
     </div>
-  </div></div>`;
+  </div>`;
 }
 
 function renderPlanLogs(plan) {
   const logs = S.logsCache[plan.rel_path];
   if (logs === undefined) {
     loadPlanLogs(plan.rel_path);
-    return `<div class="card" style="flex:1"><div class="empty">正在读取历史日志列表...</div></div>`;
+    return `<div class="empty">正在读取历史日志列表...</div>`;
   }
   const preview = S.logPreview;
   return `<div class="logs-split" id="logsSplit">
-    <div class="card">
-      <div class="card-head">
-        <span class="card-title">历史记录 (${logs.length})</span>
-        <button class="btn sm" onclick="loadPlanLogs('${esc(plan.rel_path)}', true)">刷新</button>
+    <div class="pane alt logs-left">
+      <div class="pane-bar">
+        <span class="pane-title">历史文件 (${logs.length})</span>
+        <button class="btn xs ghost" onclick="loadPlanLogs('${esc(plan.rel_path)}', true)">刷新</button>
       </div>
-      <div class="list-body" data-scroll-key="logs-list">
+      <div class="pane-scroll" data-scroll-key="logs-list">
         ${logs.length ? logs.map(l => {
           const sel = preview && preview.rel_path === l.rel_path;
-          const kb = (l.size / 1024).toFixed(1) + " KB";
-          return `<div class="list-item ${sel ? "selected" : ""}" onclick="openLogItem('${esc(l.rel_path)}','${esc(l.ext)}')">
-            <div class="list-row1"><span class="item-name">${esc(l.name)}</span><span class="badge">${esc(l.ext)}</span></div>
-            <div class="item-sub">${esc(l.mtime)} · ${kb}${l.ext === ".html" ? " · 点击新窗口打开报告" : ""}</div>
+          const kb = (l.size / 1024).toFixed(1) + "K";
+          return `<div class="row-item ${sel ? "selected" : ""}" onclick="openLogItem('${esc(l.rel_path)}','${esc(l.ext)}')" title="${esc(l.name)} · ${esc(l.mtime)} · ${kb}">
+            <div class="row-item-l"><span class="row-code">${esc(l.ext)}</span><span class="row-name mono">${esc(l.name)}</span></div>
+            <span class="row-meta">${kb}</span>
           </div>`;
-        }).join("") : `<div class="empty">该方案暂无历史日志</div>`}
+        }).join("") : `<div class="empty">暂无历史日志</div>`}
       </div>
     </div>
-    <div class="split-v" title="拖动调整历史列表宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'logsLeft')" ondblclick="resetSplit('logsLeft')"></div>
-    <div class="card">
-      <div class="card-head">
-        <span class="card-title">${preview ? esc(preview.name) : "日志 / JSON 预览"}</span>
-        ${preview ? `<button class="btn sm" onclick="copyText(S.logPreview.content)">复制内容</button>` : ""}
+    <div class="sash-v" title="拖动调整列表宽度 · 双击重置" onpointerdown="startSplitDrag(event,'logsLeft')" ondblclick="resetSplit('logsLeft')"></div>
+    <div class="pane" style="flex:1">
+      <div class="pane-bar">
+        <span class="pane-title mono">${preview ? esc(preview.name) : "日志预览"}</span>
+        ${preview ? `<button class="btn xs ghost" onclick="copyText(S.logPreview.content)">复制</button>` : ""}
       </div>
-      <div class="term-box" data-scroll-key="logs-preview">${preview ? esc(preview.content) : "点击左侧 .log / .json 文件在此预览，点击 .html 报告将在新窗口打开完整页面。"}</div>
+      <div class="term-box" data-scroll-key="logs-preview">${preview ? esc(preview.content) : "点击左侧 .log / .json 文件在此预览；.html 报告将在新标签打开。"}</div>
     </div>
   </div>`;
 }
@@ -944,41 +1080,44 @@ function renderPlansView() {
   const act = S.state.active_run;
   const activeRel = act && act.state === "running" ? act.plan_rel : null;
 
-  const leftHtml = `
-    <section class="card">
-      <div class="sub-tabs">
-        ${[["tests_com","黑盒主力"],["tests","白盒参考"],["scripts","实机运维"]].map(([k, lbl]) =>
-          `<button class="sub-tab ${S.planTab === k ? "active" : ""}" onclick="setPlanTab('${k}')">${lbl}</button>`
-        ).join("")}
-      </div>
-      <div class="search-box">
-        <input type="text" id="planSearchInput" placeholder="搜索测试方案名称或描述..." value="${esc(S.planSearch)}">
-      </div>
-      <div class="list-body" data-scroll-key="plans-left">
-        ${plans.length ? plans.map(p => {
-          const isAct = p.rel_path === activeRel;
-          const lr = S.state.last_runs?.[p.rel_path];
-          let badge = `<span class="badge">${esc(p.last_log)}</span>`;
-          if (isAct) badge = `<span class="badge run">● ${Number(act.elapsed).toFixed(0)}s</span>`;
-          else if (lr) badge = `<span class="badge ${lr.rc === 0 ? "ok" : "fail"}">${lr.rc === 0 ? "OK" : "E" + lr.rc} ${esc(lr.ts)}</span>`;
-          return `<div class="list-item ${p.rel_path === S.selectedPlanRel ? "selected" : ""}" onclick="selectPlan('${esc(p.rel_path)}')">
-            <div class="list-row1"><span class="item-name">${esc(p.name)}</span>${badge}</div>
-            <div class="item-sub">${esc(p.title)}</div>
-          </div>`;
-        }).join("") : `<div class="empty">当前分组或搜索条件下无测试方案</div>`}
-      </div>
-    </section>
-  `;
+  const leftHtml = `<aside class="pane alt sidebar-left">
+    <div class="seg-tabs">
+      ${[["tests_com","黑盒主力"],["tests","白盒参考"],["scripts","实机运维"]].map(([k, lbl]) =>
+        `<button class="seg-tab ${S.planTab === k ? "active" : ""}" onclick="setPlanTab('${k}')">${lbl}</button>`
+      ).join("")}
+    </div>
+    <div class="flat-search">
+      <input type="text" id="planSearchInput" placeholder="过滤方案名 / 描述 (${plans.length})..." value="${esc(S.planSearch)}">
+    </div>
+    <div class="pane-scroll" data-scroll-key="plans-left">
+      ${plans.length ? plans.map(p => {
+        const isAct = p.rel_path === activeRel;
+        const lr = S.state.last_runs?.[p.rel_path];
+        let dot = "idle";
+        let meta = esc(p.last_log === "-" ? "" : p.last_log);
+        let mCls = "";
+        if (isAct) { dot = "run pulse"; meta = `${Number(act.elapsed).toFixed(0)}s`; mCls = "run"; }
+        else if (lr) { dot = lr.rc === 0 ? "ok" : "fail"; meta = lr.rc === 0 ? `OK ${esc(lr.ts)}` : `E${lr.rc}`; mCls = lr.rc === 0 ? "ok" : "fail"; }
+        return `<div class="row-item ${p.rel_path === S.selectedPlanRel ? "selected" : ""}" onclick="selectPlan('${esc(p.rel_path)}')" title="${esc(p.name)} — ${esc(p.title)}">
+          <div class="row-item-l">
+            <span class="dot ${dot}"></span>
+            <span class="row-code">${esc(shortPlanCode(p.name))}</span>
+            <span class="row-name">${esc(p.title)}</span>
+          </div>
+          <span class="row-meta ${mCls}">${meta}</span>
+        </div>`;
+      }).join("") : `<div class="empty">无匹配测试方案</div>`}
+    </div>
+  </aside>`;
 
   if (!plan) {
-    return leftHtml + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div><section class="card"><div class="empty">请从左侧选择一个测试方案</div></section>`;
+    return leftHtml + `<div class="sash-v" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div><section class="pane" style="flex:1"><div class="empty">请从左侧选择测试方案</div></section>`;
   }
 
   const sess = S.sessions[plan.rel_path] || null;
   const anyRunning = !!activeRel;
   const isThisRunning = activeRel === plan.rel_path;
   const effectiveTab = S.rightTab || "monitor";
-
   const builtArgs = buildPlanArgs(plan);
   const extraRaw = S.extraRaw[plan.rel_path] || "";
   const fullCmd = [plan.cmd_preview, ...builtArgs, extraRaw].filter(Boolean).join(" ");
@@ -990,7 +1129,7 @@ function renderPlansView() {
       const cur = vals[opt.flag];
       let inputEl = "";
       if (opt.is_bool) {
-        inputEl = `<label class="check-label"><input type="checkbox" ${cur ? "checked" : ""} onchange="setArgVal('${esc(plan.rel_path)}','${esc(opt.flag)}',this.checked)"><span>启用此开关</span></label>`;
+        inputEl = `<label class="chk"><input type="checkbox" ${cur ? "checked" : ""} onchange="setArgVal('${esc(plan.rel_path)}','${esc(opt.flag)}',this.checked)"><span>启用</span></label>`;
       } else if (opt.choices && opt.choices.length) {
         inputEl = `<select onchange="setArgVal('${esc(plan.rel_path)}','${esc(opt.flag)}',this.value)">
           <option value="">默认 (${esc(opt.default ?? "未指定")})</option>
@@ -999,21 +1138,23 @@ function renderPlansView() {
       } else {
         inputEl = `<input type="text" placeholder="默认: ${esc(opt.default ?? "空")}" value="${esc(cur ?? "")}" oninput="setArgVal('${esc(plan.rel_path)}','${esc(opt.flag)}',this.value)">`;
       }
-      return `<div class="arg-field">
-        <div class="arg-flag">${esc(opt.flag)}</div>
-        ${inputEl}
-        ${opt.help ? `<div class="arg-help">${esc(opt.help)}</div>` : ""}
-      </div>`;
+      return `<div class="arg-cell"><div class="arg-flag">${esc(opt.flag)}</div>${inputEl}${opt.help ? `<div class="arg-help">${esc(opt.help)}</div>` : ""}</div>`;
     }).join("");
     argsHtml = `<div class="args-drawer">
       ${fields}
-      <div class="arg-extra">
-        <span style="font-size:12px;color:var(--text-sub);white-space:nowrap">附加原始参数:</span>
+      <div class="arg-wide">
+        <span class="muted" style="white-space:nowrap">附加参数:</span>
         <input type="text" placeholder="例如 --scan-time 5 --idle-seconds 30" value="${esc(extraRaw)}" oninput="setExtraRaw('${esc(plan.rel_path)}', this.value)">
-        <button class="btn sm" onclick="clearPlanArgs('${esc(plan.rel_path)}')">重置</button>
+        <button class="btn xs" onclick="clearPlanArgs('${esc(plan.rel_path)}')">重置</button>
       </div>
-      <div class="cmd-preview" id="cmdPreview">$ ${esc(fullCmd)}</div>
+      <div class="cmd-bar" id="cmdPreview">$ ${esc(fullCmd)}</div>
     </div>`;
+  }
+
+  let runBadge = `<span class="status-chip"><span class="dot idle"></span>待运行</span>`;
+  if (sess) {
+    const m = { running: ["运行中", "running"], ok: ["已完成", "ok"], fail: [`异常 E${sess.returncode}`, "fail"], stopped: ["已终止", "fail"] }[sess.state] || [sess.state, ""];
+    runBadge = `<span class="status-chip ${m[1]}"><span class="dot ${sess.state === "running" ? "pulse" : ""}"></span>${m[0]} ${Number(sess.elapsed).toFixed(1)}s</span>`;
   }
 
   let bodyHtml = "";
@@ -1023,117 +1164,79 @@ function renderPlansView() {
     const tables = sess ? (sess.tables || bp.tables || []) : (bp.tables || []);
     const stepDone = sess ? (sess.step_done ?? steps.filter(s => s.status === "ok" || s.status === "fail").length) : 0;
     const stepTotal = sess ? (sess.step_total ?? steps.length) : steps.length;
-    const totalSheetRows = tables.reduce((a, t) => a + (t.total_rows ?? (t.rows || []).length), 0);
     const appSheetRows = tables.reduce((a, t) => a + (t.applicable_rows ?? (t.rows || []).length), 0);
-    const unsupSheetRows = tables.reduce((a, t) => a + (t.unsupported_rows ?? 0), 0);
-    const naSheetRows = tables.reduce((a, t) => a + (t.na_rows ?? 0), 0);
     const filledSheetRows = sess ? tables.reduce((a, t) => a + (t.filled_rows ?? 0), 0) : 0;
+    const sheetLabel = sess ? `数据表 (${filledSheetRows}/${appSheetRows || (sess.data_rows || []).length})` : `数据表 (${tables.length})`;
 
-    let metricsHtml = "";
-    let flowMeta = "";
-    if (sess) {
-      const stMap = {
-        running: ["● 运行中", "checking"],
-        ok: ["✔ 已完成", "ok"],
-        fail: [`✖ 异常 (E${sess.returncode})`, "fail"],
-        stopped: ["■ 已终止", "fail"],
-      };
-      const [stTxt, stCls] = stMap[sess.state] || ["● 状态", ""];
-      metricsHtml = `
-        <span class="pill ${stCls}">${stTxt} · ${Number(sess.elapsed).toFixed(1)}s</span>
-        <span class="metric-kv"><span class="metric-k">进度</span><span class="metric-v">${stepDone} / ${stepTotal} 步</span></span>
-        <span class="metric-kv"><span class="metric-k">串口</span><span class="metric-v">${esc(sess.port || "-")}</span></span>
-        <span class="metric-kv"><span class="metric-k">表钟</span><span class="metric-v">${esc(sess.meter_clock || "-")}</span></span>
-        ${sess.in_factory != null ? `<span class="metric-kv"><span class="metric-k">厂内</span><span class="metric-v" style="color:${sess.in_factory ? "var(--amber)" : "var(--green)"}">${sess.in_factory ? "是" : "否"}</span></span>` : ""}
-        <span class="metric-kv"><span class="metric-k">收发帧</span><span class="metric-v">TX ${sess.tx_count} / RX ${sess.rx_count}</span></span>
-        <span class="metric-kv"><span class="metric-k">方式</span><span class="metric-v">${sess.open_console ? "独立黑窗" : "GUI 内置"}</span></span>
-        ${sess.error_msg ? `<div class="err-banner">错误: ${esc(sess.error_msg)}</div>` : ""}
-      `;
-      flowMeta = `启动 ${esc(sess.started_at)} · 日志: ${esc(sess.log_path || (sess.save_log ? "开启" : "不落盘"))}`;
-    } else {
-      const statHint = (unsupSheetRows || naSheetRows)
-        ? `应采 ${appSheetRows} · 不支持 ${unsupSheetRows} · 未配置 ${naSheetRows}`
-        : `${tables.length} 张 (${totalSheetRows || "动态"} 行)`;
-      metricsHtml = `
-        <span class="pill">○ 待运行预览</span>
-        <span class="metric-kv"><span class="metric-k">预期流程</span><span class="metric-v">${stepTotal} 步</span></span>
-        <span class="metric-kv"><span class="metric-k">数据统计</span><span class="metric-v">${statHint}</span></span>
-        <span class="metric-kv"><span class="metric-k">最近记录</span><span class="metric-v">${esc(plan.last_log || "-")}</span></span>
-        <span style="color:var(--text-dim);font-size:12px">点击右上角「▶ 开始测试」后自动逐格实时填充</span>
-      `;
-      flowMeta = `预定义测试步骤蓝图（运行中实时点亮并计耗时）`;
-    }
-
-    const sheetLabel = sess ? `实验数据表 (${filledSheetRows}/${appSheetRows || (sess.data_rows || []).length})` : `实验数据表 (${tables.length}张)`;
-    bodyHtml = `<div class="monitor-wrap">
-      <div class="metrics-strip">${metricsHtml}</div>
-
-      <div class="card flow-card">
-        <div class="card-head">
-          <span class="card-title">步骤流程图 (${stepDone}/${stepTotal} 步)</span>
-          <span style="font-size:11.5px;color:var(--text-dim)">${flowMeta}</span>
-        </div>
-        <div class="flow-body" id="flowBody" data-scroll-key="flow-body">${renderFlowchart(steps, sess ? sess.state : "pending")}</div>
-      </div>
-      <div class="split-h" title="拖动调整流程图高度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'flowH')" ondblclick="resetSplit('flowH')"></div>
-      <div class="card data-card">
-        <div class="data-toolbar">
-          <div class="data-tabs">
-            ${[
-              ["sheet", sheetLabel],
-              ["data", `通用明细 (${sess ? (sess.data_rows || []).length : 0})`],
-              ["frames", `原始帧流 (${sess ? (sess.frame_rows || []).length : 0})`],
-              ["events", `事件日志 (${sess ? (sess.event_rows || []).length : 0})`],
-              ["output", `原始输出 (${sess ? (sess.output_lines || []).length : 0})`],
-            ].map(([k, lbl]) => `<button class="data-tab ${S.dataTab === k ? "active" : ""}" onclick="setDataTab('${k}')">${lbl}</button>`).join("")}
+    bodyHtml = `
+      ${sess && sess.error_msg ? `<div class="err-strip">错误: ${esc(sess.error_msg)}</div>` : ""}
+      <div class="monitor-split">
+        <div class="pane alt step-rail ${S.stepRailOpen ? "" : "collapsed"}">
+          <div class="pane-bar">
+            <span class="pane-title">步骤轨 (${stepDone}/${stepTotal})</span>
+            <button class="btn xs ghost" onclick="S.stepRailOpen=false;renderMain(true)" title="折叠步骤轨">×</button>
           </div>
-          <div class="data-tools">
-            <input type="text" id="dataSearchInput" placeholder="过滤数据/OAD/帧..." style="width:155px" value="${esc(S.dataSearch)}">
-            ${(S.dataTab === "sheet" || S.dataTab === "data" || S.dataTab === "events") ? `<label class="check-label"><input type="checkbox" ${S.onlyIssues ? "checked" : ""} onchange="S.onlyIssues=this.checked;renderMain()"><span>仅看异常</span></label>` : ""}
-            ${(S.dataTab === "sheet" || S.dataTab === "data") ? `<button class="btn sm" onclick="exportDataCsv()">导出 CSV</button>` : ""}
-            ${S.dataTab === "output" ? `<button class="btn sm" onclick="copyOutput()">复制输出</button>` : ""}
-          </div>
+          <div class="pane-scroll" id="flowBody" data-scroll-key="step-rail">${renderStepRail(steps)}</div>
         </div>
-        <div class="data-body" id="dataBody" data-scroll-key="data-body">${renderDataArea(sess, plan)}</div>
-      </div>
-    </div>`;
+        ${S.stepRailOpen ? `<div class="sash-v" title="拖动调整步骤轨宽度 · 双击重置" onpointerdown="startSplitDrag(event,'stepRailW')" ondblclick="resetSplit('stepRailW')"></div>` : ""}
+        <div class="pane" style="flex:1">
+          <div class="data-bar">
+            <div class="inline-tabs">
+              ${!S.stepRailOpen ? `<button class="btn xs ghost" style="margin-right:4px" onclick="S.stepRailOpen=true;renderMain(true)" title="展开步骤轨">步骤 ${stepDone}/${stepTotal}</button>` : ""}
+              ${[
+                ["sheet", sheetLabel],
+                ["data", `明细 (${sess ? (sess.data_rows || []).length : 0})`],
+                ["frames", `帧流 (${sess ? (sess.frame_rows || []).length : 0})`],
+                ["events", `事件 (${sess ? (sess.event_rows || []).length : 0})`],
+                ["output", `原始输出 (${sess ? (sess.output_lines || []).length : 0})`],
+              ].map(([k, lbl]) => `<button class="inline-tab ${S.dataTab === k ? "active" : ""}" onclick="setDataTab('${k}')">${lbl}</button>`).join("")}
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <input type="text" id="dataSearchInput" placeholder="过滤 OAD / 值 / HEX..." style="width:148px;height:21px" value="${esc(S.dataSearch)}">
+              ${(S.dataTab === "sheet" || S.dataTab === "data" || S.dataTab === "events") ? `<label class="chk"><input type="checkbox" ${S.onlyIssues ? "checked" : ""} onchange="S.onlyIssues=this.checked;renderMain()"><span>仅异常</span></label>` : ""}
+              ${(S.dataTab === "sheet" || S.dataTab === "data") ? `<button class="btn xs" onclick="exportDataCsv()">CSV</button>` : ""}
+              ${S.dataTab === "output" ? `<button class="btn xs" onclick="copyOutput()">复制</button>` : ""}
+            </div>
+          </div>
+          <div class="pane-scroll" id="dataBody" data-scroll-key="data-body">${renderDataArea(sess, plan)}</div>
+        </div>
+      </div>`;
   } else if (effectiveTab === "logs") {
     bodyHtml = renderPlanLogs(plan);
   } else {
     bodyHtml = renderPlanDetail(plan);
   }
 
-  const rightHtml = `
-    <section class="right-col">
-      <div class="action-bar">
-        <div class="action-top">
-          <div class="plan-heading">
-            <div class="plan-title">${esc(plan.title)}</div>
-            <div class="plan-meta">${esc(plan.rel_path)} · ${plan.lines} 行</div>
-          </div>
-          <div class="action-btns">
-            <label class="check-label" title="勾选后同时弹出独立旁置黑窗显示滚屏；默认不勾选，直接在下方「原始输出」标签查看">
-              <input type="checkbox" ${S.openConsole ? "checked" : ""} onchange="S.openConsole=this.checked">
-              <span>另开黑窗</span>
-            </label>
-            <button class="btn sm" onclick="S.argsOpen=!S.argsOpen;renderMain()">⚙ 参数${builtArgs.length || extraRaw ? " (已设)" : ""}</button>
-            ${isThisRunning
-              ? `<button class="btn danger" onclick="stopActiveRun()">■ 终止测试</button>`
-              : `<button class="btn primary" onclick="startSelectedPlan()">▶ 开始测试</button>`}
-            ${anyRunning && !isThisRunning ? `<button class="btn danger sm" onclick="stopActiveRun()">■ 终止占用任务</button>` : ""}
-            <div class="nav-group">
-              <button class="nav-btn ${effectiveTab === "monitor" ? "active" : ""}" onclick="S.rightTab='monitor';renderMain()">实验看板</button>
-              <button class="nav-btn ${effectiveTab === "detail" ? "active" : ""}" onclick="S.rightTab='detail';renderMain()">方案详情</button>
-              <button class="nav-btn ${effectiveTab === "logs" ? "active" : ""}" onclick="S.rightTab='logs';loadPlanLogs('${esc(plan.rel_path)}');renderMain()">历史日志</button>
-            </div>
-          </div>
-        </div>
-        ${argsHtml}
+  const rightHtml = `<section class="pane" style="flex:1">
+    <div class="plan-header">
+      <div class="plan-head-l">
+        <span class="plan-head-title">${esc(plan.title)}</span>
+        <span class="plan-head-path">${esc(plan.rel_path)}</span>
+        ${runBadge}
       </div>
-      ${bodyHtml}
-    </section>
-  `;
-  return leftHtml + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + rightHtml;
+      <div class="plan-head-r">
+        <label class="chk" title="勾选后同时弹出旁置黑窗；默认直接在下方原始输出查看">
+          <input type="checkbox" ${S.openConsole ? "checked" : ""} onchange="S.openConsole=this.checked">
+          <span>黑窗</span>
+        </label>
+        <button class="btn xs ${S.argsOpen ? "primary" : ""}" onclick="S.argsOpen=!S.argsOpen;renderMain()">参数${builtArgs.length || extraRaw ? "*" : ""}</button>
+        ${isThisRunning
+          ? `<button class="btn danger" onclick="stopActiveRun()">■ 终止</button>`
+          : `<button class="btn primary" onclick="startSelectedPlan()">▶ 开始测试</button>`}
+        ${anyRunning && !isThisRunning ? `<button class="btn danger xs" onclick="stopActiveRun()">终止占用</button>` : ""}
+        <span class="v-sep"></span>
+        <div class="inline-tabs">
+          <button class="inline-tab ${effectiveTab === "monitor" ? "active" : ""}" onclick="S.rightTab='monitor';renderMain()">看板</button>
+          <button class="inline-tab ${effectiveTab === "detail" ? "active" : ""}" onclick="S.rightTab='detail';renderMain()">详情</button>
+          <button class="inline-tab ${effectiveTab === "logs" ? "active" : ""}" onclick="S.rightTab='logs';loadPlanLogs('${esc(plan.rel_path)}');renderMain()">日志</button>
+        </div>
+      </div>
+    </div>
+    ${argsHtml}
+    ${bodyHtml}
+  </section>`;
+
+  return leftHtml + `<div class="sash-v" title="拖动调整侧栏宽度 · 双击重置" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + rightHtml;
 }
 
 function renderAppsView() {
@@ -1144,39 +1247,46 @@ function renderAppsView() {
   if (!S.selectedApp || !items.some(a => a.name === S.selectedApp)) S.selectedApp = items[0]?.name || null;
   const app = items.find(a => a.name === S.selectedApp) || null;
 
-  const left = `<section class="card">
-    <div class="sub-tabs">
+  const left = `<aside class="pane alt sidebar-left">
+    <div class="seg-tabs">
       ${["全部","meterlib","swdbg","common"].map(f =>
-        `<button class="sub-tab ${S.appFilter === f ? "active" : ""}" onclick="S.appFilter='${f}';renderMain()">${f}</button>`
+        `<button class="seg-tab ${S.appFilter === f ? "active" : ""}" onclick="S.appFilter='${f}';renderMain()">${f}</button>`
       ).join("")}
     </div>
-    <div class="search-box"><input type="text" id="appSearchInput" placeholder="搜索业务模块..." value="${esc(S.appSearch)}"></div>
-    <div class="list-body" data-scroll-key="apps-left">
-      ${items.map(a => `<div class="list-item ${a.name === S.selectedApp ? "selected" : ""}" onclick="S.selectedApp='${esc(a.name)}';renderMain()">
-        <div class="list-row1"><span class="item-name">${esc(a.name.replace("application.",""))}</span><span class="badge">${esc(a.group)}</span></div>
-        <div class="item-sub">${esc(a.summary)}</div>
-      </div>`).join("") || `<div class="empty">无匹配业务模块</div>`}
+    <div class="flat-search"><input type="text" id="appSearchInput" placeholder="过滤业务模块 (${items.length})..." value="${esc(S.appSearch)}"></div>
+    <div class="pane-scroll" data-scroll-key="apps-left">
+      ${items.map(a => `<div class="row-item ${a.name === S.selectedApp ? "selected" : ""}" onclick="S.selectedApp='${esc(a.name)}';renderMain()" title="${esc(a.summary)}">
+        <div class="row-item-l"><span class="row-name mono">${esc(a.name.replace("application.",""))}</span></div>
+        <span class="row-meta">${esc(a.group)}</span>
+      </div>`).join("") || `<div class="empty">无匹配模块</div>`}
     </div>
-  </section>`;
+  </aside>`;
 
-  const right = !app ? `<section class="card"><div class="empty">请选择业务模块</div></section>` : `
-    <section class="card"><div class="card-head"><span class="card-title">${esc(app.name)}</span><span class="badge">${esc(app.group)} · ${app.lines} 行</span></div>
-    <div class="detail-scroll" data-scroll-key="apps-right">
-      <div class="kv-grid">
-        <div class="kv-box"><div class="lbl">文件路径</div><div class="val mono">${esc(app.rel_path)}</div></div>
-        <div class="kv-box"><div class="lbl">模块说明</div><div class="val">${esc(app.summary)}</div></div>
+  const right = !app ? `<section class="pane" style="flex:1"><div class="empty">请选择业务模块</div></section>` : `
+    <section class="pane" style="flex:1">
+      <div class="pane-bar"><span class="pane-title mono">${esc(app.name)}</span><span class="muted mono">${esc(app.group)} · ${app.lines}L</span></div>
+      <div class="pane-scroll" data-scroll-key="apps-right">
+        <div class="prop-sec">
+          <table class="kv-tbl">
+            <tr><td class="k">文件路径</td><td class="mono">${esc(app.rel_path)}</td></tr>
+            <tr><td class="k">模块说明</td><td>${esc(app.summary)}</td></tr>
+          </table>
+        </div>
+        <div class="prop-sec">
+          <div class="prop-sec-h">依赖底层引擎</div>
+          <div class="chip-wrap">${(app.engines || []).map(e => `<span class="flat-chip link" onclick="jumpToEngine('${esc(e)}')">${esc(e)}</span>`).join("") || `<span class="flat-chip">无</span>`}</div>
+        </div>
+        <div class="prop-sec">
+          <div class="prop-sec-h">公开能力 (${app.exports.length})</div>
+          <div class="chip-wrap">${app.exports.map(e => `<span class="flat-chip">${esc(e)}</span>`).join("") || `<span class="flat-chip">无</span>`}</div>
+        </div>
+        <div class="prop-sec">
+          <div class="prop-sec-h">调用本模块的测试方案 (${app.dependents.length})</div>
+          <div class="chip-wrap">${app.dependents.map(p => `<span class="flat-chip link" onclick="jumpToPlan('${esc(p)}')">${esc(p)}</span>`).join("") || `<span class="flat-chip">暂无直接调用</span>`}</div>
+        </div>
       </div>
-      <div><div style="font-weight:700;margin-bottom:6px">依赖底层引擎</div>
-        <div class="chip-list">${(app.engines || []).map(e => `<span class="tag-chip link" onclick="jumpToEngine('${esc(e)}')">${esc(e)}</span>`).join("") || `<span class="tag-chip">无</span>`}</div>
-      </div>
-      <div><div style="font-weight:700;margin-bottom:6px">公开能力 (${app.exports.length})</div>
-        <div class="chip-list">${app.exports.map(e => `<span class="tag-chip">${esc(e)}</span>`).join("") || `<span class="tag-chip">无公开函数/类</span>`}</div>
-      </div>
-      <div><div style="font-weight:700;margin-bottom:6px">调用本模块的测试方案 (${app.dependents.length})</div>
-        <div class="chip-list">${app.dependents.map(p => `<span class="tag-chip link" onclick="jumpToPlan('${esc(p)}')">${esc(p)}</span>`).join("") || `<span class="tag-chip">暂无直接调用</span>`}</div>
-      </div>
-    </div></section>`;
-  return left + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + right;
+    </section>`;
+  return left + `<div class="sash-v" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + right;
 }
 
 function renderEnginesView() {
@@ -1189,52 +1299,63 @@ function renderEnginesView() {
   if (!S.selectedEngineKey || !rows.some(r => r.key === S.selectedEngineKey)) S.selectedEngineKey = rows[0]?.key || null;
   const cur = rows.find(r => r.key === S.selectedEngineKey) || rows[0];
 
-  const left = `<section class="card">
-    <div class="card-head"><span class="card-title">底层引擎 (src/)</span><span class="badge">${rows.filter(r => !r.isGroup).length} 模块</span></div>
-    <div class="list-body" data-scroll-key="eng-left">
+  const left = `<aside class="pane alt sidebar-left">
+    <div class="pane-bar"><span class="pane-title">底层引擎 (src/)</span><span class="muted mono">${rows.filter(r => !r.isGroup).length} 模块</span></div>
+    <div class="pane-scroll" data-scroll-key="eng-left">
       ${rows.map(r => r.isGroup
-        ? `<div class="list-item ${r.key === S.selectedEngineKey ? "selected" : ""}" onclick="S.selectedEngineKey='${esc(r.key)}';renderMain()">
-            <div class="list-row1"><span class="item-name" style="color:var(--accent-text)">[${esc(r.eng)}] ${esc(r.meta.label)}</span><span class="badge eng">${r.mods.length} 个</span></div>
-            <div class="item-sub">${esc(r.meta.desc)}</div>
+        ? `<div class="row-item ${r.key === S.selectedEngineKey ? "selected" : ""}" style="background:var(--bg-2)" onclick="S.selectedEngineKey='${esc(r.key)}';renderMain()">
+            <div class="row-item-l"><span class="row-name mono" style="font-weight:700;color:var(--accent-text)">${esc(r.eng)}/</span><span class="muted trunc">${esc(r.meta.label)}</span></div>
+            <span class="row-meta">${r.mods.length}</span>
           </div>`
-        : `<div class="list-item ${r.key === S.selectedEngineKey ? "selected" : ""}" style="padding-left:22px" onclick="S.selectedEngineKey='${esc(r.key)}';renderMain()">
-            <div class="list-row1"><span class="item-name">└ ${esc(r.mod.name.split(".")[1])}.py</span><span class="badge">${r.mod.lines} 行</span></div>
+        : `<div class="row-item ${r.key === S.selectedEngineKey ? "selected" : ""}" style="padding-left:20px" onclick="S.selectedEngineKey='${esc(r.key)}';renderMain()">
+            <div class="row-item-l"><span class="row-name mono">${esc(r.mod.name.split(".")[1])}.py</span></div>
+            <span class="row-meta">${r.mod.lines}L</span>
           </div>`
       ).join("")}
     </div>
-  </section>`;
+  </aside>`;
 
   const engApps = (cat.apps || []).filter(a => (a.engines || []).includes(cur.eng));
   let right = "";
   if (cur.isGroup) {
     const totalLines = cur.mods.reduce((s, m) => s + m.lines, 0);
-    right = `<section class="card"><div class="card-head"><span class="card-title">src/${esc(cur.eng)}/ · ${esc(cur.meta.label)}</span><span class="badge eng">${cur.mods.length} 模块 / ${totalLines} 行</span></div>
-      <div class="detail-scroll" data-scroll-key="eng-right">
-        <div class="kv-box"><div class="lbl">引擎定位</div><div class="val">${esc(cur.meta.desc)}</div></div>
-        <div><div style="font-weight:700;margin-bottom:6px">包含模块</div>
-          <div class="chip-list">${cur.mods.map(m => `<span class="tag-chip link" onclick="S.selectedEngineKey='mod:${esc(m.name)}';renderMain()">${esc(m.name)} (${m.lines}行)</span>`).join("")}</div>
+    right = `<section class="pane" style="flex:1">
+      <div class="pane-bar"><span class="pane-title mono">src/${esc(cur.eng)}/ · ${esc(cur.meta.label)}</span><span class="muted mono">${cur.mods.length} 模块 / ${totalLines}L</span></div>
+      <div class="pane-scroll" data-scroll-key="eng-right">
+        <div class="prop-sec"><table class="kv-tbl"><tr><td class="k">引擎定位</td><td>${esc(cur.meta.desc)}</td></tr></table></div>
+        <div class="prop-sec">
+          <div class="prop-sec-h">包含模块</div>
+          <div class="chip-wrap">${cur.mods.map(m => `<span class="flat-chip link" onclick="S.selectedEngineKey='mod:${esc(m.name)}';renderMain()">${esc(m.name)} (${m.lines}L)</span>`).join("")}</div>
         </div>
-        <div><div style="font-weight:700;margin-bottom:6px">支撑的下属业务层模块 (${engApps.length})</div>
-          <div class="chip-list">${engApps.map(a => `<span class="tag-chip link" onclick="jumpToApp('${esc(a.name)}')">[${esc(a.group)}] ${esc(a.name)}</span>`).join("")}</div>
+        <div class="prop-sec">
+          <div class="prop-sec-h">支撑的下属业务层模块 (${engApps.length})</div>
+          <div class="chip-wrap">${engApps.map(a => `<span class="flat-chip link" onclick="jumpToApp('${esc(a.name)}')">[${esc(a.group)}] ${esc(a.name)}</span>`).join("")}</div>
         </div>
-      </div></section>`;
+      </div>
+    </section>`;
   } else {
     const m = cur.mod;
-    right = `<section class="card"><div class="card-head"><span class="card-title">${esc(m.name)}</span><span class="badge">${m.lines} 行</span></div>
-      <div class="detail-scroll" data-scroll-key="eng-right">
-        <div class="kv-grid">
-          <div class="kv-box"><div class="lbl">文件路径</div><div class="val mono">${esc(m.rel_path)}</div></div>
-          <div class="kv-box"><div class="lbl">模块说明</div><div class="val">${esc(m.summary)}</div></div>
+    right = `<section class="pane" style="flex:1">
+      <div class="pane-bar"><span class="pane-title mono">${esc(m.name)}</span><span class="muted mono">${m.lines}L</span></div>
+      <div class="pane-scroll" data-scroll-key="eng-right">
+        <div class="prop-sec">
+          <table class="kv-tbl">
+            <tr><td class="k">文件路径</td><td class="mono">${esc(m.rel_path)}</td></tr>
+            <tr><td class="k">模块说明</td><td>${esc(m.summary)}</td></tr>
+          </table>
         </div>
-        <div><div style="font-weight:700;margin-bottom:6px">公开接口 (${m.exports.length})</div>
-          <div class="chip-list">${m.exports.map(e => `<span class="tag-chip">${esc(e)}</span>`).join("") || `<span class="tag-chip">无公开函数/类</span>`}</div>
+        <div class="prop-sec">
+          <div class="prop-sec-h">公开接口 (${m.exports.length})</div>
+          <div class="chip-wrap">${m.exports.map(e => `<span class="flat-chip">${esc(e)}</span>`).join("") || `<span class="flat-chip">无</span>`}</div>
         </div>
-        <div><div style="font-weight:700;margin-bottom:6px">所属引擎下属业务 (${engApps.length})</div>
-          <div class="chip-list">${engApps.map(a => `<span class="tag-chip link" onclick="jumpToApp('${esc(a.name)}')">${esc(a.name)}</span>`).join("")}</div>
+        <div class="prop-sec">
+          <div class="prop-sec-h">所属引擎下属业务 (${engApps.length})</div>
+          <div class="chip-wrap">${engApps.map(a => `<span class="flat-chip link" onclick="jumpToApp('${esc(a.name)}')">${esc(a.name)}</span>`).join("")}</div>
         </div>
-      </div></section>`;
+      </div>
+    </section>`;
   }
-  return left + `<div class="split-v" title="拖动调整侧栏宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + right;
+  return left + `<div class="sash-v" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')"></div>` + right;
 }
 
 function simNodeLiveFacts(nodeId, sim) {
@@ -1247,43 +1368,42 @@ function simNodeLiveFacts(nodeId, sim) {
     ["分费率 T1~T4", (e.forward_rates || []).map((v, i) => `T${i+1}:${v.toFixed(2)}`).join(" · ")],
   ];
   if (nodeId === "temp_adc") return [
-    ["当前端子温度", `${e.term_temp_c?.toFixed(1)} ℃`],
-    ["超温触发 / 恢复", `${e.temp_limit_h} ℃ / ${e.temp_limit_l} ℃`],
-    ["超温告警态", e.overtemp_active ? "⚠ 报警中 (3032)" : "正常"],
-    ["时钟电池电压", `${e.battery_v?.toFixed(2)} V`],
+    ["端子温度", `${e.term_temp_c?.toFixed(1)} ℃`],
+    ["超温阈值", `触发 ${e.temp_limit_h} ℃ / 恢复 ${e.temp_limit_l} ℃`],
+    ["超温状态", e.overtemp_active ? "报警中 (3032)" : "正常"],
+    ["电池电压", `${e.battery_v?.toFixed(2)} V`],
   ];
   if (nodeId === "relay_lcd") return [
-    ["负荷开关状态", e.relay_closed ? "合闸供电" : "拉闸断电"],
-    ["开表盖微动开关", e.cover_open ? "⚠ 已开盖" : "闭合正常"],
-    ["LCD 当前显示", `${sim.lcd?.current?.label}: ${sim.lcd?.current?.value} ${sim.lcd?.current?.unit}`],
+    ["负荷开关", e.relay_closed ? "合闸供电" : "拉闸断电"],
+    ["表盖微动", e.cover_open ? "已开盖" : "闭合正常"],
+    ["LCD 当前项", `${sim.lcd?.current?.label}: ${sim.lcd?.current?.value} ${sim.lcd?.current?.unit}`],
   ];
   if (nodeId === "clock_rate") return [
     ["实时表钟", e.clock],
-    ["当前生效费率", `T${e.rate_no} (${e.rate_name})`],
-    ["费率时段划分", "0-6谷 · 6-10平 · 10-18峰 · 18-22尖 · 22-24谷"],
+    ["生效费率", `T${e.rate_no} (${e.rate_name})`],
+    ["费率时段", "0-6谷 · 6-10平 · 10-18峰 · 18-22尖"],
   ];
   if (nodeId === "freeze_mgr") return Object.entries(sim.freezes || {}).map(([k, list]) => [
-    `冻结 ${k}`,
-    list.length ? `共 ${list.length} 条 · 最新 #${list[0].seq} @ ${list[0].stamp}` : "暂无记录",
+    `冻结 ${k}`, list.length ? `${list.length}条 · #${list[0].seq} @ ${list[0].stamp}` : "暂无",
   ]);
   if (nodeId === "event_mgr") return [
-    ["度电赋码/绿码", `累计 ${e.green_codes} 个`],
-    ...Object.entries(sim.events || {}).map(([k, list]) => [`事件 ${k}`, list.length ? `${list.length} 次 · ${list[0].detail}` : "0 次"]),
+    ["度电绿码", `累计 ${e.green_codes} 个`],
+    ...Object.entries(sim.events || {}).map(([k, list]) => [`事件 ${k}`, list.length ? `${list.length}次 · ${list[0].detail}` : "0 次"]),
   ];
   if (nodeId === "storage") return [
-    ["电量与参数区", `正向总 ${e.forward_total?.toFixed(4)} kWh · 反向 ${e.reverse_total?.toFixed(4)} kWh`],
-    ["冻结循环区", `共 ${Object.values(cnt.freezes || {}).reduce((a, b) => a + b, 0)} 条已落盘记录`],
-    ["事件循环区", `共 ${Object.values(cnt.events || {}).reduce((a, b) => a + b, 0)} 条已落盘记录`],
+    ["电量存储", `正向 ${e.forward_total?.toFixed(4)} / 反向 ${e.reverse_total?.toFixed(4)} kWh`],
+    ["冻结区记录", `${Object.values(cnt.freezes || {}).reduce((a, b) => a + b, 0)} 条`],
+    ["事件区记录", `${Object.values(cnt.events || {}).reduce((a, b) => a + b, 0)} 条`],
   ];
   if (nodeId === "esam") return [
-    ["厂内编程模式", e.in_factory ? "已开启 (允许明文调试)" : "未开启"],
-    ["ESAM 会话认证", e.esam_authed ? "已认证 (允许敏感操作)" : "未认证"],
-    ["权限规则", "公开读放行；校时/拉合闸无权限返回 DAR=33"],
+    ["厂内模式", e.in_factory ? "开启 (允许明文调试)" : "关闭"],
+    ["ESAM 认证", e.esam_authed ? "已认证" : "未认证"],
+    ["安全策略", "公开读放行；校时/拉合闸无权限返 DAR=33"],
   ];
   return [
-    ["当前通信口", S.simChannel],
-    ["累计收发统计", `TX ${cnt.tx || 0} 帧 · RX ${cnt.rx || 0} 帧 · 主动上报 ${cnt.reports || 0} 次`],
-    ["支持协议", "DL/T698.45 与 DL/T645-07 同口自动识别"],
+    ["当前通道", S.simChannel],
+    ["帧统计", `TX ${cnt.tx || 0} / RX ${cnt.rx || 0} / 上报 ${cnt.reports || 0}`],
+    ["协议支持", "DL/T698.45 与 DL/T645-07 自动识别"],
   ];
 }
 
@@ -1297,11 +1417,12 @@ function renderSimSvg(sim) {
   const loopNodes = new Set((sim.loop?.stage?.nodes) || []);
 
   const bands = [
-    { y: 12, h: 94, label: "L4 通信协议与安全门禁层", fill: "rgba(15, 98, 254, .05)" },
-    { y: 122, h: 100, label: "L2 核心业务处理层（时钟 / 费率 / 冻结 / 事件）", fill: "rgba(5, 150, 105, .05)" },
-    { y: 238, h: 92, label: "L3 非易失存储与镜像层", fill: "rgba(217, 119, 6, .05)" },
-    { y: 346, h: 98, label: "L1 感知前端与执行机构层", fill: "rgba(8, 145, 178, .05)" },
+    { y: 10, h: 94, label: "L4  通信协议与安全门禁", bar: "#2563eb" },
+    { y: 118, h: 102, label: "L2  核心业务层（时钟 / 费率 / 冻结 / 事件）", bar: "#059669" },
+    { y: 232, h: 98, label: "L3  非易失存储与镜像", bar: "#d97706" },
+    { y: 342, h: 100, label: "L1  感知前端与执行机构", bar: "#0891b2" },
   ];
+  const nodeBarColor = (y) => y < 110 ? "#2563eb" : (y < 225 ? "#059669" : (y < 330 ? "#d97706" : "#0891b2"));
 
   const activeEdgePairs = new Set();
   if (S.simAnimIdx > 0) {
@@ -1326,45 +1447,63 @@ function renderSimSvg(sim) {
     if (S.simLoopPlaying && loopNodes.has(n.id)) cls.push("loop-on");
     if (animSet.has(n.id)) cls.push("path-hit");
     if (n.id === curAnimNode) cls.push("path-cur");
-    let liveMini = "";
+    let liveMini = n.sub;
     const e = sim.env;
     if (n.id === "metering") liveMini = `${e.voltage_v.toFixed(0)}V · ${e.current_a.toFixed(1)}A · ${e.forward_total.toFixed(2)}kWh`;
-    else if (n.id === "temp_adc") liveMini = `${e.term_temp_c.toFixed(1)}℃ ${e.overtemp_active ? "⚠超温" : "正常"}`;
-    else if (n.id === "relay_lcd") liveMini = `${e.relay_closed ? "合闸" : "拉闸"} · ${e.cover_open ? "开盖!" : "闭盖"}`;
+    else if (n.id === "temp_adc") liveMini = `${e.term_temp_c.toFixed(1)}℃ ${e.overtemp_active ? "[超温]" : "[正常]"}`;
+    else if (n.id === "relay_lcd") liveMini = `${e.relay_closed ? "合闸" : "拉闸"} · ${e.cover_open ? "开盖" : "闭盖"}`;
     else if (n.id === "clock_rate") liveMini = `${e.clock.slice(11)} · T${e.rate_no}(${e.rate_name})`;
-    else if (n.id === "esam") liveMini = `${e.in_factory ? "厂内开" : "厂内关"} · ${e.esam_authed ? "已认证" : "未认证"}`;
+    else if (n.id === "esam") liveMini = `${e.in_factory ? "厂内开" : "厂内关"} · ${e.esam_authed ? "ESAM已认" : "未认证"}`;
     else if (n.id === "freeze_mgr") liveMini = `日#${sim.freezes?.["5004"]?.[0]?.seq ?? 0} · 96区间#${sim.freezes?.["500C"]?.[0]?.seq ?? 0}`;
     else if (n.id === "event_mgr") liveMini = `超温:${(sim.events?.["3032"] || []).length} · 绿码:${e.green_codes}`;
-    else liveMini = n.sub;
+    const barCol = nodeBarColor(n.y);
     return `<g data-node-id="${esc(n.id)}" class="${cls.join(" ")}" onclick="simSelectNode('${esc(n.id)}')">
       <rect class="node-bg" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" />
-      <text x="${n.x + 12}" y="${n.y + 23}" fill="var(--text)" font-size="13" font-weight="700">${esc(n.title)}</text>
-      <text x="${n.x + 12}" y="${n.y + 42}" fill="var(--text-dim)" font-size="11">${esc(n.sub)}</text>
-      <text x="${n.x + 12}" y="${n.y + 60}" fill="var(--accent-text)" font-size="11" font-family="var(--mono)" font-weight="700">${esc(liveMini)}</text>
+      <rect x="${n.x}" y="${n.y}" width="3" height="${n.h}" fill="${barCol}" />
+      <text x="${n.x + 11}" y="${n.y + 21}" fill="var(--text)" font-size="12.5" font-weight="700">${esc(n.title)}</text>
+      <text x="${n.x + 11}" y="${n.y + 39}" fill="var(--text-dim)" font-size="10.5">${esc(n.sub)}</text>
+      <text x="${n.x + 11}" y="${n.y + 57}" fill="var(--accent-text)" font-size="10.8" font-family="var(--mono)" font-weight="700">${esc(liveMini)}</text>
     </g>`;
   }).join("");
 
-  return `<svg class="arch-svg" viewBox="0 0 940 456" preserveAspectRatio="xMidYMid meet">
+  return `<svg class="arch-svg" viewBox="0 0 940 450" preserveAspectRatio="xMidYMid meet">
     <defs>
       <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)" />
+        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--border-strong)" />
       </marker>
-      <marker id="arrAct" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+      <marker id="arrAct" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
       </marker>
     </defs>
-    ${bands.map(b => `<rect x="12" y="${b.y}" width="916" height="${b.h}" rx="10" fill="${b.fill}" stroke="var(--border)" stroke-dasharray="4 4" />
-      <text x="22" y="${b.y + 13}" fill="var(--text-dim)" font-size="10.5" font-weight="700">${esc(b.label)}</text>`).join("")}
+    ${bands.map(b => `<rect x="10" y="${b.y}" width="920" height="${b.h}" rx="2" fill="none" stroke="var(--border)" stroke-dasharray="3 3" />
+      <rect x="10" y="${b.y}" width="3" height="16" fill="${b.bar}" />
+      <text x="19" y="${b.y + 12}" fill="var(--text-dim)" font-size="10" font-weight="700" font-family="var(--mono)">${esc(b.label)}</text>`).join("")}
     ${edgeSvg}
     ${nodeSvg}
   </svg>`;
+}
+
+function groupSimPresets(presets) {
+  const groups = [
+    { title: "常规抄读 (698 / 645)", items: [] },
+    { title: "698 高级服务与安全壳", items: [] },
+    { title: "控制 / 写入 / 事件冻结", items: [] },
+  ];
+  for (const p of presets || []) {
+    const id = String(p.id || "");
+    const lbl = String(p.label || "");
+    if (/normal_list|record|security|05 02|05 03|安全|组合|记录/.test(id + " " + lbl)) groups[1].items.push(p);
+    else if (/relay|clock|set|freeze|event|clear|拉闸|合闸|校时|清零|冻结|事件/.test(id + " " + lbl)) groups[2].items.push(p);
+    else groups[0].items.push(p);
+  }
+  return groups.filter(g => g.items.length);
 }
 
 function renderSimView() {
   const sim = S.sim;
   if (!sim) {
     loadSimState();
-    return `<section class="card" style="flex:1"><div class="empty">正在初始化抽象电表演示台...</div></section>`;
+    return `<section class="pane" style="flex:1"><div class="empty">正在初始化抽象电表演示台...</div></section>`;
   }
   const e = sim.env;
   const proto = sim.prototype;
@@ -1373,104 +1512,237 @@ function renderSimView() {
   const selNode = (proto.nodes || []).find(n => n.id === S.simSelectedNode) || proto.nodes[0];
   const trace = S.simActiveTrace || sim.last_trace;
   const lcd = sim.lcd;
-
   const scenarios = sim.scenarios || [];
   const activeSc = scenarios.find(s => s.id === S.simScenarioId) || null;
   const activeStep = activeSc ? activeSc.steps[S.simScenarioIdx] : null;
+  const presetGroups = groupSimPresets(sim.presets || []);
 
-  const topStrip = `<div class="sim-bar">
-    <div class="sim-bar-left">
-      <span style="font-weight:700">原型:</span>
-      <select onchange="simSwitchProto(this.value)">
-        ${(sim.prototypes || []).map(p => `<option value="${esc(p.id)}" ${p.id === sim.proto_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
-      </select>
-      <span style="font-weight:700;margin-left:4px">🎓 教学剧本:</span>
-      <select onchange="simStartScenario(this.value)">
-        <option value="">自由探索模式（选择剧本手把手带学）</option>
-        ${scenarios.map(sc => `<option value="${esc(sc.id)}" ${sc.id === S.simScenarioId ? "selected" : ""}>${esc(sc.title)}</option>`).join("")}
-      </select>
-      <button class="btn sm" onclick="simReset()">重置</button>
+  // 左栏：分组指令库 + 收发流水
+  const leftPane = `<aside class="pane alt sim-left">
+    <div class="sim-cmd-area">
+      <div class="pane-bar">
+        <span class="pane-title">指令库</span>
+        <select style="height:20px;font-size:11px;padding:0 4px" onchange="S.simChannel=this.value;renderMain(true)" title="选择通信通道">
+          ${channels.map(c => `<option value="${esc(c.id)}" ${c.id === S.simChannel ? "selected" : ""}>${esc(c.label)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="flat-search" style="gap:4px">
+        <input type="text" id="simOadInput" class="mono" placeholder="自定义 OAD (如 40010200)" value="${esc(S.simCustomOad)}">
+        <button class="btn xs primary" onclick="simSend('custom_get')">读</button>
+      </div>
+      <div class="pane-scroll" data-scroll-key="sim-cmd">
+        ${presetGroups.map(g => `
+          <div class="cmd-grp-h"><span>${esc(g.title)}</span><span>${g.items.length}</span></div>
+          ${g.items.map(p => `<div class="cmd-item" onclick="simSend('${esc(p.id)}')" title="${esc(p.desc || p.label)}">
+            <span class="trunc">${esc(p.label)}</span>
+            <span class="cmd-tag">发</span>
+          </div>`).join("")}
+        `).join("")}
+      </div>
     </div>
-    <div class="sim-bar-right">
-      <span class="pill ${S.simLoopPlaying ? "checking" : ""}" title="${esc(sim.loop.stage.desc)}">🔄 主循环: ${esc(sim.loop.stage.title)}</span>
-      <button class="btn sm" onclick="simStepLoop()">⏭ 单步</button>
-      <button class="btn sm ${S.simLoopPlaying ? "danger" : "primary"}" onclick="simToggleLoop()">${S.simLoopPlaying ? "⏸ 暂停" : "▶ 自动主循环"}</button>
+    <div class="sash-h" title="拖动调整指令库与流水高度 · 双击重置" onpointerdown="startSplitDrag(event,'simHistH')" ondblclick="resetSplit('simHistH')"></div>
+    <div class="sim-hist-area">
+      <div class="pane-bar">
+        <span class="pane-title">收发流水 (${(sim.history || []).length})</span>
+        <span class="muted mono">TX ${sim.counters?.tx || 0}/RX ${sim.counters?.rx || 0}</span>
+      </div>
+      <div class="pane-scroll" data-scroll-key="sim-hist">
+        ${(sim.history || []).length ? sim.history.map((h, i) => `
+          <div class="row-item ${trace && trace.id === h.id ? "selected" : ""}" onclick="simReplayHistory(${i})" title="${esc(h.clock)} · ${esc(h.summary)}">
+            <div class="row-item-l">
+              <span class="dot ${h.dar === 0 ? "ok" : "fail"}"></span>
+              <span class="row-code">${esc(h.channel.replace("CH",""))}</span>
+              <span class="row-name">${esc(h.title)}</span>
+            </div>
+            <span class="row-meta ${h.dar === 0 ? "ok" : "fail"}">${h.protocol === "698-REPORT" ? "RPT" : (h.dar === 0 ? "OK" : "D" + h.dar)}</span>
+          </div>`).join("") : `<div class="empty" style="padding:14px">暂无流水</div>`}
+      </div>
     </div>
-  </div>
-  ${activeSc && activeStep ? `<div class="scenario-banner">
-    <div style="flex:1;min-width:260px">
-      <div style="font-weight:700;font-size:12.8px;color:var(--accent-text)">🎓 ${esc(activeSc.title)} · 步骤 ${S.simScenarioIdx + 1}/${activeSc.steps.length}：${esc(activeStep.title)}</div>
-      <div style="font-size:12px;color:var(--text);margin-top:2px">${esc(activeStep.explain)}</div>
-    </div>
-    <div style="display:flex;gap:6px;align-items:center">
-      <button class="btn sm" ${S.simScenarioIdx <= 0 ? "disabled" : ""} onclick="simGoScenario(${S.simScenarioIdx - 1})">◀ 上一步</button>
-      <button class="btn sm primary" onclick="simGoScenario(${S.simScenarioIdx})">▶ 重演本步</button>
-      <button class="btn sm primary" ${S.simScenarioIdx >= activeSc.steps.length - 1 ? "disabled" : ""} onclick="simGoScenario(${S.simScenarioIdx + 1})">下一步 ▶</button>
-      <button class="btn sm" onclick="simAutoScenario()">⏩ 自动演练</button>
-      <button class="btn sm" onclick="simExitScenario()">退出剧本</button>
-    </div>
-  </div>` : ""}`;
+  </aside>`;
 
+  // 协议解剖渲染器（高级高密度彩色字节条 + 下方紧凑 AXDR 树与位字段双栏）
+  const renderAxdrTree = (nodes) => {
+    if (!nodes || !nodes.length) return "";
+    return nodes.map(n => `<div class="axdr-node">
+      ${n.index ? `<span class="muted" style="margin-right:3px">${esc(n.index)}</span>` : ""}
+      <span class="axdr-tag">${esc(n.tag)}</span><strong>${esc(n.type)}</strong>
+      ${n.hex ? `<span class="muted"> [${esc(n.hex)}]</span>` : ""}
+      <span style="color:var(--green);font-weight:700"> ${esc(n.value)}</span>
+      ${(n.children && n.children.length) ? `<div class="axdr-children">${renderAxdrTree(n.children)}</div>` : ""}
+    </div>`).join("");
+  };
+
+  const renderDeepBlock = (dirLabel, dissect, hexStr, prefix) => {
+    if (!dissect || !dissect.segments || !dissect.segments.length) return "";
+    const hasTree = !!(dissect.tree && dissect.tree.length);
+    const hasBits = !!(dissect.bits && dissect.bits.length && prefix !== "tx");
+    const crcTag = dissect.crc_ok === true
+      ? `<span style="color:var(--green);font-weight:700">CRC OK</span>`
+      : (dissect.crc_ok === false ? `<span style="color:var(--red);font-weight:700">CRC ERR</span>` : "");
+    return `<div class="frame-block">
+      <div class="frame-hdr">
+        <span style="font-weight:700;color:${prefix === "tx" ? "var(--accent-text)" : "var(--green)"}">${dirLabel}</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          ${crcTag}
+          <span class="muted mono">${dissect.segments.length} 段</span>
+          ${hexStr ? `<button class="btn xs ghost" onclick="copyText('${esc(hexStr)}')">复制 HEX</button>` : ""}
+        </div>
+      </div>
+      <div class="seg-ribbon">${dissect.segments.map((s, i) => {
+        const sid = `${prefix}_${i}`;
+        const act = S.simSelectedSeg && S.simSelectedSeg.id === sid;
+        return `<div data-sid="${sid}" class="seg-chip ${esc(s.cls)} ${act ? "active" : ""}" onclick="simPickSeg('${sid}', ${i}, '${prefix}')" title="${esc(s.desc)}">
+          <span class="sl">${esc(s.label)}</span>
+          <span class="sh">${esc(s.hex)}</span>
+        </div>`;
+      }).join("")}</div>
+      ${(hasTree || hasBits) ? `<div class="decode-grid">
+        ${hasTree ? `<div class="decode-col"><div class="decode-col-h">AXDR / APDU 递归解码树</div>${renderAxdrTree(dissect.tree)}</div>` : ""}
+        ${hasBits ? `<div class="decode-col"><div class="decode-col-h">链路层位级解析</div>${dissect.bits.map(b => `
+          <div class="bit-row"><span class="bit-k">${esc(b.title)}</span>${(b.items || []).map(it => `<span>${esc(it)}</span>`).join(" · ")}</div>
+        `).join("")}</div>` : ""}
+      </div>` : ""}
+    </div>`;
+  };
+
+  let dissectHtml = "";
+  if (S.simBottomTab === "paste") {
+    const pr = S.simPasteRes;
+    dissectHtml = `
+      <div class="paste-box">
+        <textarea id="simPasteInput" placeholder="粘贴任意 698 / 645 HEX 报文（支持带空格或 FE 前导码）">${esc(S.simPasteHex)}</textarea>
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <button class="btn xs primary" onclick="simRunPasteDissect()">逆向拆帧</button>
+          <button class="btn xs" onclick="simFillPasteSample()">填入示例</button>
+        </div>
+      </div>
+      ${pr ? (pr.ok ? renderDeepBlock(`逆向解析 (${pr.protocol})`, pr, S.simPasteHex, "paste") : `<div class="err-strip">${esc(pr.error)}</div>`) : `<div class="muted" style="font-size:11.4px">提示：在「测试方案 → 帧流」点击「拆帧」也可直接将实表报文送入此处解析。</div>`}
+      <div id="segExplainBox" class="seg-explain" style="${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? "" : "display:none"}">${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? `<strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}` : ""}</div>`;
+  } else if (trace) {
+    dissectHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div style="font-weight:700;font-size:12px">[${esc(trace.channel)} · ${esc(trace.protocol)}] ${esc(trace.title)} — <span style="color:var(--accent-text)">${esc(trace.summary)}</span></div>
+        <span class="status-chip ${trace.dar === 0 ? "ok" : "fail"}"><span class="dot"></span>${trace.dar === 0 ? "DAR=0 成功" : "DAR=" + trace.dar + " 拒绝"}</span>
+      </div>
+      <div class="hop-crumb">${(trace.hops || []).map((h, i) => `<span class="hop-step">${i + 1}.${esc(h)}</span>`).join(`<span class="hop-sep">→</span>`)}</div>
+      <div id="segExplainBox" class="seg-explain" style="${S.simSelectedSeg ? "" : "display:none"}">${S.simSelectedSeg ? `<strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}` : ""}</div>
+      ${renderDeepBlock("TX 请求帧（点击任意色段看详解）", trace.tx_dissect, trace.tx_hex, "tx")}
+      ${renderDeepBlock("RX 应答 / 主动上报帧", trace.rx_dissect, trace.rx_hex, "rx")}`;
+  } else {
+    dissectHtml = `<div class="empty">点击左侧指令库任意项，或在上方选择「教学剧本」，即可实时追踪信号路径并在此进行逐字节彩色拆帧。</div>`;
+  }
+
+  // 中栏：顶部控制条 + 上方工程架构图 + 下方协议解剖台
+  const centerPane = `<section class="pane sim-center" id="simCenterSplit">
+    <div class="sim-top-strip">
+      <div style="display:flex;align-items:center;gap:6px;min-width:0">
+        <select onchange="simSwitchProto(this.value)" title="切换抽象电表原型">
+          ${(sim.prototypes || []).map(p => `<option value="${esc(p.id)}" ${p.id === sim.proto_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+        </select>
+        <select onchange="simStartScenario(this.value)" title="选择引导式教学剧本">
+          <option value="">教学剧本: 自由探索</option>
+          ${scenarios.map(sc => `<option value="${esc(sc.id)}" ${sc.id === S.simScenarioId ? "selected" : ""}>${esc(sc.title)}</option>`).join("")}
+        </select>
+        <button class="btn xs" onclick="simReset()">重置</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+        <span class="status-chip ${S.simLoopPlaying ? "checking" : ""}" title="${esc(sim.loop.stage.desc)}"><span class="dot ${S.simLoopPlaying ? "pulse" : "idle"}"></span>主循环: ${esc(sim.loop.stage.title)}</span>
+        <button class="btn xs" onclick="simStepLoop()">单步</button>
+        <button class="btn xs ${S.simLoopPlaying ? "danger" : "primary"}" onclick="simToggleLoop()">${S.simLoopPlaying ? "暂停" : "自动"}</button>
+      </div>
+    </div>
+    ${activeSc && activeStep ? `<div class="scenario-strip">
+      <div style="flex:1;min-width:220px;font-size:11.6px">
+        <strong style="color:var(--accent-text)">[${S.simScenarioIdx + 1}/${activeSc.steps.length}] ${esc(activeStep.title)}</strong>
+        <span style="margin-left:6px">${esc(activeStep.explain)}</span>
+      </div>
+      <div style="display:flex;gap:4px">
+        <button class="btn xs" ${S.simScenarioIdx <= 0 ? "disabled" : ""} onclick="simGoScenario(${S.simScenarioIdx - 1})">上步</button>
+        <button class="btn xs" onclick="simGoScenario(${S.simScenarioIdx})">重演</button>
+        <button class="btn xs primary" ${S.simScenarioIdx >= activeSc.steps.length - 1 ? "disabled" : ""} onclick="simGoScenario(${S.simScenarioIdx + 1})">下步</button>
+        <button class="btn xs" onclick="simAutoScenario()">自动</button>
+        <button class="btn xs ghost" onclick="simExitScenario()">退出</button>
+      </div>
+    </div>` : ""}
+    <div class="sim-svg-pane" data-scroll-key="sim-svg">${renderSimSvg(sim)}</div>
+    <div class="sash-h" title="拖动调整架构图与协议区高度 · 双击重置" onpointerdown="startSplitDrag(event,'simMidH')" ondblclick="resetSplit('simMidH')"></div>
+    <div class="pane dissect-pane">
+      <div class="pane-bar">
+        <div class="inline-tabs">
+          <button class="inline-tab ${S.simBottomTab === "live" ? "active" : ""}" onclick="S.simBottomTab='live';renderMain(true)">模拟收发解剖</button>
+          <button class="inline-tab ${S.simBottomTab === "paste" ? "active" : ""}" onclick="S.simBottomTab='paste';renderMain(true)">贴帧逆向解析</button>
+        </div>
+        <span class="muted trunc" style="font-size:11px">${esc(sim.loop.stage.desc)}</span>
+      </div>
+      <div class="dissect-body" data-scroll-key="sim-dissect">${dissectHtml}</div>
+    </div>
+  </section>`;
+
+  // 右栏：全高检查器 (物理面板 / 模块原理)
   let rightBody = "";
   if (S.simRightTab === "panel") {
     const fl = lcd.alarms;
-    rightBody = `<div class="detail-scroll" data-scroll-key="sim-right" style="gap:11px;padding:11px 12px">
-      <div class="lcd-shell">
-        <div class="lcd-flags">
-          <span class="lcd-flag ${fl.relay_off ? "warn" : "on"}">${fl.relay_off ? "拉闸断电" : "合闸供电"}</span>
-          <span class="lcd-flag ${fl.factory ? "on" : ""}">厂内</span>
-          <span class="lcd-flag ${fl.esam ? "on" : ""}">ESAM</span>
-          <span class="lcd-flag ${fl.overtemp ? "warn" : ""}">端子超温</span>
-          <span class="lcd-flag ${fl.overcurrent ? "warn" : ""}">过流</span>
-          <span class="lcd-flag ${fl.cover ? "warn" : ""}">开盖</span>
-        </div>
-        <div class="lcd-main">
-          <span class="lcd-val">${esc(lcd.current.value)}</span>
-          <span class="lcd-unit">${esc(lcd.current.unit)}</span>
-        </div>
-        <div class="lcd-foot">
-          <span>[${esc(lcd.current.code)}] ${esc(lcd.current.label)} (${lcd.page + 1}/${lcd.total})</span>
-          <span style="display:flex;gap:4px">
-            <button class="btn sm" onclick="simUpdateEnv({lcd_delta:-1})">◀</button>
-            <button class="btn sm" onclick="simUpdateEnv({lcd_delta:1})">▶</button>
-          </span>
+    rightBody = `<div class="pane-scroll" data-scroll-key="sim-right">
+      <div class="insp-sec">
+        <div class="lcd-bezel">
+          <div class="lcd-flags">
+            <span class="lcd-f ${fl.relay_off ? "warn" : "on"}">${fl.relay_off ? "拉闸" : "合闸"}</span>
+            <span class="lcd-f ${fl.factory ? "on" : ""}">厂内</span>
+            <span class="lcd-f ${fl.esam ? "on" : ""}">ESAM</span>
+            <span class="lcd-f ${fl.overtemp ? "warn" : ""}">超温</span>
+            <span class="lcd-f ${fl.overcurrent ? "warn" : ""}">过流</span>
+            <span class="lcd-f ${fl.cover ? "warn" : ""}">开盖</span>
+          </div>
+          <div class="lcd-num"><span class="lcd-val">${esc(lcd.current.value)}</span><span class="lcd-unit">${esc(lcd.current.unit)}</span></div>
+          <div class="lcd-foot">
+            <span class="trunc">[${esc(lcd.current.code)}] ${esc(lcd.current.label)} (${lcd.page + 1}/${lcd.total})</span>
+            <span style="display:flex;gap:3px"><button class="btn xs" onclick="simUpdateEnv({lcd_delta:-1})">◀</button><button class="btn xs" onclick="simUpdateEnv({lcd_delta:1})">▶</button></span>
+          </div>
         </div>
       </div>
-
-      <div style="display:flex;flex-direction:column;gap:7px">
-        <div style="font-weight:700;font-size:12px;color:var(--text-sub)">环境量与传感器实时注入</div>
-        <div class="slider-row">
+      <div class="insp-sec">
+        <div class="insp-h">物理量实时注入</div>
+        <div class="slider-r">
           <span>电网电压</span>
-          <input type="range" min="0" max="280" step="5" value="${e.voltage_v}" onchange="simUpdateEnv({voltage_v:Number(this.value)})">
-          <span class="mono" style="text-align:right;font-weight:700;color:${e.voltage_v < 130 ? "var(--red)" : "var(--text)"}">${e.voltage_v.toFixed(0)} V</span>
+          <input type="range" min="0" max="280" step="5" value="${e.voltage_v}" oninput="document.getElementById('valV').textContent=this.value+' V'" onchange="simUpdateEnv({voltage_v:Number(this.value)})">
+          <span id="valV" class="mono" style="text-align:right;font-weight:700;color:${e.voltage_v < 130 ? "var(--red)" : "var(--text)"}">${e.voltage_v.toFixed(0)} V</span>
         </div>
-        <div class="slider-row">
+        <div class="slider-r">
           <span>负载电流</span>
-          <input type="range" min="0" max="100" step="2" value="${e.current_a}" onchange="simUpdateEnv({current_a:Number(this.value)})">
-          <span class="mono" style="text-align:right;font-weight:700;color:${e.current_a >= 60 ? "var(--red)" : "var(--text)"}">${e.current_a.toFixed(0)} A</span>
+          <input type="range" min="0" max="100" step="2" value="${e.current_a}" oninput="document.getElementById('valI').textContent=this.value+' A'" onchange="simUpdateEnv({current_a:Number(this.value)})">
+          <span id="valI" class="mono" style="text-align:right;font-weight:700;color:${e.current_a >= 60 ? "var(--red)" : "var(--text)"}">${e.current_a.toFixed(0)} A</span>
         </div>
-        <div class="slider-row">
+        <div class="slider-r">
           <span>端子温度</span>
-          <input type="range" min="-20" max="120" step="2.5" value="${e.term_temp_c}" onchange="simUpdateEnv({term_temp_c:Number(this.value)})">
-          <span class="mono" style="text-align:right;font-weight:700;color:${e.overtemp_active ? "var(--red)" : "var(--text)"}">${e.term_temp_c.toFixed(1)} ℃</span>
+          <input type="range" min="-20" max="120" step="2.5" value="${e.term_temp_c}" oninput="document.getElementById('valT').textContent=Number(this.value).toFixed(1)+' ℃'" onchange="simUpdateEnv({term_temp_c:Number(this.value)})">
+          <span id="valT" class="mono" style="text-align:right;font-weight:700;color:${e.overtemp_active ? "var(--red)" : "var(--text)"}">${e.term_temp_c.toFixed(1)} ℃</span>
         </div>
       </div>
-
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <div style="font-weight:700;font-size:12px;color:var(--text-sub)">表钟快进（观察费率切换与冻结落盘）</div>
-        <div class="sim-btn-row">
-          <button class="btn sm" onclick="simUpdateEnv({advance:'min15'})">+15分(96区间)</button>
-          <button class="btn sm" onclick="simUpdateEnv({advance:'hour'})">跨整点</button>
-          <button class="btn sm" onclick="simUpdateEnv({advance:'rate'})">切费率时段</button>
-          <button class="btn sm" onclick="simUpdateEnv({advance:'day'})">跨零点(日冻)</button>
-          <button class="btn sm" onclick="simUpdateEnv({advance:'month'})">跨月(结算冻)</button>
+      <div class="insp-sec">
+        <div class="insp-h">表钟快进（触发费率与冻结）</div>
+        <div class="btn-grid">
+          <button class="btn xs" onclick="simUpdateEnv({advance:'min15'})">+15分(96区)</button>
+          <button class="btn xs" onclick="simUpdateEnv({advance:'hour'})">跨整点</button>
+          <button class="btn xs" onclick="simUpdateEnv({advance:'rate'})">切费率</button>
+          <button class="btn xs" onclick="simUpdateEnv({advance:'day'})">跨零点</button>
+          <button class="btn xs" onclick="simUpdateEnv({advance:'month'})">跨月结算</button>
         </div>
       </div>
-
-      <div style="display:flex;flex-wrap:wrap;gap:12px;padding-top:4px;border-top:1px dashed var(--border)">
-        <label class="check-label"><input type="checkbox" ${e.in_factory ? "checked" : ""} onchange="simUpdateEnv({in_factory:this.checked})"><span>厂内编程态</span></label>
-        <label class="check-label"><input type="checkbox" ${e.esam_authed ? "checked" : ""} onchange="simUpdateEnv({esam_authed:this.checked})"><span>ESAM 已认证</span></label>
-        <label class="check-label"><input type="checkbox" ${e.cover_open ? "checked" : ""} onchange="simUpdateEnv({cover_open:this.checked})"><span>开表盖开关</span></label>
+      <div class="insp-sec">
+        <div class="insp-h">安全与物理开关</div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px">
+          <label class="chk"><input type="checkbox" ${e.in_factory ? "checked" : ""} onchange="simUpdateEnv({in_factory:this.checked})"><span>厂内态</span></label>
+          <label class="chk"><input type="checkbox" ${e.esam_authed ? "checked" : ""} onchange="simUpdateEnv({esam_authed:this.checked})"><span>ESAM 认证</span></label>
+          <label class="chk"><input type="checkbox" ${e.cover_open ? "checked" : ""} onchange="simUpdateEnv({cover_open:this.checked})"><span>开表盖</span></label>
+        </div>
+      </div>
+      <div class="insp-sec" style="border-bottom:none">
+        <div class="insp-h">快捷遥测快照</div>
+        <table class="kv-tbl">
+          <tr><td class="k" style="width:82px">表钟</td><td class="mono">${esc(e.clock)}</td></tr>
+          <tr><td class="k" style="width:82px">有功总/费率</td><td class="mono">${e.forward_total.toFixed(3)} kWh · T${e.rate_no}(${esc(e.rate_name)})</td></tr>
+          <tr><td class="k" style="width:82px">瞬时功率</td><td class="mono">${e.power_w.toFixed(1)} W (PF=${e.pf.toFixed(2)})</td></tr>
+        </table>
       </div>
     </div>`;
   } else {
@@ -1479,151 +1751,48 @@ function renderSimView() {
     const fst = (sim.node_flow_state || {})[selNode.id] || { ok: [], fail: [] };
     const okSet = new Set(fst.ok || []);
     const failSet = new Set(fst.fail || []);
-    rightBody = `<div class="detail-scroll" data-scroll-key="sim-right" style="gap:10px;padding:12px">
-      <div class="kv-box">
-        <div class="lbl">${esc(selNode.title)} (${esc(selNode.sub)})</div>
-        <div class="val" style="font-weight:500;font-size:12.2px;line-height:1.5">${esc(selNode.role)}</div>
+    rightBody = `<div class="pane-scroll" data-scroll-key="sim-right">
+      <div class="insp-sec">
+        <div style="font-weight:700;font-size:12px">${esc(selNode.title)} <span class="muted mono">(${esc(selNode.sub)})</span></div>
+        <div style="font-size:11.5px;color:var(--text-sub)">${esc(selNode.role)}</div>
       </div>
-      ${wf.length ? `<div>
-        <div style="font-weight:700;font-size:12px;margin-bottom:5px">模块内部执行流程（随操作实时点亮分支）</div>
-        <div class="wf-list">${wf.map((w, wi) => {
-          const isFail = failSet.has(w.id);
-          const isOk = okSet.has(w.id);
-          const cls = isFail ? "wf-fail" : (isOk ? "wf-ok" : "");
-          const ic = isFail ? "✖" : (isOk ? "✔" : `${wi + 1}`);
-          const icColor = isFail ? "var(--red)" : (isOk ? "var(--green)" : "var(--text-dim)");
-          return `<div class="wf-step ${cls}">
-            <span class="wf-icon" style="color:${icColor}">${ic}</span>
-            <div><div style="font-weight:700">${esc(w.title)}</div><div style="font-size:11.2px;color:var(--text-dim)">${esc(w.cond)}</div></div>
-          </div>${wi < wf.length - 1 ? `<div class="wf-arrow">↓</div>` : ""}`;
+      ${wf.length ? `<div class="prop-sec">
+        <div class="prop-sec-h">模块内部微流程（实时点亮）</div>
+        <div>${wf.map((w, wi) => {
+          const cls = failSet.has(w.id) ? "wf-fail" : (okSet.has(w.id) ? "wf-ok" : "");
+          return `<div class="wf-item ${cls}"><span class="wf-dot"></span>
+            <div style="font-weight:600">${wi + 1}. ${esc(w.title)}</div>
+            <div class="muted" style="font-size:10.6px">${esc(w.cond)}</div>
+          </div>`;
         }).join("")}</div>
       </div>` : ""}
-      <div>
-        <div style="font-weight:700;font-size:12px;margin-bottom:5px">关联标准协议对象</div>
-        <div class="chip-list">${(selNode.objects || []).map(o => `<span class="tag-chip">${esc(o)}</span>`).join("")}</div>
+      <div class="prop-sec">
+        <div class="prop-sec-h">关联协议对象</div>
+        <div class="chip-wrap">${(selNode.objects || []).map(o => `<span class="flat-chip">${esc(o)}</span>`).join("")}</div>
       </div>
-      <div>
-        <div style="font-weight:700;font-size:12px;margin-bottom:5px">实时内部状态快照</div>
-        <div class="kv-grid" style="grid-template-columns:1fr">${facts.map(([k, v]) => `<div class="kv-box" style="padding:7px 10px"><div class="lbl">${esc(k)}</div><div class="val mono" style="font-size:12px">${esc(v)}</div></div>`).join("")}</div>
+      <div class="prop-sec" style="border-bottom:none">
+        <div class="prop-sec-h">内部实时状态</div>
+        <table class="kv-tbl">${facts.map(([k, v]) => `<tr><td class="k" style="width:86px">${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`).join("")}</table>
       </div>
     </div>`;
   }
 
-  const midHtml = `<div class="sim-mid" id="simMid">
-    <div class="card">
-      <div class="card-head">
-        <span class="card-title">抽象电表四层结构与实时信号流（点击任意模块解剖原理）</span>
-        <span style="font-size:11.5px;color:var(--text-dim)">${esc(sim.loop.stage.desc)}</span>
+  const rightPane = `<aside class="pane alt sim-right">
+    <div class="pane-bar">
+      <div class="inline-tabs">
+        <button class="inline-tab ${S.simRightTab === "panel" ? "active" : ""}" onclick="S.simRightTab='panel';renderMain(true)">物理面板</button>
+        <button class="inline-tab ${S.simRightTab === "inspect" ? "active" : ""}" onclick="S.simRightTab='inspect';renderMain(true)">模块: ${esc(selNode.title.slice(0, 5))}</button>
       </div>
-      <div class="sim-svg-wrap" data-scroll-key="sim-svg">${renderSimSvg(sim)}</div>
+      <span class="muted mono">${esc(e.clock.slice(11))}</span>
     </div>
-    <div class="split-v" title="拖动调整架构图与右侧面板宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'simSvgW')" ondblclick="resetSplit('simSvgW')"></div>
-    <div class="card">
-      <div class="card-head">
-        <div class="data-tabs">
-          <button class="data-tab ${S.simRightTab === "panel" ? "active" : ""}" onclick="S.simRightTab='panel';renderMain(true)">物理面板与环境</button>
-          <button class="data-tab ${S.simRightTab === "inspect" ? "active" : ""}" onclick="S.simRightTab='inspect';renderMain(true)">模块解剖 (${esc(selNode.title.slice(0, 6))})</button>
-        </div>
-        <span class="badge">${esc(e.clock.slice(11))}</span>
-      </div>
-      ${rightBody}
-    </div>
-  </div>`;
+    ${rightBody}
+  </aside>`;
 
-  const renderAxdrTree = (nodes) => {
-    if (!nodes || !nodes.length) return "";
-    return nodes.map(n => `<div class="axdr-node">
-      ${n.index ? `<span style="color:var(--text-dim);margin-right:4px">${esc(n.index)}</span>` : ""}
-      <span class="axdr-tag">${esc(n.tag)}</span>
-      <strong>${esc(n.type)}</strong>
-      ${n.hex ? `<span style="color:var(--text-dim);margin:0 6px">[${esc(n.hex)}]</span>` : ""}
-      <span style="color:var(--green);font-weight:700">${esc(n.value)}</span>
-      ${(n.children && n.children.length) ? `<div class="axdr-children">${renderAxdrTree(n.children)}</div>` : ""}
-    </div>`).join("");
-  };
-
-  const renderDeepBlock = (dirLabel, dissect, hexStr, prefix) => {
-    if (!dissect || !dissect.segments || !dissect.segments.length) return "";
-    return `<div style="display:flex;flex-direction:column;gap:6px">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <span style="font-weight:700;font-size:12px;color:${prefix === "tx" ? "var(--accent-text)" : "var(--green)"}">${dirLabel} ${dissect.crc_ok === true ? "· ✔ 校验通过" : (dissect.crc_ok === false ? "· ✖ 校验错误" : "")}</span>
-        ${hexStr ? `<button class="btn sm" onclick="copyText('${esc(hexStr)}')">复制 HEX</button>` : ""}
-      </div>
-      <div class="seg-strip">${dissect.segments.map((s, i) => {
-        const sid = `${prefix}_${i}`;
-        const act = S.simSelectedSeg && S.simSelectedSeg.id === sid;
-        return `<div data-sid="${sid}" class="seg-chip ${esc(s.cls)} ${act ? "active" : ""}" onclick="simPickSeg('${sid}', ${i}, '${prefix}')" title="${esc(s.desc)}">
-          <span class="sl">${esc(s.label)}</span>
-          <span class="sh">${esc(s.hex)}</span>
-        </div>`;
-      }).join("")}</div>
-      ${(dissect.tree && dissect.tree.length) ? `<div class="axdr-box">${renderAxdrTree(dissect.tree)}</div>` : ""}
-      ${(dissect.bits && dissect.bits.length && prefix !== "tx") ? `<div class="bits-grid">${dissect.bits.map(b => `<div class="bit-card"><div class="bit-title">${esc(b.title)}</div>${(b.items || []).map(it => `<div class="bit-line">• ${esc(it)}</div>`).join("")}</div>`).join("")}</div>` : ""}
-    </div>`;
-  };
-
-  let dissectHtml = "";
-  if (S.simBottomTab === "paste") {
-    const pr = S.simPasteRes;
-    dissectHtml = `
-      <div style="font-weight:700;font-size:12.5px">🔍 粘贴任意实表 698 / 645 十六进制报文逆向拆解</div>
-      <div class="paste-row">
-        <textarea id="simPasteInput" placeholder="粘贴完整 HEX 报文（如 68 17 00 43 05 11 11 11 11 11 11 A1 ... 16），支持带空格或 FE 前导码">${esc(S.simPasteHex)}</textarea>
-        <div style="display:flex;flex-direction:column;gap:5px">
-          <button class="btn sm primary" onclick="simRunPasteDissect()">逆向拆帧</button>
-          <button class="btn sm" onclick="simFillPasteSample()">填入示例帧</button>
-        </div>
-      </div>
-      ${pr ? (pr.ok ? renderDeepBlock(`解析结果 (${pr.protocol})`, pr, S.simPasteHex, "paste") : `<div class="err-banner">${esc(pr.error)}</div>`) : `<div style="font-size:12px;color:var(--text-dim)">可直接从「测试方案 → 原始帧流」复制真实电表报文贴到这里，自动检验 CRC 并画出逐字节与 AXDR 树。</div>`}
-      <div id="segExplainBox" class="seg-explain" style="${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? "" : "display:none"}">${S.simSelectedSeg && S.simSelectedSeg.id.startsWith("paste_") ? `<strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}` : ""}</div>
-    `;
-  } else if (trace) {
-    const darBadge = trace.dar === 0 ? `<span class="badge ok">DAR=0 成功</span>` : `<span class="badge fail">DAR=${trace.dar} 拒绝/异常</span>`;
-    dissectHtml = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <div style="font-weight:700;font-size:13px">[${esc(trace.channel)} · ${esc(trace.protocol)}] ${esc(trace.title)} — <span style="color:var(--accent-text)">${esc(trace.summary)}</span></div>
-        ${darBadge}
-      </div>
-      <div class="hop-list">${(trace.hops || []).map((h, i) => `<span class="hop-item">${i + 1}. ${esc(h)}</span>`).join("")}</div>
-      ${renderDeepBlock("发 → TX 请求帧（点色块看详解 · 下附 RSD/RCSD/安全壳结构）", trace.tx_dissect, trace.tx_hex, "tx")}
-      ${renderDeepBlock("收 ← RX 应答 / 主动上报帧（下附 AXDR 递归树与位级链路头）", trace.rx_dissect, trace.rx_hex, "rx")}
-      <div id="segExplainBox" class="seg-explain" style="${S.simSelectedSeg ? "" : "display:none"}">${S.simSelectedSeg ? `<strong>${esc(S.simSelectedSeg.label)}</strong> (<span class="mono">${esc(S.simSelectedSeg.hex)}</span>)：${esc(S.simSelectedSeg.desc)}` : ""}</div>
-    `;
-  } else {
-    dissectHtml = `<div class="empty" style="padding:18px">选择顶部「🎓 教学剧本」一步步带学，或点击上方情景指令（如 05 03 记录读 / 10 安全壳拉闸），在此逐字节 + AXDR 递归树解剖真实 698/645 报文！</div>`;
-  }
-
-  const bottomHtml = `<div class="card sim-bottom">
-    <div class="data-toolbar">
-      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-        <div class="data-tabs" style="margin-right:4px">
-          <button class="data-tab ${S.simBottomTab === "live" ? "active" : ""}" onclick="S.simBottomTab='live';renderMain(true)">模拟收发解剖</button>
-          <button class="data-tab ${S.simBottomTab === "paste" ? "active" : ""}" onclick="S.simBottomTab='paste';renderMain(true)">🔍 贴帧逆向解析</button>
-        </div>
-        <select onchange="S.simChannel=this.value;renderMain(true)" title="选择通信通道">
-          ${channels.map(c => `<option value="${esc(c.id)}" ${c.id === S.simChannel ? "selected" : ""}>${esc(c.label)}</option>`).join("")}
-        </select>
-        ${(sim.presets || []).map(p => `<button class="btn sm" onclick="simSend('${esc(p.id)}')" title="${esc(p.desc)}">${esc(p.label)}</button>`).join("")}
-      </div>
-      <div style="display:flex;align-items:center;gap:6px">
-        <input type="text" id="simOadInput" style="width:92px;font-family:var(--mono)" placeholder="自定义OAD" value="${esc(S.simCustomOad)}">
-        <button class="btn sm primary" onclick="simSend('custom_get')">读 OAD</button>
-      </div>
-    </div>
-    <div class="sim-comm-split" id="simCommSplit">
-      <div class="sim-dissect" data-scroll-key="sim-dissect">${dissectHtml}</div>
-      <div class="split-v" title="拖动调整解剖区与流水区宽度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'simDissectW')" ondblclick="resetSplit('simDissectW')"></div>
-      <div class="sim-hist" data-scroll-key="sim-hist">
-        <div style="font-size:11.5px;font-weight:700;color:var(--text-dim);padding:2px 6px 6px">模拟收发与上报流水 (${(sim.history || []).length})</div>
-        ${(sim.history || []).length ? (sim.history || []).map((h, i) => `<div class="list-item ${trace && trace.id === h.id ? "selected" : ""}" onclick="simReplayHistory(${i})">
-          <div class="list-row1"><span class="item-name">[${esc(h.channel)}] ${esc(h.title)}</span><span class="badge ${h.dar === 0 ? "ok" : "fail"}">${h.protocol === "698-REPORT" ? "上报" : (h.dar === 0 ? "OK" : "DAR=" + h.dar)}</span></div>
-          <div class="item-sub">${esc(h.clock)} · ${esc(h.summary)}</div>
-        </div>`).join("") : `<div class="empty" style="padding:18px">暂无收发记录</div>`}
-      </div>
-    </div>
-  </div>`;
-
-  return topStrip + `<div class="sim-body-split" id="simBodySplit">${midHtml}<div class="split-h" title="拖动调整上下区域高度 · 双击恢复默认" onpointerdown="startSplitDrag(event,'simMidH')" ondblclick="resetSplit('simMidH')"></div>${bottomHtml}</div>`;
+  return leftPane
+    + `<div class="sash-v" title="拖动调整左侧栏宽度 · 双击重置" onpointerdown="startSplitDrag(event,'simLeftW')" ondblclick="resetSplit('simLeftW')"></div>`
+    + centerPane
+    + `<div class="sash-v" title="拖动调整右侧检查器宽度 · 双击重置" onpointerdown="startSplitDrag(event,'simRightW')" ondblclick="resetSplit('simRightW')"></div>`
+    + rightPane;
 }
 
 function shouldSkipFullRender() {
@@ -1647,12 +1816,11 @@ function renderMain(force = false) {
     scrollSnap[k] = {
       top: el.scrollTop,
       left: el.scrollLeft,
-      atBottom: (el.scrollHeight - el.scrollTop - el.clientHeight) < 28,
+      atBottom: (el.scrollHeight - el.scrollTop - el.clientHeight) < 24,
     };
   });
 
   const root = document.getElementById("mainRoot");
-  root.className = S.view === "sim" ? "main sim-layout" : "main";
   if (S.view === "plans") root.innerHTML = renderPlansView();
   else if (S.view === "apps") root.innerHTML = renderAppsView();
   else if (S.view === "sim") root.innerHTML = renderSimView();
@@ -1683,20 +1851,22 @@ function renderMain(force = false) {
     el.scrollTop = (autoStick && snap.atBottom) ? el.scrollHeight : snap.top;
     el.scrollLeft = snap.left;
   });
+  renderStatusBar();
 }
 
 const SPLIT_DEFAULTS = {
-  mainLeft: { css: "--main-left", unit: "px", val: 330, min: 220, max: 620, axis: "x" },
-  flowH: { css: "--flow-h", unit: "px", val: 172, min: 82, max: 460, axis: "y" },
-  logsLeft: { css: "--logs-left", unit: "px", val: 320, min: 200, max: 560, axis: "x" },
-  simMidH: { css: "--sim-mid-h", unit: "%", val: 53, min: 24, max: 78, axis: "y", parentId: "simBodySplit" },
-  simSvgW: { css: "--sim-svg-w", unit: "%", val: 61, min: 34, max: 80, axis: "x", parentId: "simMid" },
-  simDissectW: { css: "--sim-dissect-w", unit: "%", val: 68, min: 38, max: 85, axis: "x", parentId: "simCommSplit" },
+  mainLeft:  { css: "--main-left",   unit: "px", val: 248, min: 185, max: 480, axis: "x", dir: 1 },
+  stepRailW: { css: "--step-rail-w", unit: "px", val: 224, min: 150, max: 420, axis: "x", dir: 1 },
+  logsLeft:  { css: "--logs-left",   unit: "px", val: 280, min: 190, max: 520, axis: "x", dir: 1 },
+  simLeftW:  { css: "--sim-left-w",  unit: "px", val: 238, min: 175, max: 420, axis: "x", dir: 1 },
+  simRightW: { css: "--sim-right-w", unit: "px", val: 290, min: 220, max: 480, axis: "x", dir: -1 },
+  simMidH:   { css: "--sim-mid-h",   unit: "%",  val: 49,  min: 22,  max: 78,  axis: "y", dir: 1, parentId: "simCenterSplit" },
+  simHistH:  { css: "--sim-hist-h",  unit: "%",  val: 40,  min: 18,  max: 76,  axis: "y", dir: -1 },
 };
 
 function loadSavedSplits() {
   try {
-    const saved = JSON.parse(localStorage.getItem("arale_splits") || "{}");
+    const saved = JSON.parse(localStorage.getItem("arale_wb_splits") || "{}");
     for (const [k, def] of Object.entries(SPLIT_DEFAULTS)) {
       const v = Number(saved[k]);
       const use = Number.isFinite(v) ? Math.max(def.min, Math.min(def.max, v)) : def.val;
@@ -1707,9 +1877,9 @@ function loadSavedSplits() {
 
 function saveSplitVal(key, val) {
   try {
-    const saved = JSON.parse(localStorage.getItem("arale_splits") || "{}");
+    const saved = JSON.parse(localStorage.getItem("arale_wb_splits") || "{}");
     saved[key] = Math.round(val * 10) / 10;
-    localStorage.setItem("arale_splits", JSON.stringify(saved));
+    localStorage.setItem("arale_wb_splits", JSON.stringify(saved));
   } catch {}
 }
 
@@ -1718,7 +1888,7 @@ window.resetSplit = (key) => {
   if (!def) return;
   document.documentElement.style.setProperty(def.css, def.val + def.unit);
   saveSplitVal(key, def.val);
-  toast("已恢复默认分栏大小");
+  toast("已恢复默认分栏");
 };
 
 window.startSplitDrag = (ev, key) => {
@@ -1730,8 +1900,8 @@ window.startSplitDrag = (ev, key) => {
   if (!container) return;
   const rect = container.getBoundingClientRect();
   const startCoord = def.axis === "x" ? ev.clientX : ev.clientY;
-  const prevEl = handle.previousElementSibling;
-  const startSize = prevEl ? (def.axis === "x" ? prevEl.getBoundingClientRect().width : prevEl.getBoundingClientRect().height) : def.val;
+  const targetEl = def.dir === 1 ? handle.previousElementSibling : handle.nextElementSibling;
+  const startSize = targetEl ? (def.axis === "x" ? targetEl.getBoundingClientRect().width : targetEl.getBoundingClientRect().height) : def.val;
   let lastVal = def.val;
   let moved = false;
   handle.classList.add("active");
@@ -1739,7 +1909,7 @@ window.startSplitDrag = (ev, key) => {
 
   const onMove = (e) => {
     moved = true;
-    const delta = (def.axis === "x" ? e.clientX : e.clientY) - startCoord;
+    const delta = ((def.axis === "x" ? e.clientX : e.clientY) - startCoord) * def.dir;
     const rawPx = startSize + delta;
     if (def.unit === "%") {
       const total = Math.max(100, def.axis === "x" ? rect.width : rect.height);
@@ -1767,24 +1937,19 @@ window.setArgVal = (rel, flag, val) => {
   S.argValues[rel][flag] = val;
   const plan = findPlanByRel(rel);
   const el = document.getElementById("cmdPreview");
-  if (plan && el) {
-    const full = [plan.cmd_preview, ...buildPlanArgs(plan), S.extraRaw[rel] || ""].filter(Boolean).join(" ");
-    el.textContent = "$ " + full;
-  }
+  if (plan && el) el.textContent = "$ " + [plan.cmd_preview, ...buildPlanArgs(plan), S.extraRaw[rel] || ""].filter(Boolean).join(" ");
 };
 window.setExtraRaw = (rel, val) => {
   S.extraRaw[rel] = val;
   const plan = findPlanByRel(rel);
   const el = document.getElementById("cmdPreview");
-  if (plan && el) {
-    const full = [plan.cmd_preview, ...buildPlanArgs(plan), val].filter(Boolean).join(" ");
-    el.textContent = "$ " + full;
-  }
+  if (plan && el) el.textContent = "$ " + [plan.cmd_preview, ...buildPlanArgs(plan), val].filter(Boolean).join(" ");
 };
 window.clearPlanArgs = (rel) => { delete S.argValues[rel]; delete S.extraRaw[rel]; renderMain(true); };
 
 window.selectPlan = async (rel) => {
   S.selectedPlanRel = rel;
+  S.expandedStepIdx = -1;
   if (!S.sessions[rel] && (S.state?.session_keys || []).includes(rel)) {
     const res = await apiGet("/api/session?rel=" + encodeURIComponent(rel));
     if (res.session) S.sessions[rel] = res.session;
@@ -1802,21 +1967,13 @@ window.jumpToPlan = async (rel) => {
   renderTopbar();
   await selectPlan(rel);
 };
-
 window.jumpToApp = (name) => {
-  S.view = "apps";
-  S.appFilter = "全部";
-  S.appSearch = "";
-  S.selectedApp = name;
-  renderTopbar();
-  renderMain();
+  S.view = "apps"; S.appFilter = "全部"; S.appSearch = ""; S.selectedApp = name;
+  renderTopbar(); renderMain();
 };
-
 window.jumpToEngine = (eng) => {
-  S.view = "engines";
-  S.selectedEngineKey = "eng:" + eng;
-  renderTopbar();
-  renderMain();
+  S.view = "engines"; S.selectedEngineKey = "eng:" + eng;
+  renderTopbar(); renderMain();
 };
 
 window.startSelectedPlan = async () => {
@@ -1829,10 +1986,7 @@ window.startSelectedPlan = async () => {
     save_log: S.state.save_log,
     open_console: S.openConsole,
   });
-  if (!res.ok) {
-    toast(res.body.message || res.body.error || "启动失败", "err");
-    return;
-  }
+  if (!res.ok) { toast(res.body.message || res.body.error || "启动失败", "err"); return; }
   if (res.body.session) S.sessions[plan.rel_path] = res.body.session;
   S.rightTab = "monitor";
   S.argsOpen = false;
@@ -1853,10 +2007,7 @@ window.loadPlanLogs = async (rel, force = false) => {
 };
 
 window.openLogItem = async (relPath, ext) => {
-  if (ext === ".html") {
-    window.open("/api/log-file?path=" + encodeURIComponent(relPath), "_blank");
-    return;
-  }
+  if (ext === ".html") { window.open("/api/log-file?path=" + encodeURIComponent(relPath), "_blank"); return; }
   const res = await apiGet("/api/log-file?path=" + encodeURIComponent(relPath));
   if (res.error) { toast(res.error, "err"); return; }
   S.logPreview = res;
@@ -1864,26 +2015,29 @@ window.openLogItem = async (relPath, ext) => {
 };
 
 window.copyText = async (txt) => {
-  try {
-    await navigator.clipboard.writeText(txt || "");
-    toast("已复制到剪贴板", "ok");
-  } catch {
-    toast("复制失败", "err");
-  }
+  try { await navigator.clipboard.writeText(txt || ""); toast("已复制", "ok"); }
+  catch { toast("复制失败", "err"); }
 };
 
-window.copyFrame = (idx) => {
+function getFilteredFrames() {
   const sess = S.sessions[S.selectedPlanRel];
   const kw = S.dataSearch.trim().toLowerCase();
   let rows = sess?.frame_rows || [];
   if (kw) rows = rows.filter(r => `${r.direction} ${r.protocol} ${r.target} ${r.hex_str}`.toLowerCase().includes(kw));
-  if (rows[idx]) copyText(rows[idx].hex_str);
+  return rows;
+}
+window.copyFrame = (idx) => { const r = getFilteredFrames()[idx]; if (r) copyText(r.hex_str); };
+window.inspectFrameInSim = async (idx) => {
+  const r = getFilteredFrames()[idx];
+  if (!r) return;
+  S.view = "sim";
+  S.simBottomTab = "paste";
+  S.simPasteHex = r.hex_str;
+  renderTopbar();
+  if (!S.sim) S.sim = await apiGet("/api/sim/state");
+  await simRunPasteDissect();
 };
-
-window.copyOutput = () => {
-  const sess = S.sessions[S.selectedPlanRel];
-  if (sess) copyText((sess.output_lines || []).join("\n"));
-};
+window.copyOutput = () => { const sess = S.sessions[S.selectedPlanRel]; if (sess) copyText((sess.output_lines || []).join("\n")); };
 
 window.exportDataCsv = () => {
   const plan = findPlanByRel(S.selectedPlanRel);
@@ -1893,7 +2047,7 @@ window.exportDataCsv = () => {
   let suffix = "data";
   if (S.dataTab === "sheet") {
     const tables = sess?.tables || plan?.blueprint?.tables || [];
-    if (!tables.length) { toast("暂无可导出的实验数据表", "err"); return; }
+    if (!tables.length) { toast("暂无可导出的数据表", "err"); return; }
     const stLabels = { pending: "待采集", running: "采集中", ok: "已采集", warn: "告警", fail: "异常", unsupported: "表端不支持", na: "未配置/不需采" };
     suffix = "sheet";
     for (const tbl of tables) {
@@ -1907,11 +2061,9 @@ window.exportDataCsv = () => {
       lines.push("");
     }
   } else {
-    if (!sess || !(sess.data_rows || []).length) { toast("暂无可导出的表格数据", "err"); return; }
+    if (!sess || !(sess.data_rows || []).length) { toast("暂无可导出的明细数据", "err"); return; }
     lines.push("时刻,芯片,OAD,含义,数值结果,原始耗时");
-    for (const r of sess.data_rows) {
-      lines.push([r.clock, r.chip, r.oad, r.label, r.value, r.extra].map(q).join(","));
-    }
+    for (const r of sess.data_rows) lines.push([r.clock, r.chip, r.oad, r.label, r.value, r.extra].map(q).join(","));
   }
   const baseName = (sess?.plan_name || plan?.name || "arale").replace(/\.py$/i, "");
   const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
@@ -1919,14 +2071,14 @@ window.exportDataCsv = () => {
   a.href = URL.createObjectURL(blob);
   a.download = `${baseName}_${suffix}.csv`;
   a.click();
-  toast("已导出 CSV 文件", "ok");
+  toast("已导出 CSV", "ok");
 };
 
 window.openCapModal = () => {
   const cap = S.state?.capabilities;
   const body = document.getElementById("capModalBody");
   if (!cap) {
-    body.innerHTML = `<div class="empty">当前尚无探明结果（连通电表后会自动在后台探明）。</div>`;
+    body.innerHTML = `<div class="empty">当前尚无探明结果（连通电表后自动后台探明）。</div>`;
   } else {
     const rates = cap.rates || {};
     const freezes = Object.entries(cap.freezes || {});
@@ -1936,47 +2088,39 @@ window.openCapModal = () => {
     const mods = cap.modules || {};
     const dir = cap.object_directory || {};
     body.innerHTML = `
-      <div class="kv-grid">
-        <div class="kv-box"><div class="lbl">通信地址 / 串口</div><div class="val mono">${esc(cap.comm_address || "-")} · ${esc(cap.port || "-")}</div></div>
-        <div class="kv-box"><div class="lbl">管理芯 / 计量芯表钟</div><div class="val mono">${esc(cap.manage_clock || "-")} / ${cap.meter_chip_reachable ? esc(cap.meter_clock) : "不可达"}</div></div>
-        <div class="kv-box"><div class="lbl">费率与时区参数</div><div class="val mono">费率=${esc(rates.rate_count?.value ?? "-")} 时区=${esc(rates.zone_count?.value ?? "-")} 日表=${esc(rates.day_table_count?.value ?? "-")} 时段=${esc(rates.day_period_count?.value ?? "-")} 假日=${esc(rates.holiday_count?.value ?? "-")}</div></div>
-        <div class="kv-box"><div class="lbl">端口 / 模组 / 4400目录</div><div class="val mono">485=${ports.rs485?.supported ? ports.rs485.count : "不支持"} · 载波=${ports.plc?.supported ? ports.plc.count : "不支持"} · 模组=${mods.supported ? mods.count : "不支持"} · OI=${dir.supported ? dir.oi_count : "不支持"}</div></div>
-      </div>
-      <div class="sheet-section">
-        <div class="sheet-head"><span class="sheet-title">11 类冻结配置探明 (50xx0300)</span><span class="badge">耗时 ${esc(cap.elapsed)}s @ ${esc(cap.probed_at)}</span></div>
-        <table class="grid"><thead><tr><th style="width:90px">子类</th><th style="width:95px">名称</th><th style="width:95px">状态</th><th style="width:85px">对象数</th><th style="width:90px">最大深度</th><th>已配置 OAD 列表</th></tr></thead>
-        <tbody>${freezes.map(([code, f]) => `<tr class="${!f.supported || !f.count ? "row-muted" : ""}">
-          <td class="mono">${esc(code)}</td><td>${esc(f.name)}</td>
-          <td><span class="row-pill ${f.supported ? (f.count ? "ok" : "na") : "unsupported"}">${f.supported ? (f.count ? "已配置" : "未配置") : `不支持(DAR=${f.dar ?? "-"})`}</span></td>
-          <td class="mono">${esc(f.count)}</td><td class="mono">${esc(f.max_depth ?? "-")}</td>
-          <td class="mono" style="font-size:11.2px">${esc((f.oads || []).slice(0, 8).join(", "))}${(f.oads || []).length > 8 ? ` …共${f.oads.length}项` : ""}</td>
-        </tr>`).join("")}</tbody></table>
-      </div>
-      <div class="sheet-section">
-        <div class="sheet-head"><span class="sheet-title">核心事件支持度与蓝牙控制口对象</span></div>
-        <table class="grid"><thead><tr><th style="width:110px">OAD / OI</th><th style="width:140px">对象名称</th><th style="width:110px">探明状态</th><th>当前值 / 备注</th></tr></thead>
-        <tbody>
-          ${events.map(([oi, e]) => `<tr class="${!e.supported ? "row-muted" : ""}">
-            <td class="mono">${esc(oi)}</td><td>${esc(e.name)}事件</td>
-            <td><span class="row-pill ${e.supported ? "ok" : "unsupported"}">${e.supported ? "支持" : `不支持(DAR=${e.dar ?? "-"})`}</span></td>
-            <td class="mono">${e.supported ? `当前累计次数=${esc(e.count)}` : esc(e.error || "-")}</td>
-          </tr>`).join("")}
-          ${ble.map(([oad, b]) => `<tr class="${!b.supported ? "row-muted" : ""}">
-            <td class="mono">${esc(oad)}</td><td>蓝牙 ${esc(b.key)}</td>
-            <td><span class="row-pill ${b.supported ? "ok" : "unsupported"}">${b.supported ? "支持" : `不支持(DAR=${b.dar ?? "-"})`}</span></td>
-            <td class="mono">${b.supported ? esc(b.summary || "OK") : esc(b.error || "-")}</td>
-          </tr>`).join("")}
-        </tbody></table>
-      </div>
-    `;
+      <table class="kv-tbl">
+        <tr><td class="k">通信地址 / 串口</td><td class="mono">${esc(cap.comm_address || "-")} · ${esc(cap.port || "-")}</td></tr>
+        <tr><td class="k">管理芯 / 计量芯表钟</td><td class="mono">${esc(cap.manage_clock || "-")} / ${cap.meter_chip_reachable ? esc(cap.meter_clock) : "不可达"}</td></tr>
+        <tr><td class="k">费率与时区参数</td><td class="mono">费率=${esc(rates.rate_count?.value ?? "-")} 时区=${esc(rates.zone_count?.value ?? "-")} 日表=${esc(rates.day_table_count?.value ?? "-")} 时段=${esc(rates.day_period_count?.value ?? "-")} 假日=${esc(rates.holiday_count?.value ?? "-")}</td></tr>
+        <tr><td class="k">端口 / 模组 / 目录</td><td class="mono">485=${ports.rs485?.supported ? ports.rs485.count : "不支持"} · 载波=${ports.plc?.supported ? ports.plc.count : "不支持"} · 模组=${mods.supported ? mods.count : "不支持"} · OI=${dir.supported ? dir.oi_count : "不支持"}</td></tr>
+      </table>
+      <div class="sheet-hdr"><span class="sheet-title">11 类冻结配置探明 (50xx0300)</span><span class="sheet-stat">耗时 ${esc(cap.elapsed)}s @ ${esc(cap.probed_at)}</span></div>
+      <table class="grid"><thead><tr><th style="width:70px">子类</th><th style="width:86px">名称</th><th style="width:94px">状态</th><th style="width:66px">对象数</th><th style="width:74px">最大深度</th><th>已配置 OAD 列表</th></tr></thead>
+      <tbody>${freezes.map(([code, f]) => `<tr class="${!f.supported || !f.count ? "row-muted" : ""}">
+        <td class="mono">${esc(code)}</td><td>${esc(f.name)}</td>
+        <td><span class="st-tag ${f.supported ? (f.count ? "ok" : "na") : "unsupported"}">${f.supported ? (f.count ? "已配置" : "未配置") : `不支持(DAR=${f.dar ?? "-"})`}</span></td>
+        <td class="mono">${esc(f.count)}</td><td class="mono">${esc(f.max_depth ?? "-")}</td>
+        <td class="mono muted">${esc((f.oads || []).slice(0, 8).join(", "))}${(f.oads || []).length > 8 ? ` …共${f.oads.length}项` : ""}</td>
+      </tr>`).join("")}</tbody></table>
+      <div class="sheet-hdr"><span class="sheet-title">核心事件支持度与蓝牙控制口对象</span></div>
+      <table class="grid"><thead><tr><th style="width:96px">OAD / OI</th><th style="width:128px">对象名称</th><th style="width:104px">探明状态</th><th>当前值 / 备注</th></tr></thead>
+      <tbody>
+        ${events.map(([oi, ev]) => `<tr class="${!ev.supported ? "row-muted" : ""}">
+          <td class="mono">${esc(oi)}</td><td>${esc(ev.name)}事件</td>
+          <td><span class="st-tag ${ev.supported ? "ok" : "unsupported"}">${ev.supported ? "支持" : `不支持(DAR=${ev.dar ?? "-"})`}</span></td>
+          <td class="mono">${ev.supported ? `累计次数=${esc(ev.count)}` : esc(ev.error || "-")}</td>
+        </tr>`).join("")}
+        ${ble.map(([oad, b]) => `<tr class="${!b.supported ? "row-muted" : ""}">
+          <td class="mono">${esc(oad)}</td><td>蓝牙 ${esc(b.key)}</td>
+          <td><span class="st-tag ${b.supported ? "ok" : "unsupported"}">${b.supported ? "支持" : `不支持(DAR=${b.dar ?? "-"})`}</span></td>
+          <td class="mono">${b.supported ? esc(b.summary || "OK") : esc(b.error || "-")}</td>
+        </tr>`).join("")}
+      </tbody></table>`;
   }
   document.getElementById("capModal").classList.add("open");
 };
 window.closeCapModal = () => { document.getElementById("capModal").classList.remove("open"); };
-window.triggerDiscover = async () => {
-  const r = await apiPost("/api/discover");
-  toast(r.body.message || "开始探明", r.ok ? "ok" : "err");
-};
+window.triggerDiscover = async () => { const r = await apiPost("/api/discover"); toast(r.body.message || "开始探明", r.ok ? "ok" : "err"); };
 
 function simSyncSvgClasses() {
   const animSet = new Set(S.simAnimIdx >= 0 ? S.simAnimPath.slice(0, S.simAnimIdx + 1) : []);
@@ -2011,45 +2155,20 @@ function simAnimatePath(path, needsRender = true) {
   S.simAnimIdx = 0;
   if (needsRender) renderMain(true); else simSyncSvgClasses();
   S.simAnimTimer = setInterval(() => {
-    if (S.simAnimIdx < S.simAnimPath.length - 1) {
-      S.simAnimIdx += 1;
-      simSyncSvgClasses();
-    } else {
-      clearInterval(S.simAnimTimer);
-    }
+    if (S.simAnimIdx < S.simAnimPath.length - 1) { S.simAnimIdx += 1; simSyncSvgClasses(); }
+    else clearInterval(S.simAnimTimer);
   }, 240);
 }
 
-window.loadSimState = async () => {
-  S.sim = await apiGet("/api/sim/state");
-  if (S.view === "sim") renderMain(true);
-};
-window.simSelectNode = (id) => {
-  S.simSelectedNode = id;
-  S.simRightTab = "inspect";
-  renderMain(true);
-};
+window.loadSimState = async () => { S.sim = await apiGet("/api/sim/state"); if (S.view === "sim") renderMain(true); };
+window.simSelectNode = (id) => { S.simSelectedNode = id; S.simRightTab = "inspect"; renderMain(true); };
 window.simSwitchProto = async (pid) => {
   const r = await apiPost("/api/sim/reset", { proto_id: pid });
-  if (r.ok) {
-    S.sim = r.body.state;
-    S.simActiveTrace = null;
-    S.simSelectedSeg = null;
-    S.simAnimIdx = -1;
-    toast("已切换抽象原型", "ok");
-    renderMain(true);
-  }
+  if (r.ok) { S.sim = r.body.state; S.simActiveTrace = null; S.simSelectedSeg = null; S.simAnimIdx = -1; toast("已切换原型", "ok"); renderMain(true); }
 };
 window.simReset = async () => {
   const r = await apiPost("/api/sim/reset", { proto_id: S.sim?.proto_id || "single_chip" });
-  if (r.ok) {
-    S.sim = r.body.state;
-    S.simActiveTrace = null;
-    S.simSelectedSeg = null;
-    S.simAnimIdx = -1;
-    toast("虚拟电表已重置", "ok");
-    renderMain(true);
-  }
+  if (r.ok) { S.sim = r.body.state; S.simActiveTrace = null; S.simSelectedSeg = null; S.simAnimIdx = -1; toast("虚拟电表已重置", "ok"); renderMain(true); }
 };
 window.simUpdateEnv = async (patch) => {
   const prevLen = (S.sim?.history || []).length;
@@ -2059,69 +2178,44 @@ window.simUpdateEnv = async (patch) => {
     const notes = r.body.notes || [];
     if (notes.length) toast(notes.join(" · "), "ok");
     if ((S.sim.history || []).length > prevLen && S.sim.last_trace) {
-      S.simActiveTrace = S.sim.last_trace;
-      S.simSelectedSeg = null;
-      simAnimatePath(S.sim.last_trace.path);
-    } else {
-      renderMain(true);
-    }
+      S.simActiveTrace = S.sim.last_trace; S.simSelectedSeg = null; simAnimatePath(S.sim.last_trace.path);
+    } else renderMain(true);
   }
 };
 window.simStepLoop = async () => {
   const r = await apiPost("/api/sim/step-loop");
-  if (r.ok) {
-    S.sim = r.body.state;
-    S.simAnimIdx = -1;
-    renderMain(true);
-  }
+  if (r.ok) { S.sim = r.body.state; S.simAnimIdx = -1; renderMain(true); }
 };
 window.simToggleLoop = () => {
   S.simLoopPlaying = !S.simLoopPlaying;
   clearInterval(S.simLoopTimer);
   if (S.simLoopPlaying) {
     simStepLoop();
-    S.simLoopTimer = setInterval(() => {
-      if (S.view === "sim" && S.simLoopPlaying) simStepLoop();
-    }, 1700);
+    S.simLoopTimer = setInterval(() => { if (S.view === "sim" && S.simLoopPlaying) simStepLoop(); }, 1700);
   }
   renderMain(true);
 };
 window.simSend = async (cmdId) => {
   S.simBottomTab = "live";
-  const r = await apiPost("/api/sim/send", {
-    cmd_id: cmdId,
-    channel: S.simChannel,
-    custom_oad: S.simCustomOad,
-  });
-  if (r.ok) {
-    S.sim = r.body.state;
-    S.simActiveTrace = r.body.item;
-    S.simSelectedSeg = null;
-    simAnimatePath(r.body.item.path);
-  }
+  const r = await apiPost("/api/sim/send", { cmd_id: cmdId, channel: S.simChannel, custom_oad: S.simCustomOad });
+  if (r.ok) { S.sim = r.body.state; S.simActiveTrace = r.body.item; S.simSelectedSeg = null; simAnimatePath(r.body.item.path); }
 };
 window.simReplayHistory = (idx) => {
   const item = (S.sim?.history || [])[idx];
   if (!item) return;
-  S.simBottomTab = "live";
-  S.simActiveTrace = item;
-  S.simSelectedSeg = null;
-  simAnimatePath(item.path);
+  S.simBottomTab = "live"; S.simActiveTrace = item; S.simSelectedSeg = null; simAnimatePath(item.path);
 };
 window.simPickSeg = (sid, idx, prefix) => {
   let list = [];
-  if (prefix === "paste") {
-    list = S.simPasteRes?.segments || [];
-  } else {
+  if (prefix === "paste") list = S.simPasteRes?.segments || [];
+  else {
     const trace = S.simActiveTrace || S.sim?.last_trace;
     list = (prefix === "tx" ? trace?.tx_dissect?.segments : trace?.rx_dissect?.segments) || [];
   }
   const seg = list[idx];
   if (!seg) return;
   S.simSelectedSeg = { id: sid, ...seg };
-  document.querySelectorAll(".seg-chip[data-sid]").forEach(el => {
-    el.classList.toggle("active", el.getAttribute("data-sid") === sid);
-  });
+  document.querySelectorAll(".seg-chip[data-sid]").forEach(el => el.classList.toggle("active", el.getAttribute("data-sid") === sid));
   const box = document.getElementById("segExplainBox");
   if (box) {
     box.style.display = "block";
@@ -2130,9 +2224,7 @@ window.simPickSeg = (sid, idx, prefix) => {
 };
 window.simRunPasteDissect = async () => {
   const r = await apiPost("/api/sim/dissect", { hex: S.simPasteHex });
-  S.simPasteRes = r.body;
-  S.simSelectedSeg = null;
-  renderMain(true);
+  S.simPasteRes = r.body; S.simSelectedSeg = null; renderMain(true);
 };
 window.simFillPasteSample = () => {
   const tr = S.simActiveTrace || S.sim?.last_trace;
@@ -2140,31 +2232,19 @@ window.simFillPasteSample = () => {
   simRunPasteDissect();
 };
 window.simStartScenario = (sid) => {
-  clearInterval(S.simScenarioTimer);
-  S.simScenarioId = sid;
-  S.simScenarioIdx = 0;
+  clearInterval(S.simScenarioTimer); S.simScenarioId = sid; S.simScenarioIdx = 0;
   if (!sid) { renderMain(true); return; }
   simGoScenario(0);
 };
 window.simGoScenario = async (idx) => {
   if (!S.simScenarioId) return;
-  S.simScenarioIdx = idx;
-  S.simBottomTab = "live";
+  S.simScenarioIdx = idx; S.simBottomTab = "live";
   const r = await apiPost("/api/sim/scenario", { scenario_id: S.simScenarioId, step_index: idx });
   if (!r.ok) { toast(r.body.error || "剧本步骤失败", "err"); return; }
   S.sim = r.body.state;
-  if (r.body.step?.focus) {
-    S.simSelectedNode = r.body.step.focus;
-    S.simRightTab = "inspect";
-  }
-  if (r.body.item) {
-    S.simActiveTrace = r.body.item;
-    S.simSelectedSeg = null;
-    simAnimatePath(r.body.item.path);
-  } else {
-    S.simAnimIdx = -1;
-    renderMain(true);
-  }
+  if (r.body.step?.focus) { S.simSelectedNode = r.body.step.focus; S.simRightTab = "inspect"; }
+  if (r.body.item) { S.simActiveTrace = r.body.item; S.simSelectedSeg = null; simAnimatePath(r.body.item.path); }
+  else { S.simAnimIdx = -1; renderMain(true); }
 };
 window.simAutoScenario = () => {
   clearInterval(S.simScenarioTimer);
@@ -2174,21 +2254,13 @@ window.simAutoScenario = () => {
   simGoScenario(cur);
   S.simScenarioTimer = setInterval(() => {
     cur += 1;
-    if (cur >= sc.steps.length || S.view !== "sim" || !S.simScenarioId) {
-      clearInterval(S.simScenarioTimer);
-      return;
-    }
+    if (cur >= sc.steps.length || S.view !== "sim" || !S.simScenarioId) { clearInterval(S.simScenarioTimer); return; }
     simGoScenario(cur);
   }, 2600);
 };
-window.simExitScenario = () => {
-  clearInterval(S.simScenarioTimer);
-  S.simScenarioId = "";
-  S.simScenarioIdx = 0;
-  renderMain(true);
-};
+window.simExitScenario = () => { clearInterval(S.simScenarioTimer); S.simScenarioId = ""; S.simScenarioIdx = 0; renderMain(true); };
 
-document.querySelectorAll(".nav-btn").forEach(b => {
+document.querySelectorAll(".act-btn[data-view]").forEach(b => {
   b.addEventListener("click", () => {
     S.view = b.dataset.view;
     renderTopbar();
@@ -2202,7 +2274,7 @@ document.getElementById("themeBtn").addEventListener("click", () => {
 });
 document.getElementById("saveLogCheck").addEventListener("change", async (e) => {
   await apiPost("/api/settings", { save_log: e.target.checked });
-  toast(e.target.checked ? "已开启日志落盘" : "已关闭日志落盘（仅界面展示）");
+  toast(e.target.checked ? "已开启日志落盘" : "已关闭日志落盘");
 });
 document.getElementById("modelSelect").addEventListener("change", async (e) => {
   await apiPost("/api/settings", { active_model: e.target.value });
@@ -2213,9 +2285,7 @@ document.getElementById("probeBtn").addEventListener("click", async () => {
   toast(r.body.message || "开始检测", r.ok ? "" : "err");
 });
 document.getElementById("rescanBtn").addEventListener("click", async () => {
-  await apiPost("/api/rescan");
-  S.logsCache = {};
-  toast("已重新扫描工作区", "ok");
+  await apiPost("/api/rescan"); S.logsCache = {}; toast("已重新扫描工作区", "ok");
 });
 
 async function refreshSelectedSessionIfNeeded(prevActiveRel) {
@@ -2238,9 +2308,7 @@ async function boot() {
   es.addEventListener("update", async (ev) => {
     const payload = JSON.parse(ev.data);
     S.state = payload.state;
-    if (payload.active_session) {
-      S.sessions[payload.active_session.plan_rel] = payload.active_session;
-    }
+    if (payload.active_session) S.sessions[payload.active_session.plan_rel] = payload.active_session;
     await refreshSelectedSessionIfNeeded(lastActiveRel);
     lastActiveRel = S.state.active_run?.plan_rel || null;
     renderTopbar();
@@ -2248,9 +2316,7 @@ async function boot() {
   });
 
   setInterval(() => { fetch("/api/heartbeat", { method: "POST" }).catch(() => {}); }, 3000);
-  window.addEventListener("pagehide", () => {
-    try { navigator.sendBeacon("/api/closing", "{}"); } catch {}
-  });
+  window.addEventListener("pagehide", () => { try { navigator.sendBeacon("/api/closing", "{}"); } catch {} });
 }
 
 boot();
