@@ -2169,34 +2169,40 @@ class AraleController:
         t.start()
         return True
 
-    def trigger_conn_check(self) -> bool:
+    def trigger_conn_check(self, *, silent: bool = False) -> bool:
         with self._lock:
             if self.has_active_run():
                 return False
             if self._conn_thread is not None and self._conn_thread.is_alive():
                 return True
             m_name = self.active_model
-            self.conn = ConnStatus(
-                state="checking",
-                ports=list(self.conn.ports),
-                detail="正在检测串口与电表应答...",
-                checked_at=self.conn.checked_at,
-                seq=self.conn.seq + 1,
-            )
-            self._bump()
+            if not silent:
+                self.conn = ConnStatus(
+                    state="checking",
+                    ports=list(self.conn.ports),
+                    detail="正在检测串口与电表应答...",
+                    checked_at=self.conn.checked_at,
+                    seq=self.conn.seq + 1,
+                )
+                self._bump()
 
         def worker() -> None:
-            self.cancel_cap_probe()
+            if not silent:
+                self.cancel_cap_probe()
             res = probe_connection_once(m_name)
             should_discover = False
             with self._lock:
+                if self.has_active_run():
+                    return
                 res.seq = self.conn.seq + 1
+                prev_state = self.conn.state
                 self.conn = res
                 if res.state == "ok" and res.port:
-                    self.capabilities = None
-                    self.cap_state = "probing"
-                    self.cap_detail = f"已连通 {res.port}，即将探明实表能力..."
-                    should_discover = not self.has_active_run()
+                    if prev_state != "ok" or not self.capabilities:
+                        self.capabilities = None
+                        self.cap_state = "probing"
+                        self.cap_detail = f"已连通 {res.port}，即将探明实表能力..."
+                        should_discover = not self.has_active_run()
                 else:
                     self.capabilities = None
                     self.cap_state = "idle"
@@ -2432,6 +2438,7 @@ class AraleController:
 
     def _monitor_loop(self) -> None:
         last_port_poll = time.monotonic()
+        last_retry_probe = time.monotonic()
         while not self._stop_evt.is_set():
             finished: Optional[LiveRunSession] = None
             with self._lock:
@@ -2457,6 +2464,7 @@ class AraleController:
                 self.catalog = scan_workspace()
                 self._last_ports = list_com_devices()
                 last_port_poll = time.monotonic()
+                last_retry_probe = last_port_poll
                 self.trigger_conn_check()
                 self._bump()
             else:
@@ -2466,7 +2474,11 @@ class AraleController:
                     cur_ports = list_com_devices()
                     if cur_ports != self._last_ports:
                         self._last_ports = cur_ports
-                        self.trigger_conn_check()
+                        last_retry_probe = now
+                        self.trigger_conn_check(silent=False)
+                    elif self.conn.state == "fail" and cur_ports and now - last_retry_probe >= 5.0:
+                        last_retry_probe = now
+                        self.trigger_conn_check(silent=True)  # 485常插时自动轮询上电/接表
             time.sleep(0.25)
 
     def state_dict(self) -> Dict[str, Any]:

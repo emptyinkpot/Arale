@@ -648,6 +648,10 @@ html[data-theme="dark"] .lcd-f.warn { color: #fca5a5; }
   </div>
   <div class="top-c">
     <div id="connPill" class="readout-bar"></div>
+    <button id="probeBtn" class="btn xs" data-tip="立即手动扫描串口并探测管理芯表钟">
+      <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      <span>探测串口</span>
+    </button>
     <div id="capPill" class="chip-st click" style="display:none" data-tip="点击打开实表只读能力总览"></div>
   </div>
   <div class="top-r">
@@ -656,9 +660,6 @@ html[data-theme="dark"] .lcd-f.warn { color: #fca5a5; }
     <button id="cmdBtn" class="btn xs ghost" data-tip="全局命令面板：检索方案/模块/仿真指令与动作" data-kbd="Ctrl+K">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <span class="kbd">Ctrl+K</span>
-    </button>
-    <button id="probeBtn" class="btn xs icon ghost" data-tip="重新探测串口与管理芯表钟">
-      <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
     </button>
     <label class="chk" data-tip="时间戳命名自动落盘不覆盖历史文件；取消则设 RUNLOG_NO_FILE=1">
       <input type="checkbox" id="saveLogCheck" checked>
@@ -973,10 +974,10 @@ function renderTopbar() {
   const txrxTxt = act ? `${act.tx_count}/${act.rx_count}` : "0/0";
   const elTxt = act ? `${Number(act.elapsed).toFixed(1)}s` : "0.0s";
 
-  pill.onclick = (act && act.state === "running") ? () => jumpToPlan(act.plan_rel) : null;
-  pill.style.cursor = (act && act.state === "running") ? "pointer" : "default";
+  pill.onclick = (act && act.state === "running") ? () => jumpToPlan(act.plan_rel) : (!isBusy ? triggerManualProbe : null);
+  pill.style.cursor = (act && act.state === "running") || !isBusy ? "pointer" : "default";
   pill.innerHTML = `
-    <span class="rd-cell ${comCls}" style="min-width:74px" data-tip="${esc(c.detail || comTxt)}"><span class="dot ${isBusy || c.state === "checking" ? "pulse" : ""}"></span><span class="rd-v">${esc(comTxt)}</span></span>
+    <span class="rd-cell ${comCls}" style="min-width:78px" data-tip="${esc((c.detail || comTxt) + (!isBusy ? " · 点击立即重测" : ""))}"><span class="dot ${isBusy || c.state === "checking" ? "pulse" : ""}"></span><span class="rd-v">${esc(comTxt)}</span></span>
     <span class="rd-cell" style="min-width:146px" data-tip="管理芯实时表钟（每秒校准递增）"><span class="rd-k">RTC</span><span class="rd-v" id="topLiveClock">${esc(getLiveClockStr())}</span></span>
     <span class="rd-cell ${facCls}" style="min-width:70px" data-tip="电表厂内编程门禁状态"><span class="rd-k">门禁</span><span class="rd-v">${facVal}</span></span>
     <span class="rd-cell ${isBusy ? "warn" : ""}" style="min-width:86px" data-tip="当前会话收发帧数 TX/RX"><span class="rd-k">帧</span><span class="rd-v">${txrxTxt}</span></span>
@@ -1538,13 +1539,20 @@ function renderMeterNameplate() {
   const capTxt = S.state?.cap_state === "ok" ? (S.state.cap_detail || "已探明")
     : (S.state?.cap_state === "probing" ? "探明中..." : (S.state?.cap_state === "fail" ? "探明失败" : "待连通"));
   const mClk = cap ? (cap.meter_chip_reachable ? (cap.meter_clock || "-").slice(5) : "不可达") : "-";
+  const portHint = c.state === "ok" ? `${c.port} · ${chips}` : (c.ports?.length ? `见口:${c.ports.map(p => p.split("(")[0]).join(",")} (未应答)` : "无串口设备");
   return `<div class="nameplate-pane">
-    <div class="pane-bar"><span class="pane-title">被测表铭牌 / 工况</span><span class="dot ${c.state === "ok" ? "ok" : (c.state === "checking" ? "run pulse" : "fail")}"></span></div>
+    <div class="pane-bar">
+      <span class="pane-title">被测表铭牌 / 工况</span>
+      <div style="display:flex;align-items:center;gap:4px">
+        <button class="btn xs ghost" onclick="triggerManualProbe()" data-tip="手动探测串口与管理芯表钟">探测</button>
+        <span class="dot ${c.state === "ok" ? "ok" : (c.state === "checking" ? "run pulse" : "fail")}"></span>
+      </div>
+    </div>
     <div class="pane-scroll" data-scroll-key="nameplate">
       <table class="kv-tbl">
         <tr><td class="k" style="width:68px">型号/MCU</td><td class="mono">${esc(m ? `${m.name} · ${m.mcu}` : "-")}</td></tr>
         <tr><td class="k" style="width:68px">通信地址</td><td class="mono" ondblclick="copyCell(this)">${esc(cap?.comm_address || m?.table_addr || "-")}</td></tr>
-        <tr><td class="k" style="width:68px">串口/AF</td><td class="mono">${esc(c.port || "OFFLINE")} · ${esc(chips)}</td></tr>
+        <tr data-tip="${esc(c.detail || "")}"><td class="k" style="width:68px">串口状态</td><td class="mono" style="color:${c.state === "ok" ? "var(--green)" : (c.state === "checking" ? "var(--amber)" : "var(--red)")}">${esc(portHint)}</td></tr>
         <tr><td class="k" style="width:68px">双芯表钟</td><td class="mono"><span id="npLiveClock">${esc(getLiveClockStr().slice(5))}</span> / <span style="color:${mClk === "不可达" ? "var(--red)" : "inherit"}">${esc(mClk)}</span></td></tr>
         <tr><td class="k" style="width:68px">能力画像</td><td class="mono" style="color:${S.state?.cap_state === "fail" ? "var(--red)" : "var(--text-sub)"}">${esc(capTxt)}</td></tr>
         <tr><td class="k" style="width:68px">门禁/存盘</td><td class="mono">${act && act.in_factory != null ? (act.in_factory ? "厂内开" : "厂内关") : "待检"} · ${S.state?.save_log ? "自动存" : "不落盘"}</td></tr>
@@ -2887,7 +2895,11 @@ document.getElementById("cmdBtn").addEventListener("click", openCmdPalette);
 document.getElementById("themeBtn").addEventListener("click", () => applyTheme((document.documentElement.getAttribute("data-theme") || "light") === "light" ? "dark" : "light"));
 document.getElementById("saveLogCheck").addEventListener("change", async (e) => { await apiPost("/api/settings", { save_log: e.target.checked }); toast(e.target.checked ? "LOG ON" : "LOG OFF"); });
 document.getElementById("modelSelect").addEventListener("change", async (e) => { await apiPost("/api/settings", { active_model: e.target.value }); toast("MODEL: " + e.target.value); });
-document.getElementById("probeBtn").addEventListener("click", async () => { const r = await apiPost("/api/probe"); toast(r.body.message || "PROBING", r.ok ? "" : "err"); });
+window.triggerManualProbe = async () => {
+  const r = await apiPost("/api/probe");
+  toast(r.body.message || "正在探测串口...", r.ok ? "" : "err");
+};
+document.getElementById("probeBtn").addEventListener("click", triggerManualProbe);
 document.getElementById("rescanBtn").addEventListener("click", async () => { await apiPost("/api/rescan"); S.logsCache = {}; toast("RESCANNED", "ok"); });
 
 async function refreshSelectedSessionIfNeeded(prevActiveRel) {
