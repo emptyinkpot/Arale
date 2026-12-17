@@ -712,6 +712,7 @@ const S = {
   simRightTab: "panel",
   simChannel: "CH485",
   simCustomOad: "40010200",
+  simCustomOp: "GET",
   simActiveTrace: null,
   simSelectedSeg: null,
   simAnimPath: [],
@@ -1690,11 +1691,12 @@ function renderSimSvg(sim) {
     const e = sim.env;
     if (n.id === "metering") liveMini = `${e.voltage_v.toFixed(0)}V ${e.current_a.toFixed(1)}A ${e.forward_total.toFixed(2)}kWh`;
     else if (n.id === "temp_adc") liveMini = `${e.term_temp_c.toFixed(1)}℃ ${e.overtemp_active ? "ALARM" : "OK"}`;
-    else if (n.id === "relay_lcd") liveMini = `${e.relay_closed ? "合闸" : "拉闸"} · ${e.cover_open ? "开盖" : "闭盖"}`;
+    else if (n.id === "relay_lcd") liveMini = `${e.relay_closed ? "合闸" : "拉闸"}${e.keep_power ? "[保电]" : ""} · ${e.cover_open ? "开盖" : "闭盖"}`;
     else if (n.id === "clock_rate") liveMini = `${e.clock.slice(11)} T${e.rate_no}(${e.rate_name})`;
-    else if (n.id === "esam") liveMini = `FAC=${e.in_factory ? 1 : 0} ESAM=${e.esam_authed ? 1 : 0}`;
+    else if (n.id === "esam") liveMini = `FAC=${e.in_factory ? 1 : 0} ESAM=${e.esam_authed ? 1 : 0} CONN=${e.app_connected ? 1 : 0}`;
+    else if (n.id === "comm_bus") liveMini = `${e.link_logged_in ? "LINK" : "IDLE"} · ${e.app_connected ? "CONN" : "NO-CONN"} · TX${sim.counters?.tx || 0}`;
     else if (n.id === "freeze_mgr") liveMini = `5004#${sim.freezes?.["5004"]?.[0]?.seq ?? 0} 500C#${sim.freezes?.["500C"]?.[0]?.seq ?? 0}`;
-    else if (n.id === "event_mgr") liveMini = `3032:${(sim.events?.["3032"] || []).length} 3087:${e.green_codes}`;
+    else if (n.id === "event_mgr") liveMini = `3032:${(sim.events?.["3032"] || []).length} 待报:${e.pending_reports || 0}`;
     return `<g data-node-id="${esc(n.id)}" class="${cls.join(" ")}" onclick="simSelectNode('${esc(n.id)}')">
       <rect class="node-bg" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" />
       <rect x="${n.x}" y="${n.y}" width="3" height="${n.h}" fill="${nodeBarColor(n.y)}" />
@@ -1717,20 +1719,21 @@ function renderSimSvg(sim) {
 }
 
 function groupSimPresets(presets) {
-  const buckets = [
-    { key: "sim:0501", title: "05-01 GET NORMAL", items: [] },
-    { key: "sim:0502", title: "05-02 / 05-03 LIST & RECORD", items: [] },
-    { key: "sim:sec",  title: "10 SECURITY / 06-07 CTRL", items: [] },
-    { key: "sim:645",  title: "645-07 / OTHER", items: [] },
+  const order = [
+    ["sess", "01/02/03 链路与应用连接"],
+    ["get",  "05 01~05 读取与分帧"],
+    ["set",  "06 01~03 设置与写后读"],
+    ["act",  "07 01~03 动作与控制"],
+    ["rpt",  "08/88 上报 · 09 代理"],
+    ["sec",  "10/90 安全壳 · EE 异常"],
+    ["p645", "645-07 同口兼容"],
   ];
+  const map = Object.fromEntries(order.map(([k, title]) => [k, { key: `sim:${k}`, title, items: [] }]));
   for (const p of presets || []) {
-    const s = `${p.id} ${p.label}`;
-    if (/645/.test(s)) buckets[3].items.push(p);
-    else if (/normal_list|record|05 02|05 03|组合|记录|冻结/.test(s)) buckets[1].items.push(p);
-    else if (/security|relay|clock|set|action|安全|拉闸|合闸|校时|清零/.test(s)) buckets[2].items.push(p);
-    else buckets[0].items.push(p);
+    const g = p.group && map[p.group] ? p.group : "get";
+    map[g].items.push(p);
   }
-  return buckets.filter(b => b.items.length);
+  return order.map(([k]) => map[k]).filter(b => b.items.length);
 }
 
 function renderSimView() {
@@ -1759,8 +1762,11 @@ function renderSimView() {
           </select>
         </div>
         <div class="flat-search">
-          <input type="text" id="simOadInput" class="mono" placeholder="OAD (40010200)" value="${esc(S.simCustomOad)}">
-          <button class="btn xs primary" onclick="simSend('custom_get')" data-tip="按自定义 OAD 组 698 GET 帧并发送">GET</button>
+          <select style="height:19px;font-size:10.4px;padding:0 3px;width:54px;flex-shrink:0" onchange="S.simCustomOp=this.value" data-tip="选择自定义 698 服务类型">
+            ${[["GET","05读"],["SET","06写"],["ACTION","07动"],["SECURITY","10安"]].map(([k, l]) => `<option value="${k}" ${S.simCustomOp === k ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+          <input type="text" id="simOadInput" class="mono" placeholder="OAD/OMD" value="${esc(S.simCustomOad)}">
+          <button class="btn xs primary" onclick="simSend('custom_get')" data-tip="按所选服务与 OAD 组帧发送">发</button>
         </div>
         <div class="pane-scroll" data-scroll-key="sim-cmd">
           ${presetGroups.map(g => {
@@ -1863,6 +1869,8 @@ function renderSimView() {
           <div class="lcd-bezel">
             <div class="lcd-flags">
               <span class="lcd-f ${fl.relay_off ? "warn" : "on"}">${fl.relay_off ? "拉闸" : "合闸"}</span>
+              <span class="lcd-f ${fl.keep ? "on" : ""}">保电</span>
+              <span class="lcd-f ${fl.conn ? "on" : ""}">CONN</span>
               <span class="lcd-f ${fl.factory ? "on" : ""}">FAC</span>
               <span class="lcd-f ${fl.esam ? "on" : ""}">ESAM</span>
               <span class="lcd-f ${fl.overtemp ? "warn" : ""}">超温</span>
@@ -1894,9 +1902,10 @@ function renderSimView() {
         </div>
         <div class="insp-sec">
           <div class="insp-h">SWITCHES</div>
-          <div style="display:flex;flex-wrap:wrap;gap:10px">
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
             <label class="chk"><input type="checkbox" ${e.in_factory ? "checked" : ""} onchange="simUpdateEnv({in_factory:this.checked})"><span>厂内</span></label>
             <label class="chk"><input type="checkbox" ${e.esam_authed ? "checked" : ""} onchange="simUpdateEnv({esam_authed:this.checked})"><span>ESAM</span></label>
+            <label class="chk"><input type="checkbox" ${e.keep_power ? "checked" : ""} onchange="simUpdateEnv({keep_power:this.checked})"><span>保电</span></label>
             <label class="chk"><input type="checkbox" ${e.cover_open ? "checked" : ""} onchange="simUpdateEnv({cover_open:this.checked})"><span>开盖</span></label>
           </div>
         </div>
@@ -1905,7 +1914,7 @@ function renderSimView() {
           <table class="kv-tbl">
             <tr><td class="k" style="width:70px">RTC</td><td class="mono">${esc(e.clock)}</td></tr>
             <tr><td class="k" style="width:70px">kWh/费率</td><td class="mono">${e.forward_total.toFixed(3)} · T${e.rate_no}(${esc(e.rate_name)})</td></tr>
-            <tr><td class="k" style="width:70px">P / PF</td><td class="mono">${e.power_w.toFixed(1)}W (${e.pf.toFixed(2)})</td></tr>
+            <tr><td class="k" style="width:70px">会话/上报</td><td class="mono">${e.app_connected ? "CONN" : "IDLE"} · 待报 ${e.pending_reports || 0} · 门限 ${e.temp_limit_h}/${e.temp_limit_l}℃</td></tr>
           </table>
         </div>
       </div>`;
@@ -2346,7 +2355,7 @@ window.simToggleLoop = () => {
 };
 window.simSend = async (cmdId) => {
   S.simBottomTab = "live"; S.bottomOpen = true;
-  const r = await apiPost("/api/sim/send", { cmd_id: cmdId, channel: S.simChannel, custom_oad: S.simCustomOad });
+  const r = await apiPost("/api/sim/send", { cmd_id: cmdId, channel: S.simChannel, custom_oad: S.simCustomOad, custom_op: S.simCustomOp });
   if (r.ok && r.body.item) { S.sim = r.body.state; S.simActiveTrace = r.body.item; S.simSelectedSeg = null; simAnimatePath(r.body.item.path); }
   else toast(r.body?.error || `SEND ERR (${r.status})`, "err");
 };

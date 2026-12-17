@@ -301,7 +301,8 @@ class AraleGuiHandler(BaseHTTPRequestHandler):
                     cmd_id = str(body.get("cmd_id") or "get_energy")
                     channel = str(body.get("channel") or "CH485")
                     custom_oad = str(body.get("custom_oad") or "")
-                    res = srv.sim.send_command(cmd_id, channel=channel, custom_oad=custom_oad)
+                    custom_op = str(body.get("custom_op") or "GET")
+                    res = srv.sim.send_command(cmd_id, channel=channel, custom_oad=custom_oad, custom_op=custom_op)
                     self._send_json({"ok": True, **res})
                     return
                 if path == "/api/sim/dissect":
