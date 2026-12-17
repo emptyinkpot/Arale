@@ -1951,6 +1951,11 @@ class AraleController:
         self.active_run: Optional[LiveRunSession] = None
         self.sessions: Dict[str, LiveRunSession] = {}
         self.last_runs: Dict[str, Dict[str, Any]] = {}
+        self.verdicts: List[Dict[str, Any]] = []  # 本次会话整表结论总表
+        self.batch_state: Optional[Dict[str, Any]] = None  # 批跑/循环队列状态
+        self._batch_cancel = threading.Event()
+        self._batch_thread: Optional[threading.Thread] = None
+        self._verdict_seq = 0
         self.version = 0
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
@@ -1979,7 +1984,58 @@ class AraleController:
 
     def has_active_run(self) -> bool:
         with self._lock:
-            return self.active_run is not None and self.active_run.is_running
+            return (self.active_run is not None and self.active_run.is_running) or bool(self.batch_state and self.batch_state.get("running"))
+
+    def _is_proc_running_locked(self) -> bool:
+        return self.active_run is not None and self.active_run.is_running
+
+    def _record_verdict_locked(self, sess: LiveRunSession, loop_no: int = 1) -> Dict[str, Any]:
+        sd = sess.to_dict()
+        tables = sd.get("tables") or []
+        app_rows = sum(int(t.get("applicable_rows", len(t.get("rows") or []))) for t in tables)
+        filled_rows = sum(int(t.get("filled_rows", 0)) for t in tables)
+        fail_rows = sum(1 for t in tables for r in (t.get("rows") or []) if r.get("status") == "fail")
+        warn_rows = sum(1 for t in tables for r in (t.get("rows") or []) if r.get("status") == "warn")
+        rc = sd.get("returncode") if sd.get("returncode") is not None else -1
+        state = str(sd.get("state") or "fail")
+        if state == "stopped":
+            verdict = "已终止"
+        elif state == "ok" and rc == 0 and fail_rows == 0 and not sd.get("error_msg"):
+            verdict = "合格"
+        else:
+            verdict = "不合格"
+        self._verdict_seq += 1
+        rec = {
+            "id": self._verdict_seq,
+            "rel_path": sess.plan.rel_path,
+            "name": sess.plan.name,
+            "title": sess.plan.title,
+            "loop_no": loop_no,
+            "state": state,
+            "rc": rc,
+            "elapsed": round(float(sd.get("elapsed") or 0.0), 1),
+            "step_done": int(sd.get("step_done") or 0),
+            "step_total": int(sd.get("step_total") or 0),
+            "filled_rows": filled_rows,
+            "applicable_rows": app_rows,
+            "fail_rows": fail_rows,
+            "warn_rows": warn_rows,
+            "tx_count": int(sd.get("tx_count") or 0),
+            "rx_count": int(sd.get("rx_count") or 0),
+            "verdict": verdict,
+            "error_msg": str(sd.get("error_msg") or ""),
+            "ts": datetime.now().strftime("%H:%M:%S"),
+            "log_path": str(sd.get("log_path") or ""),
+        }
+        self.verdicts.insert(0, rec)
+        if len(self.verdicts) > 200:
+            self.verdicts = self.verdicts[:200]
+        return rec
+
+    def clear_verdicts(self) -> None:
+        with self._lock:
+            self.verdicts.clear()
+            self._bump()
 
     def find_plan(self, rel_path: str) -> Optional[PlanInfo]:
         with self._lock:
@@ -2166,9 +2222,11 @@ class AraleController:
         extra_args: Optional[List[str]] = None,
         save_log: Optional[bool] = None,
         open_console: bool = False,
+        _from_batch: bool = False,
     ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
         with self._lock:
-            if self.has_active_run():
+            busy = self._is_proc_running_locked() if _from_batch else self.has_active_run()
+            if busy:
                 return False, "当前已有测试占用串口，请先等待或终止当前测试", None
             plan = self.find_plan(rel_path)
             if plan is None:
@@ -2177,7 +2235,8 @@ class AraleController:
         self.cancel_cap_probe()
         self.wait_conn_check()
         with self._lock:
-            if self.has_active_run():
+            busy = self._is_proc_running_locked() if _from_batch else self.has_active_run()
+            if busy:
                 return False, "当前已有测试占用串口，请先等待或终止当前测试", None
             cmd = plan.cmd + list(extra_args or [])
             sess = LiveRunSession(
@@ -2195,30 +2254,189 @@ class AraleController:
             self._bump()
             return True, f"已启动 {plan.name}", sess.to_dict()
 
+    def start_batch(
+        self,
+        items: List[Dict[str, Any]],
+        *,
+        loops: int = 1,
+        interval_sec: float = 2.0,
+        stop_on_fail: bool = False,
+        save_log: Optional[bool] = None,
+        open_console: bool = False,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        loops = max(1, min(999, int(loops or 1)))
+        interval_sec = max(0.0, min(600.0, float(interval_sec or 0.0)))
+        expanded: List[Dict[str, Any]] = []
+        with self._lock:
+            if self.has_active_run():
+                return False, "当前已有测试占用串口，请先等待或终止当前测试", None
+            for lp in range(1, loops + 1):
+                for it in items:
+                    rel = str(it.get("rel_path") or "")
+                    plan = self.find_plan(rel)
+                    if plan is None:
+                        continue
+                    expanded.append({
+                        "rel_path": plan.rel_path,
+                        "name": plan.name,
+                        "title": plan.title,
+                        "args": list(it.get("args") or []),
+                        "loop_no": lp,
+                        "state": "pending",
+                        "verdict": "",
+                        "elapsed": 0.0,
+                    })
+            if not expanded:
+                return False, "未选择有效的测试方案", None
+            mode = "loop" if len(items) == 1 and loops > 1 else "batch"
+            self._batch_cancel.clear()
+            self.batch_state = {
+                "running": True,
+                "mode": mode,
+                "loops": loops,
+                "interval_sec": interval_sec,
+                "stop_on_fail": bool(stop_on_fail),
+                "total": len(expanded),
+                "done": 0,
+                "passed": 0,
+                "failed": 0,
+                "current_idx": 0,
+                "current_rel": expanded[0]["rel_path"],
+                "current_loop": 1,
+                "waiting_sec": 0.0,
+                "started_at": datetime.now().strftime("%H:%M:%S"),
+                "items": expanded,
+            }
+            self._bump()
+
+        def runner() -> None:
+            try:
+                for idx, entry in enumerate(expanded):
+                    if self._batch_cancel.is_set() or self._stop_evt.is_set():
+                        break
+                    with self._lock:
+                        if self.batch_state is not None:
+                            self.batch_state["current_idx"] = idx
+                            self.batch_state["current_rel"] = entry["rel_path"]
+                            self.batch_state["current_loop"] = entry["loop_no"]
+                            self.batch_state["waiting_sec"] = 0.0
+                            entry["state"] = "running"
+                            self._bump()
+                    ok, _, _ = self.start_plan(
+                        entry["rel_path"],
+                        extra_args=entry["args"],
+                        save_log=save_log,
+                        open_console=open_console,
+                        _from_batch=True,
+                    )
+                    if not ok:
+                        with self._lock:
+                            entry["state"] = "fail"
+                            entry["verdict"] = "启动失败"
+                            if self.batch_state is not None:
+                                self.batch_state["done"] += 1
+                                self.batch_state["failed"] += 1
+                            self._bump()
+                        if stop_on_fail:
+                            break
+                        continue
+                    with self._lock:
+                        cur_sess = self.active_run
+                    while cur_sess is not None and not self._stop_evt.is_set():
+                        cur_sess.poll()
+                        if not cur_sess.is_running:
+                            break
+                        if self._batch_cancel.is_set():
+                            cur_sess.stop()
+                            break
+                        time.sleep(0.2)
+                    rec = None
+                    if cur_sess is not None:
+                        rc = cur_sess.returncode if cur_sess.returncode is not None else -1
+                        el = round(cur_sess.elapsed(), 2)
+                        with self._lock:
+                            self.last_runs[cur_sess.plan.rel_path] = {
+                                "rc": rc, "elapsed": el,
+                                "ts": datetime.now().strftime("%H:%M"),
+                                "state": cur_sess.state,
+                            }
+                            rec = self._record_verdict_locked(cur_sess, loop_no=entry["loop_no"])
+                            if self.active_run is cur_sess:
+                                self.active_run = None
+                            entry["state"] = "ok" if rec["verdict"] == "合格" else ("stopped" if rec["verdict"] == "已终止" else "fail")
+                            entry["verdict"] = rec["verdict"]
+                            entry["elapsed"] = rec["elapsed"]
+                            if self.batch_state is not None:
+                                self.batch_state["done"] += 1
+                                if rec["verdict"] == "合格":
+                                    self.batch_state["passed"] += 1
+                                else:
+                                    self.batch_state["failed"] += 1
+                            self._bump()
+                    if self._batch_cancel.is_set() or (stop_on_fail and rec and rec["verdict"] != "合格"):
+                        break
+                    if idx < len(expanded) - 1 and interval_sec > 0:
+                        end_wait = time.monotonic() + interval_sec
+                        while time.monotonic() < end_wait and not self._batch_cancel.is_set() and not self._stop_evt.is_set():
+                            rem = max(0.0, round(end_wait - time.monotonic(), 1))
+                            with self._lock:
+                                if self.batch_state is not None:
+                                    self.batch_state["waiting_sec"] = rem
+                                    self._bump()
+                            time.sleep(0.25)
+            finally:
+                with self._lock:
+                    if self.batch_state is not None:
+                        self.batch_state["running"] = False
+                        self.batch_state["waiting_sec"] = 0.0
+                        for e in self.batch_state["items"]:
+                            if e["state"] == "pending":
+                                e["state"] = "skipped"
+                    self._bump()
+                self.catalog = scan_workspace()
+                self.trigger_conn_check()
+
+        t = threading.Thread(target=runner, daemon=True)
+        self._batch_thread = t
+        t.start()
+        msg = f"已启动循环压测 ({loops} 轮)" if len(items) == 1 and loops > 1 else f"已启动批跑队列 ({len(expanded)} 项)"
+        return True, msg, self.batch_state
+
     def stop_active(self) -> Tuple[bool, str]:
+        self._batch_cancel.set()
         with self._lock:
             sess = self.active_run
-            if sess is None or not sess.is_running:
+            batch_running = bool(self.batch_state and self.batch_state.get("running"))
+            if (sess is None or not sess.is_running) and not batch_running:
                 return False, "当前没有运行中的测试任务"
-        sess.stop()
-        with self._lock:
-            self.last_runs[sess.plan.rel_path] = {
-                "rc": -1,
-                "elapsed": round(sess.elapsed(), 2),
-                "ts": datetime.now().strftime("%H:%M"),
-                "state": "stopped",
-            }
-            self.active_run = None
-            self._bump()
+        if sess is not None and sess.is_running:
+            sess.stop()
+            with self._lock:
+                self.last_runs[sess.plan.rel_path] = {
+                    "rc": -1,
+                    "elapsed": round(sess.elapsed(), 2),
+                    "ts": datetime.now().strftime("%H:%M"),
+                    "state": "stopped",
+                }
+                if not batch_running:
+                    self._record_verdict_locked(sess, loop_no=1)
+                self.active_run = None
+                self._bump()
+        else:
+            with self._lock:
+                if self.batch_state is not None:
+                    self.batch_state["running"] = False
+                self._bump()
         self.trigger_conn_check()
-        return True, f"已终止 {sess.plan.name} 并释放串口"
+        return True, "已紧急终止测试并释放串口"
 
     def _monitor_loop(self) -> None:
         last_port_poll = time.monotonic()
         while not self._stop_evt.is_set():
             finished: Optional[LiveRunSession] = None
             with self._lock:
-                sess = self.active_run
+                batch_on = bool(self.batch_state and self.batch_state.get("running"))
+                sess = None if batch_on else self.active_run
             if sess is not None:
                 sess.poll()
                 if not sess.is_running:
@@ -2233,6 +2451,7 @@ class AraleController:
                         "ts": datetime.now().strftime("%H:%M"),
                         "state": finished.state,
                     }
+                    self._record_verdict_locked(finished, loop_no=1)
                     if self.active_run is finished:
                         self.active_run = None
                 self.catalog = scan_workspace()
@@ -2262,6 +2481,8 @@ class AraleController:
                     "tx_count": self.active_run.tx_count,
                     "rx_count": self.active_run.rx_count,
                     "open_console": self.active_run.open_console,
+                    "in_factory": self.active_run.in_factory,
+                    "meter_clock": self.active_run.meter_clock,
                 }
             return {
                 "version": self.version,
@@ -2272,6 +2493,8 @@ class AraleController:
                 "cap_detail": self.cap_detail,
                 "capabilities": self.capabilities,
                 "active_run": active_summary,
+                "batch": dict(self.batch_state) if self.batch_state else None,
+                "verdicts": list(self.verdicts),
                 "last_runs": dict(self.last_runs),
                 "session_keys": list(self.sessions.keys()),
                 "catalog": catalog_to_dict(self.catalog, self.capabilities),

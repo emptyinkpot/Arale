@@ -268,6 +268,37 @@ class AraleGuiHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
             return
 
+        if path == "/api/batch/start":
+            raw_items = body.get("items") or []
+            parsed_items: List[Dict[str, Any]] = []
+            for it in raw_items:
+                if not isinstance(it, dict):
+                    continue
+                al: List[str] = [str(x) for x in (it.get("args") or []) if str(x)]
+                er = str(it.get("extra_raw") or "").strip()
+                if er:
+                    try:
+                        al.extend(shlex.split(er, posix=False))
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": f"附加参数格式错误: {exc}"}, status=400)
+                        return
+                parsed_items.append({"rel_path": str(it.get("rel_path") or ""), "args": al})
+            ok, msg, bstate = ctrl.start_batch(
+                parsed_items,
+                loops=int(body.get("loops", 1) or 1),
+                interval_sec=float(body.get("interval_sec", 2.0) or 0.0),
+                stop_on_fail=bool(body.get("stop_on_fail", False)),
+                save_log=body.get("save_log"),
+                open_console=bool(body.get("open_console", False)),
+            )
+            self._send_json({"ok": ok, "message": msg, "batch": bstate}, status=200 if ok else 409)
+            return
+
+        if path == "/api/verdicts/clear":
+            ctrl.clear_verdicts()
+            self._send_json({"ok": True, "message": "已清空整表结论汇总"})
+            return
+
         if path == "/api/probe":
             ok = ctrl.trigger_conn_check()
             if not ok:

@@ -33,7 +33,8 @@
   --term-text: #1e293b;
   --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
   --sans: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --main-left: 244px;
+  --main-left: 256px;
+  --nameplate-h: 174px;
   --step-rail-w: 204px;
   --bottom-dock-h: 224px;
   --right-insp-w: 320px;
@@ -582,6 +583,56 @@ html[data-theme="dark"] .lcd-f.warn { color: #fca5a5; }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { background: var(--red); color: #fff; }
 .toast.ok { background: var(--green); color: #fff; }
+
+/* 顶栏定宽硬件遥测读数条 & 急停隔离 */
+.readout-bar { display: flex; align-items: stretch; border: 1px solid var(--border-strong); border-radius: 2px; overflow: hidden; background: var(--bg-0); height: 22px; }
+.rd-cell { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-right: 1px solid var(--border); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.rd-cell:last-child { border-right: none; }
+.rd-k { font-size: 9.8px; color: var(--text-dim); font-weight: 700; }
+.rd-v { font-weight: 700; color: var(--text); text-align: right; }
+.rd-cell.ok { background: var(--green-soft); }
+.rd-cell.ok .rd-v { color: var(--green); }
+.rd-cell.warn { background: var(--amber-soft); }
+.rd-cell.warn .rd-v { color: var(--amber); }
+.rd-cell.fail { background: var(--red-soft); }
+.rd-cell.fail .rd-v { color: var(--red); }
+.estop-btn {
+  height: 22px; padding: 0 8px; border-radius: 2px; border: 1px solid var(--red);
+  background: var(--red); color: #fff; font-weight: 800; font-size: 11.2px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+}
+.estop-btn:disabled { background: var(--bg-2); border-color: var(--border-strong); color: var(--text-dim); cursor: not-allowed; opacity: .65; }
+.estop-btn:not(:disabled):hover { filter: brightness(1.08); }
+
+/* 左栏上树下铭牌 & 勾选批跑 */
+.tree-pane { flex: 1; min-height: 120px; display: flex; flex-direction: column; overflow: hidden; }
+.nameplate-pane { height: var(--nameplate-h); min-height: 92px; flex-shrink: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-0); }
+.batch-bar {
+  height: 24px; padding: 0 6px; background: var(--bg-2); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 11px;
+}
+.row-chk { margin: 0 2px 0 0; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.batch-strip {
+  padding: 3px 9px; background: var(--amber-soft); border-bottom: 1px solid rgba(194,120,3,.32);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 11px;
+}
+.loop-num { width: 42px !important; height: 20px !important; padding: 0 4px !important; text-align: right; font-family: var(--mono); }
+
+/* 结论总览判定徽章 & 结构化判定流水 */
+.v-pill { display: inline-block; padding: 0 7px; border-radius: 2px; font-weight: 800; font-size: 10.8px; text-align: center; min-width: 48px; }
+.v-pill.pass { background: var(--green); color: #fff; }
+.v-pill.fail { background: var(--red); color: #fff; }
+.v-pill.stop { background: var(--amber); color: #fff; }
+.num-r { text-align: right; font-family: var(--mono); }
+.stream-row {
+  padding: 2px 8px; border-bottom: 1px solid var(--border-sub); font-family: var(--mono); font-size: 11.2px;
+  display: flex; gap: 7px; align-items: baseline;
+}
+.stream-row.ok-val { color: var(--green); }
+.stream-row.alert { background: var(--red-soft); color: var(--red); font-weight: 700; border-left: 3px solid var(--red); padding-left: 5px; }
+.stream-row.warn { background: var(--amber-soft); color: var(--amber); border-left: 3px solid var(--amber); padding-left: 5px; }
+.rule-row { display: grid; grid-template-columns: 16px 1fr 48px 48px 18px; gap: 3px; align-items: center; padding: 3px 6px; border-bottom: 1px solid var(--border-sub); }
+.rule-row input[type="text"], .rule-row input[type="number"] { height: 20px; padding: 0 4px; font-size: 10.8px; font-family: var(--mono); width: 100%; }
 </style>
 </head>
 <body>
@@ -596,21 +647,22 @@ html[data-theme="dark"] .lcd-f.warn { color: #fca5a5; }
     <select id="modelSelect" data-tip="切换目标电表型号"></select>
   </div>
   <div class="top-c">
-    <div id="connPill" class="chip-st checking"><span class="dot pulse"></span><span class="trunc">PROBE...</span></div>
+    <div id="connPill" class="readout-bar"></div>
     <div id="capPill" class="chip-st click" style="display:none" data-tip="点击打开实表只读能力总览"></div>
   </div>
   <div class="top-r">
+    <button id="estopBtn" class="estop-btn" disabled onclick="stopActiveRun()" data-tip="紧急终止当前单测/批跑/循环任务并释放串口" data-kbd="Shift+F5">■ 急停</button>
+    <span class="v-sep"></span>
     <button id="cmdBtn" class="btn xs ghost" data-tip="全局命令面板：检索方案/模块/仿真指令与动作" data-kbd="Ctrl+K">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <span class="kbd">Ctrl+K</span>
     </button>
-    <span class="v-sep"></span>
     <button id="probeBtn" class="btn xs icon ghost" data-tip="重新探测串口与管理芯表钟">
       <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
     </button>
-    <label class="chk" data-tip="开启时保存运行日志至 logs/；取消则设 RUNLOG_NO_FILE=1">
+    <label class="chk" data-tip="时间戳命名自动落盘不覆盖历史文件；取消则设 RUNLOG_NO_FILE=1">
       <input type="checkbox" id="saveLogCheck" checked>
-      <span class="mono">LOG</span>
+      <span class="mono">自动存(不覆盖)</span>
     </label>
     <button id="rescanBtn" class="btn xs icon ghost" data-tip="重新扫描仓库方案与模块目录">
       <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -683,8 +735,14 @@ const S = {
   mainGridMode: "sheet",    // sheet | data
   statusFilter: "all",      // all | ok | fail | warn | pending | na
   dataSearch: "",
-  dockTab: "frames",        // frames | events | output | logs
+  dockTab: "stream",        // verdicts | stream | frames | output | logs
   dockSearch: "",
+  logOnlyAlerts: false,
+  checkedPlans: {},         // { rel_path: true }
+  loopCount: 1,
+  loopInterval: 2,
+  stopOnFail: false,
+  thresholdRules: [],       // [{ id, on, match, min, max }]
   inspTab: "props",         // props | cap | frame
   openConsole: false,
   leftOpen: true,
@@ -791,7 +849,8 @@ function saveUiPrefs() {
   try {
     localStorage.setItem("arale_wb_prefs", JSON.stringify({
       leftOpen: S.leftOpen, stepRailOpen: S.stepRailOpen, bottomOpen: S.bottomOpen, rightOpen: S.rightOpen,
-      collapsedGroups: S.collapsedGroups,
+      collapsedGroups: S.collapsedGroups, thresholdRules: S.thresholdRules,
+      loopCount: S.loopCount, loopInterval: S.loopInterval, stopOnFail: S.stopOnFail,
     }));
   } catch {}
 }
@@ -803,6 +862,10 @@ function loadUiPrefs() {
     if (typeof p.bottomOpen === "boolean") S.bottomOpen = p.bottomOpen;
     if (typeof p.rightOpen === "boolean") S.rightOpen = p.rightOpen;
     if (p.collapsedGroups && typeof p.collapsedGroups === "object") S.collapsedGroups = p.collapsedGroups;
+    if (Array.isArray(p.thresholdRules)) S.thresholdRules = p.thresholdRules;
+    if (Number.isFinite(p.loopCount)) S.loopCount = Math.max(1, p.loopCount);
+    if (Number.isFinite(p.loopInterval)) S.loopInterval = Math.max(0, p.loopInterval);
+    if (typeof p.stopOnFail === "boolean") S.stopOnFail = p.stopOnFail;
   } catch {}
 }
 
@@ -892,33 +955,33 @@ function renderTopbar() {
   document.getElementById("saveLogCheck").checked = !!S.state.save_log;
   const pill = document.getElementById("connPill");
   const probeBtn = document.getElementById("probeBtn");
+  const estopBtn = document.getElementById("estopBtn");
   const act = S.state.active_run;
+  const batch = S.state.batch;
+  const isBusy = (act && act.state === "running") || (batch && batch.running);
+  if (estopBtn) estopBtn.disabled = !isBusy;
+  probeBtn.disabled = isBusy;
 
-  if (act && act.state === "running") {
-    pill.className = "chip-st run click";
-    pill.setAttribute("data-tip", "点击跳转至当前运行方案");
-    pill.innerHTML = `<span class="dot pulse"></span><span class="trunc">RUN ${esc(shortPlanCode(act.plan_name))} · ${Number(act.elapsed).toFixed(1)}s · TX ${act.tx_count}/RX ${act.rx_count}</span>`;
-    pill.onclick = () => jumpToPlan(act.plan_rel);
-    probeBtn.disabled = true;
-  } else {
-    const c = S.state.conn || {};
-    pill.onclick = null;
-    probeBtn.disabled = false;
-    if (c.state === "ok") {
-      syncMeterClockBase(c.clock);
-      pill.className = "chip-st ok";
-      pill.setAttribute("data-tip", `串口 ${c.port} 已连通 · 管理芯表钟实时同步`);
-      pill.innerHTML = `<span class="dot"></span><span class="trunc">${esc(c.port)} · <span id="topLiveClock">${esc(getLiveClockStr())}</span></span>`;
-    } else if (c.state === "checking") {
-      pill.className = "chip-st checking";
-      pill.setAttribute("data-tip", "正在探测串口与管理芯表钟");
-      pill.innerHTML = `<span class="dot pulse"></span><span>PROBING...</span>`;
-    } else {
-      pill.className = "chip-st fail";
-      pill.setAttribute("data-tip", c.detail || "串口未连通");
-      pill.innerHTML = `<span class="dot"></span><span class="trunc">OFFLINE · ${esc((c.detail || "NO PORT").slice(0, 26))}</span>`;
-    }
-  }
+  const c = S.state.conn || {};
+  if (c.state === "ok" && c.clock) syncMeterClockBase(c.clock);
+  if (act && act.meter_clock) syncMeterClockBase(act.meter_clock);
+
+  const comCls = isBusy ? "warn" : (c.state === "ok" ? "ok" : (c.state === "checking" ? "warn" : "fail"));
+  const comTxt = c.port || (c.state === "checking" ? "PROBE" : "OFFLINE");
+  const facVal = act && act.in_factory != null ? (act.in_factory ? "厂内开" : "厂内关") : "待测";
+  const facCls = act && act.in_factory != null ? (act.in_factory ? "warn" : "ok") : "";
+  const txrxTxt = act ? `${act.tx_count}/${act.rx_count}` : "0/0";
+  const elTxt = act ? `${Number(act.elapsed).toFixed(1)}s` : "0.0s";
+
+  pill.onclick = (act && act.state === "running") ? () => jumpToPlan(act.plan_rel) : null;
+  pill.style.cursor = (act && act.state === "running") ? "pointer" : "default";
+  pill.innerHTML = `
+    <span class="rd-cell ${comCls}" style="min-width:74px" data-tip="${esc(c.detail || comTxt)}"><span class="dot ${isBusy || c.state === "checking" ? "pulse" : ""}"></span><span class="rd-v">${esc(comTxt)}</span></span>
+    <span class="rd-cell" style="min-width:146px" data-tip="管理芯实时表钟（每秒校准递增）"><span class="rd-k">RTC</span><span class="rd-v" id="topLiveClock">${esc(getLiveClockStr())}</span></span>
+    <span class="rd-cell ${facCls}" style="min-width:70px" data-tip="电表厂内编程门禁状态"><span class="rd-k">门禁</span><span class="rd-v">${facVal}</span></span>
+    <span class="rd-cell ${isBusy ? "warn" : ""}" style="min-width:86px" data-tip="当前会话收发帧数 TX/RX"><span class="rd-k">帧</span><span class="rd-v">${txrxTxt}</span></span>
+    <span class="rd-cell ${isBusy ? "warn" : ""}" style="min-width:68px" data-tip="当前任务耗时"><span class="rd-k">T</span><span class="rd-v">${elTxt}</span></span>
+  `;
 
   document.querySelectorAll(".act-btn[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === S.view));
 
@@ -1053,10 +1116,30 @@ function sortRows(rows, tblKey, getter) {
   });
 }
 
+function checkThresholdBreach(rowText, cellsObj) {
+  const rules = (S.thresholdRules || []).filter(r => r.on && String(r.match || "").trim());
+  if (!rules.length) return null;
+  const hay = rowText.toLowerCase();
+  for (const r of rules) {
+    if (!hay.includes(String(r.match).trim().toLowerCase())) continue;
+    const minV = r.min !== "" && r.min != null ? Number(r.min) : null;
+    const maxV = r.max !== "" && r.max != null ? Number(r.max) : null;
+    for (const val of Object.values(cellsObj || {})) {
+      const m = String(val ?? "").match(/-?\d+(?:\.\d+)?/);
+      if (!m) continue;
+      const num = Number(m[0]);
+      if ((minV != null && !Number.isNaN(minV) && num < minV) || (maxV != null && !Number.isNaN(maxV) && num > maxV)) {
+        return `${num} 超限 [${minV ?? "-∞"}, ${maxV ?? "+∞"}]`;
+      }
+    }
+  }
+  return null;
+}
+
 function renderSheetTables(tables, sess) {
   const kw = S.dataSearch.trim().toLowerCase();
   if (!tables || !tables.length) return `<div class="empty-code">NO SCHEMA</div>`;
-  const stLabels = { pending: "待采", running: "采集中", ok: "OK", warn: "WARN", fail: "ERR", unsupported: "不支持", na: "未配置" };
+  const stLabels = { pending: "待采", running: "采集中", ok: "合格", warn: "告警", fail: "不合格", breach: "超差", unsupported: "不支持", na: "未配置" };
 
   return tables.map((tbl, ti) => {
     const tblKey = `${S.selectedPlanRel}:t${ti}`;
@@ -1087,22 +1170,26 @@ function renderSheetTables(tables, sess) {
           const arrow = sortSt?.col === c.key ? (sortSt.dir === 1 ? " ▲" : " ▼") : "";
           return `<th class="sortable" style="${w ? `width:${esc(w)}` : ""}" onclick="toggleSort('${esc(tblKey)}','${esc(c.key)}')">${esc(c.label)}${arrow}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(wKey)}')"></span></th>`;
         }).join("")}
-        <th class="sortable" style="width:${S.colWidths[tblKey + ":__st"] || 68}px" onclick="toggleSort('${esc(tblKey)}','__st')">状态${sortSt?.col === "__st" ? (sortSt.dir === 1 ? " ▲" : " ▼") : ""}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(tblKey)}:__st')"></span></th>
+        <th class="sortable" style="width:${S.colWidths[tblKey + ":__st"] || 72}px" onclick="toggleSort('${esc(tblKey)}','__st')">判定${sortSt?.col === "__st" ? (sortSt.dir === 1 ? " ▲" : " ▼") : ""}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(tblKey)}:__st')"></span></th>
       </tr></thead>
       <tbody>${rows.map(r => {
         const isFresh = sess && sess.state === "running" && r.updated_seq && r.updated_seq >= sess.seq - 1;
         const isMuted = r.status === "unsupported" || r.status === "na";
-        const rCls = r.status === "fail" ? "row-err" : (r.status === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : "")));
-        const st = r.status || "pending";
-        const dotCls = st === "ok" ? "ok" : (st === "fail" ? "fail" : ((st === "running" || st === "warn") ? "run" : "idle"));
-        return `<tr class="${rCls}">
+        const rowTxt = Object.values(r.cells || {}).join(" ");
+        const breach = (!isMuted && r.status !== "pending") ? checkThresholdBreach(rowTxt, r.cells) : null;
+        const st = breach ? "breach" : (r.status || "pending");
+        const rCls = (st === "fail" || st === "breach") ? "row-err" : (st === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : "")));
+        const dotCls = st === "ok" ? "ok" : ((st === "fail" || st === "breach") ? "fail" : ((st === "running" || st === "warn") ? "run" : "idle"));
+        return `<tr class="${rCls}" ${breach ? `data-tip="越限告警: ${esc(breach)}"` : ""}>
           ${(tbl.columns || []).map((c, ci) => {
             const v = r.cells ? r.cells[c.key] : null;
             const hasVal = v !== undefined && v !== null && String(v) !== "";
             const txt = hasVal ? String(v) : "";
-            return `<td class="${c.mono ? "mono" : ""}" style="${hasVal && ci > 0 && !isMuted ? "font-weight:600" : ""}" ondblclick="copyCell(this)" title="${esc(txt)}">${hasVal ? esc(txt) : `<span class="cell-empty">${isMuted ? "—" : "·"}</span>`}</td>`;
+            const isNum = hasVal && /^[+-]?\d+(?:\.\d+)?(?:\s*(?:kWh|V|A|W|Hz|℃|ms|s|%))?$/i.test(txt.trim());
+            const tdCls = [c.mono ? "mono" : "", isNum ? "num-r" : ""].filter(Boolean).join(" ");
+            return `<td class="${tdCls}" style="${hasVal && ci > 0 && !isMuted ? "font-weight:600" : ""}" ondblclick="copyCell(this)" title="${esc(txt)}">${hasVal ? esc(txt) : `<span class="cell-empty">${isMuted ? "—" : "·"}</span>`}</td>`;
           }).join("")}
-          <td><span class="st-tag ${esc(st)}"><span class="dot ${dotCls}"></span>${esc(stLabels[st] || "待采")}</span></td>
+          <td><span class="st-tag ${esc(st === "breach" ? "fail" : st)}"><span class="dot ${dotCls}"></span>${esc(stLabels[st] || "待采")}</span></td>
         </tr>`;
       }).join("")}</tbody>
     </table>` : `<div class="empty-code">${sess ? "NO MATCH" : "IDLE"}</div>`}`;
@@ -1146,15 +1233,70 @@ function getFilteredDockFrames(sess) {
   return rows;
 }
 
+function buildStructuredStream(sess) {
+  if (!sess) return [];
+  const out = [];
+  for (const ev of sess.event_rows || []) {
+    const isErr = /red/.test(ev.style || "") || ev.tag === "ERR" || ev.tag === "STOP" || /失败|异常|不合格|越限|超时/.test(ev.text || "");
+    const isWarn = !isErr && (/yellow/.test(ev.style || "") || /告警|警告|跳过/.test(ev.text || ""));
+    const isOk = !isErr && !isWarn && (/green/.test(ev.style || "") || ev.tag === "OK" || /成功|合格|通过/.test(ev.text || ""));
+    out.push({ clock: ev.clock, tag: ev.tag, text: ev.text, level: isErr ? "alert" : (isWarn ? "warn" : (isOk ? "ok-val" : "")) });
+  }
+  for (const dr of sess.data_rows || []) {
+    const breach = checkThresholdBreach(`${dr.oad} ${dr.label} ${dr.value}`, { value: dr.value });
+    const isErr = !!breach || /red/.test(dr.style || "") || /失败|异常|DAR=[1-9]/.test(`${dr.value} ${dr.extra}`);
+    const isWarn = !isErr && /yellow/.test(dr.style || "");
+    const txt = `[${dr.chip}] ${dr.oad} ${dr.label} → ${dr.value}${dr.extra && dr.extra !== "-" ? ` (${dr.extra})` : ""}${breach ? `  !! ${breach}` : ""}`;
+    out.push({ clock: dr.clock, tag: breach ? "超差" : "数据", text: txt, level: isErr ? "alert" : (isWarn ? "warn" : "ok-val") });
+  }
+  out.sort((a, b) => String(a.clock || "").localeCompare(String(b.clock || "")));
+  return out;
+}
+
 function renderBottomDock(sess, plan) {
+  const verdicts = S.state?.verdicts || [];
+  const streamRows = buildStructuredStream(sess);
   const fCount = sess ? (sess.frame_rows || []).length : 0;
-  const eCount = sess ? (sess.event_rows || []).length : 0;
   const oCount = sess ? (sess.output_lines || []).length : 0;
   const lCount = (S.logsCache[plan.rel_path] || []).length;
   const kw = S.dockSearch.trim().toLowerCase();
 
   let body = "";
-  if (S.dockTab === "frames") {
+  if (S.dockTab === "verdicts") {
+    let rows = verdicts;
+    if (S.logOnlyAlerts) rows = rows.filter(v => v.verdict !== "合格");
+    if (kw) rows = rows.filter(v => `${v.name} ${v.title} ${v.verdict} ${v.error_msg}`.toLowerCase().includes(kw));
+    if (!rows.length) body = `<div class="empty-code">NO VERDICTS</div>`;
+    else {
+      body = `<table class="grid auto-layout">
+        <thead><tr><th style="width:40px">#</th><th style="width:64px">时刻</th><th style="width:66px">编号</th><th>测试方案</th><th style="width:46px">轮</th><th style="width:58px">步骤</th><th style="width:76px">采/应采</th><th style="width:52px">异常</th><th style="width:72px">TX/RX</th><th style="width:58px">耗时</th><th style="width:68px">总判定</th></tr></thead>
+        <tbody>${rows.map(v => {
+          const pCls = v.verdict === "合格" ? "pass" : (v.verdict === "已终止" ? "stop" : "fail");
+          return `<tr style="cursor:pointer" class="${v.verdict === "不合格" ? "row-err" : ""}" onclick="jumpToPlan('${esc(v.rel_path)}')" data-tip="${esc(v.error_msg || v.rel_path)}">
+            <td class="num-r muted">${v.id}</td>
+            <td class="mono">${esc(v.ts)}</td>
+            <td class="mono">${esc(shortPlanCode(v.name))}</td>
+            <td style="font-weight:600">${esc(v.title)}</td>
+            <td class="num-r">#${v.loop_no}</td>
+            <td class="num-r">${v.step_done}/${v.step_total}</td>
+            <td class="num-r">${v.filled_rows}/${v.applicable_rows}</td>
+            <td class="num-r" style="color:${v.fail_rows ? "var(--red)" : "var(--text-dim)"};font-weight:${v.fail_rows ? 700 : 400}">${v.fail_rows}</td>
+            <td class="num-r muted">${v.tx_count}/${v.rx_count}</td>
+            <td class="num-r">${Number(v.elapsed).toFixed(1)}s</td>
+            <td><span class="v-pill ${pCls}">${esc(v.verdict)}</span></td>
+          </tr>`;
+        }).join("")}</tbody></table>`;
+    }
+  } else if (S.dockTab === "stream") {
+    let rows = streamRows;
+    if (S.logOnlyAlerts) rows = rows.filter(r => r.level === "alert" || r.level === "warn");
+    if (kw) rows = rows.filter(r => `${r.tag} ${r.text}`.toLowerCase().includes(kw));
+    body = !rows.length ? `<div class="empty-code">NO STREAM</div>` : rows.map(r => `<div class="stream-row ${r.level}">
+      <span class="muted">[${esc(r.clock)}]</span>
+      <span class="ev-badge ${r.level === "alert" ? "ERR" : (r.level === "ok-val" ? "OK" : "INFO")}">${esc(r.tag)}</span>
+      <span style="word-break:break-all">${esc(r.text)}</span>
+    </div>`).join("");
+  } else if (S.dockTab === "frames") {
     const rows = getFilteredDockFrames(sess);
     if (!rows.length) body = `<div class="empty-code">NO FRAMES</div>`;
     else {
@@ -1170,14 +1312,6 @@ function renderBottomDock(sess, plan) {
           <td><button class="btn xs icon ghost" onclick="event.stopPropagation();copyText('${esc(r.hex_str)}')" data-tip="复制 HEX"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></td>
         </tr>`).join("")}</tbody></table>`;
     }
-  } else if (S.dockTab === "events") {
-    let rows = sess?.event_rows || [];
-    if (kw) rows = rows.filter(r => `${r.tag} ${r.text}`.toLowerCase().includes(kw));
-    body = !rows.length ? `<div class="empty-code">NO EVENTS</div>` : rows.map(r => `<div class="event-row">
-      <span class="muted">${esc(r.clock)}</span>
-      <span class="ev-badge ${esc(r.tag)}">${esc(r.tag)}</span>
-      <span style="color:${r.style?.includes("red") ? "var(--red)" : r.style?.includes("green") ? "var(--green)" : "var(--text)"}">${esc(r.text)}</span>
-    </div>`).join("");
   } else if (S.dockTab === "output") {
     let lines = sess?.output_lines || [];
     if (kw) lines = lines.filter(l => l.toLowerCase().includes(kw));
@@ -1206,16 +1340,21 @@ function renderBottomDock(sess, plan) {
     }
   }
 
+  const vPass = verdicts.filter(v => v.verdict === "合格").length;
+  const vFail = verdicts.filter(v => v.verdict === "不合格").length;
   return `<div class="pane bottom-dock">
     <div class="pane-bar">
       <div class="inline-tabs">
+        <button class="inline-tab ${S.dockTab === "verdicts" ? "active" : ""}" onclick="S.dockTab='verdicts';renderMain(true)">结论总览 (${verdicts.length}${vFail ? `·✖${vFail}` : (vPass ? `·✔${vPass}` : "")})</button>
+        <button class="inline-tab ${S.dockTab === "stream" ? "active" : ""}" onclick="S.dockTab='stream';renderMain(true)">判定流水 (${streamRows.length})</button>
         <button class="inline-tab ${S.dockTab === "frames" ? "active" : ""}" onclick="S.dockTab='frames';renderMain(true)">帧流 (${fCount})</button>
-        <button class="inline-tab ${S.dockTab === "events" ? "active" : ""}" onclick="S.dockTab='events';renderMain(true)">事件 (${eCount})</button>
         <button class="inline-tab ${S.dockTab === "output" ? "active" : ""}" onclick="S.dockTab='output';renderMain(true)">终端 (${oCount})</button>
         <button class="inline-tab ${S.dockTab === "logs" ? "active" : ""}" onclick="S.dockTab='logs';loadPlanLogs('${esc(plan.rel_path)}');renderMain(true)">历史 (${lCount || "-"})</button>
       </div>
       <div style="display:flex;align-items:center;gap:4px">
-        ${S.dockTab !== "logs" ? `<input type="text" id="dockSearchInput" placeholder="过滤总线..." style="width:130px;height:20px" value="${esc(S.dockSearch)}">` : `<button class="btn xs ghost" onclick="loadPlanLogs('${esc(plan.rel_path)}',true)" data-tip="刷新历史日志列表">刷新</button>`}
+        ${(S.dockTab === "verdicts" || S.dockTab === "stream") ? `<label class="chk" data-tip="仅显示不合格、异常或超差项"><input type="checkbox" ${S.logOnlyAlerts ? "checked" : ""} onchange="S.logOnlyAlerts=this.checked;renderMain(true)"><span>仅异常</span></label>` : ""}
+        ${S.dockTab === "verdicts" ? `<button class="btn xs ghost" onclick="exportVerdictsCsv()" data-tip="导出本次会话整表总检 CSV">↓ 总检CSV</button><button class="btn xs ghost" onclick="clearVerdicts()" data-tip="换表前清空总览汇总">清空</button>` : ""}
+        ${S.dockTab !== "logs" ? `<input type="text" id="dockSearchInput" placeholder="过滤..." style="width:120px;height:20px" value="${esc(S.dockSearch)}">` : `<button class="btn xs ghost" onclick="loadPlanLogs('${esc(plan.rel_path)}',true)" data-tip="刷新历史日志列表">刷新</button>`}
         ${S.dockTab === "output" ? `<button class="btn xs icon ghost" onclick="copyOutput()" data-tip="复制全部终端输出"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ""}
         <button class="btn xs icon ghost" onclick="toggleDock('bottom')" data-tip="折叠底部监控栏" data-kbd="Ctrl+J">×</button>
       </div>
@@ -1305,6 +1444,16 @@ function renderPlanInspector(plan) {
         </table>
       </div>
       <div class="prop-sec">
+        <div class="prop-sec-h"><span>自定义越限判据 (${S.thresholdRules.length})</span><button class="btn xs ghost" onclick="addThresholdRule()" data-tip="新增数值超差自动标红规则">+ 规则</button></div>
+        ${S.thresholdRules.length ? S.thresholdRules.map((r, ri) => `<div class="rule-row">
+          <input type="checkbox" ${r.on ? "checked" : ""} onchange="updateRule(${ri},'on',this.checked)">
+          <input type="text" placeholder="OAD/关键词" value="${esc(r.match)}" oninput="updateRule(${ri},'match',this.value)">
+          <input type="number" step="any" placeholder="min" value="${esc(r.min)}" oninput="updateRule(${ri},'min',this.value)">
+          <input type="number" step="any" placeholder="max" value="${esc(r.max)}" oninput="updateRule(${ri},'max',this.value)">
+          <button class="btn xs icon ghost" onclick="delRule(${ri})">×</button>
+        </div>`).join("") : `<div style="padding:5px 8px;font-size:10.8px;color:var(--text-dim)">匹配行数值超出 [min, max] 自动标红超差</div>`}
+      </div>
+      <div class="prop-sec">
         <div class="prop-sec-h"><span>引擎 (${(plan.engines || []).length})</span></div>
         <div class="chip-wrap">${(plan.engines || []).map(e => `<span class="flat-chip link" onclick="jumpToEngine('${esc(e)}')">${esc(e)}</span>`).join("") || `<span class="flat-chip">—</span>`}</div>
       </div>
@@ -1380,6 +1529,30 @@ function renderPlanInspector(plan) {
   </aside>`;
 }
 
+function renderMeterNameplate() {
+  const m = getCurrentModel();
+  const c = S.state?.conn || {};
+  const cap = S.state?.capabilities;
+  const act = S.state?.active_run;
+  const chips = m ? Object.entries(m.chips || {}).map(([k, v]) => `${k}=${v}`).join(" ") : "-";
+  const capTxt = S.state?.cap_state === "ok" ? (S.state.cap_detail || "已探明")
+    : (S.state?.cap_state === "probing" ? "探明中..." : (S.state?.cap_state === "fail" ? "探明失败" : "待连通"));
+  const mClk = cap ? (cap.meter_chip_reachable ? (cap.meter_clock || "-").slice(5) : "不可达") : "-";
+  return `<div class="nameplate-pane">
+    <div class="pane-bar"><span class="pane-title">被测表铭牌 / 工况</span><span class="dot ${c.state === "ok" ? "ok" : (c.state === "checking" ? "run pulse" : "fail")}"></span></div>
+    <div class="pane-scroll" data-scroll-key="nameplate">
+      <table class="kv-tbl">
+        <tr><td class="k" style="width:68px">型号/MCU</td><td class="mono">${esc(m ? `${m.name} · ${m.mcu}` : "-")}</td></tr>
+        <tr><td class="k" style="width:68px">通信地址</td><td class="mono" ondblclick="copyCell(this)">${esc(cap?.comm_address || m?.table_addr || "-")}</td></tr>
+        <tr><td class="k" style="width:68px">串口/AF</td><td class="mono">${esc(c.port || "OFFLINE")} · ${esc(chips)}</td></tr>
+        <tr><td class="k" style="width:68px">双芯表钟</td><td class="mono"><span id="npLiveClock">${esc(getLiveClockStr().slice(5))}</span> / <span style="color:${mClk === "不可达" ? "var(--red)" : "inherit"}">${esc(mClk)}</span></td></tr>
+        <tr><td class="k" style="width:68px">能力画像</td><td class="mono" style="color:${S.state?.cap_state === "fail" ? "var(--red)" : "var(--text-sub)"}">${esc(capTxt)}</td></tr>
+        <tr><td class="k" style="width:68px">门禁/存盘</td><td class="mono">${act && act.in_factory != null ? (act.in_factory ? "厂内开" : "厂内关") : "待检"} · ${S.state?.save_log ? "自动存" : "不落盘"}</td></tr>
+      </table>
+    </div>
+  </div>`;
+}
+
 function renderPlansView() {
   const plans = getVisiblePlans();
   if (!S.selectedPlanRel || !findPlanByRel(S.selectedPlanRel)) {
@@ -1388,51 +1561,70 @@ function renderPlansView() {
   if (S.selectedPlanRel && !S.openTabs.includes(S.selectedPlanRel)) S.openTabs.push(S.selectedPlanRel);
   const plan = findPlanByRel(S.selectedPlanRel) || plans[0] || null;
   const act = S.state.active_run;
+  const batch = S.state.batch;
+  const batchRunning = !!(batch && batch.running);
   const activeRel = act && act.state === "running" ? act.plan_rel : null;
+  const anyRunning = !!activeRel || batchRunning;
+  const checkedList = Object.keys(S.checkedPlans).filter(k => S.checkedPlans[k] && findPlanByRel(k));
 
   let leftHtml = "";
   if (S.leftOpen) {
     const groups = groupPlansByDomain(plans);
     leftHtml = `<aside class="pane alt sidebar-left">
-      <div class="seg-tabs">
-        ${[["tests_com","黑盒"],["tests","白盒"],["scripts","运维"]].map(([k, lbl]) =>
-          `<button class="seg-tab ${S.planTab === k ? "active" : ""}" onclick="setPlanTab('${k}')">${lbl}</button>`
-        ).join("")}
-      </div>
-      <div class="flat-search">
-        <input type="text" id="planSearchInput" placeholder="过滤 (${plans.length})..." value="${esc(S.planSearch)}">
-      </div>
-      <div class="pane-scroll" data-scroll-key="plans-left">
-        ${groups.length ? groups.map(g => {
-          const isCol = !!S.collapsedGroups[g.key] && !S.planSearch.trim();
-          const okCnt = g.items.filter(p => S.state.last_runs?.[p.rel_path]?.rc === 0).length;
-          return `<div class="tree-grp" onclick="toggleGroup('${esc(g.key)}')">
-            <div class="tree-grp-l"><span class="tree-arrow">${isCol ? "▸" : "▾"}</span><span class="trunc">${esc(g.label)}</span></div>
-            <span class="tree-cnt">${okCnt ? `${okCnt}/` : ""}${g.items.length}</span>
-          </div>` + (isCol ? "" : g.items.map(p => {
-            const isAct = p.rel_path === activeRel;
-            const lr = S.state.last_runs?.[p.rel_path];
-            let dot = "idle", meta = esc(p.last_log === "-" ? "" : p.last_log.slice(0, 5)), mCls = "";
-            if (isAct) { dot = "run pulse"; meta = `${Number(act.elapsed).toFixed(0)}s`; mCls = "run"; }
-            else if (lr) { dot = lr.rc === 0 ? "ok" : "fail"; meta = lr.rc === 0 ? "OK" : `E${lr.rc}`; mCls = lr.rc === 0 ? "ok" : "fail"; }
-            return `<div class="row-item ${p.rel_path === S.selectedPlanRel ? "selected" : ""}" onclick="selectPlan('${esc(p.rel_path)}')" ondblclick="selectPlan('${esc(p.rel_path)}').then(()=>startSelectedPlan())" data-tip="${esc(p.name)} — ${esc(p.title)}（双击立即运行）">
-              <div class="row-item-l">
-                <span class="dot ${dot}"></span>
-                <span class="row-code">${esc(shortPlanCode(p.name))}</span>
-                <span class="row-name">${esc(p.title)}</span>
+      <div class="tree-pane">
+        <div class="seg-tabs">
+          ${[["tests_com","黑盒"],["tests","白盒"],["scripts","运维"]].map(([k, lbl]) =>
+            `<button class="seg-tab ${S.planTab === k ? "active" : ""}" onclick="setPlanTab('${k}')">${lbl}</button>`
+          ).join("")}
+        </div>
+        <div class="flat-search">
+          <input type="text" id="planSearchInput" placeholder="过滤 (${plans.length})..." value="${esc(S.planSearch)}">
+        </div>
+        <div class="batch-bar">
+          <span class="mono muted">已选 ${checkedList.length}</span>
+          <div style="display:flex;gap:3px">
+            <button class="btn xs ghost" onclick="toggleCheckAllVisible()" data-tip="全选或清空当前列表勾选">全选</button>
+            <button class="btn xs ${checkedList.length ? "primary" : "ghost"}" ${(!checkedList.length || anyRunning) ? "disabled" : ""} onclick="startBatchChecked()" data-tip="按顺序批量执行已勾选的全部方案">▶ 批跑(${checkedList.length})</button>
+          </div>
+        </div>
+        <div class="pane-scroll" data-scroll-key="plans-left">
+          ${groups.length ? groups.map(g => {
+            const isCol = !!S.collapsedGroups[g.key] && !S.planSearch.trim();
+            const okCnt = g.items.filter(p => S.state.last_runs?.[p.rel_path]?.rc === 0).length;
+            const grpAll = g.items.every(p => S.checkedPlans[p.rel_path]);
+            return `<div class="tree-grp" onclick="toggleGroup('${esc(g.key)}')">
+              <div class="tree-grp-l">
+                <input type="checkbox" class="row-chk" ${grpAll ? "checked" : ""} onclick="event.stopPropagation();toggleGroupCheck('${esc(g.key)}')" data-tip="勾选/取消本组全部方案">
+                <span class="tree-arrow">${isCol ? "▸" : "▾"}</span><span class="trunc">${esc(g.label)}</span>
               </div>
-              <span class="row-meta ${mCls}">${meta}</span>
-            </div>`;
-          }).join(""));
-        }).join("") : `<div class="empty-code">NO MATCH</div>`}
+              <span class="tree-cnt">${okCnt ? `${okCnt}/` : ""}${g.items.length}</span>
+            </div>` + (isCol ? "" : g.items.map(p => {
+              const isAct = p.rel_path === activeRel;
+              const lr = S.state.last_runs?.[p.rel_path];
+              let dot = "idle", meta = esc(p.last_log === "-" ? "" : p.last_log.slice(0, 5)), mCls = "";
+              if (isAct) { dot = "run pulse"; meta = `${Number(act.elapsed).toFixed(0)}s`; mCls = "run"; }
+              else if (lr) { dot = lr.rc === 0 ? "ok" : "fail"; meta = lr.rc === 0 ? "OK" : `E${lr.rc}`; mCls = lr.rc === 0 ? "ok" : "fail"; }
+              return `<div class="row-item ${p.rel_path === S.selectedPlanRel ? "selected" : ""}" onclick="selectPlan('${esc(p.rel_path)}')" ondblclick="selectPlan('${esc(p.rel_path)}').then(()=>startSelectedPlan())" data-tip="${esc(p.name)} — ${esc(p.title)}（双击运行）">
+                <div class="row-item-l">
+                  <input type="checkbox" class="row-chk" ${S.checkedPlans[p.rel_path] ? "checked" : ""} onclick="event.stopPropagation();togglePlanCheck('${esc(p.rel_path)}')">
+                  <span class="dot ${dot}"></span>
+                  <span class="row-code">${esc(shortPlanCode(p.name))}</span>
+                  <span class="row-name">${esc(p.title)}</span>
+                </div>
+                <span class="row-meta ${mCls}">${meta}</span>
+              </div>`;
+            }).join(""));
+          }).join("") : `<div class="empty-code">NO MATCH</div>`}
+        </div>
       </div>
+      <div class="sash-h" onpointerdown="startSplitDrag(event,'nameplateH')" ondblclick="resetSplit('nameplateH')" data-tip="拖动调整铭牌区高度 · 双击重置"></div>
+      ${renderMeterNameplate()}
     </aside><div class="sash-v" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')" data-tip="拖动调宽 · 双击重置"></div>`;
   }
 
   if (!plan) return leftHtml + `<section class="pane" style="flex:1"><div class="empty-code">SELECT PLAN</div></section>`;
 
   const sess = S.sessions[plan.rel_path] || null;
-  const anyRunning = !!activeRel;
   const isThisRunning = activeRel === plan.rel_path;
   const bp = plan.blueprint || { steps: [], tables: [] };
   const steps = sess ? (sess.steps || []) : (bp.steps || []);
@@ -1457,10 +1649,12 @@ function renderPlansView() {
 
   const actionHtml = `<div class="action-strip">
     <div class="as-l">
-      ${isThisRunning
-        ? `<button class="btn danger xs" onclick="stopActiveRun()" data-tip="终止当前运行任务" data-kbd="Shift+F5">■ 停止</button>`
-        : `<button class="btn primary xs" onclick="startSelectedPlan()" data-tip="运行当前测试方案" data-kbd="F5">▶ 运行</button>`}
-      ${anyRunning && !isThisRunning ? `<button class="btn danger xs" onclick="stopActiveRun()" data-tip="终止占用串口的其它任务">■ 停占用</button>` : ""}
+      ${anyRunning
+        ? `<button class="btn danger xs" onclick="stopActiveRun()" data-tip="紧急终止当前单测/批跑/循环任务" data-kbd="Shift+F5">■ 停止</button>`
+        : `<button class="btn primary xs" onclick="startSelectedPlan()" data-tip="运行当前方案（循环>1自动开启循环压测）" data-kbd="F5">▶ ${S.loopCount > 1 ? `循环×${S.loopCount}` : "运行"}</button>`}
+      <label class="chk" data-tip="循环压测次数（1=单次，>1=自动连测并逐轮汇总）"><span class="muted">循环</span><input type="number" class="loop-num" min="1" max="999" value="${S.loopCount}" ${anyRunning ? "disabled" : ""} onchange="S.loopCount=Math.max(1,Number(this.value)||1);saveUiPrefs();renderMain(true)"></label>
+      <label class="chk" data-tip="批跑或循环轮次间的间隔秒数"><span class="muted">间隔s</span><input type="number" class="loop-num" min="0" max="600" step="1" value="${S.loopInterval}" ${anyRunning ? "disabled" : ""} onchange="S.loopInterval=Math.max(0,Number(this.value)||0);saveUiPrefs()"></label>
+      <label class="chk" data-tip="批跑/循环遇不合格项时自动中止队列"><input type="checkbox" ${S.stopOnFail ? "checked" : ""} onchange="S.stopOnFail=this.checked;saveUiPrefs()"><span>遇错停</span></label>
       <label class="chk" data-tip="勾选后同步弹出独立黑窗；不勾则在底部终端查看"><input type="checkbox" ${S.openConsole ? "checked" : ""} onchange="S.openConsole=this.checked"><span>黑窗</span></label>
       <span class="v-sep"></span>
       <button class="btn xs ghost ${S.stepRailOpen ? "on" : ""}" onclick="S.stepRailOpen=!S.stepRailOpen;saveUiPrefs();renderMain(true)" data-tip="显隐左侧步骤轨">步骤 ${stepDone}/${stepTotal}</button>
@@ -1480,10 +1674,15 @@ function renderPlansView() {
           ["na", `NA ${stats.na}`, ""],
         ].map(([k, lbl, c]) => `<button class="fp-btn ${c} ${S.statusFilter === k ? "active" : ""}" onclick="S.statusFilter='${k}';renderMain(true)">${lbl}</button>`).join("")}
       </div>
-      <input type="text" id="dataSearchInput" placeholder="过滤 OAD / 值..." style="width:124px;height:20px" value="${esc(S.dataSearch)}">
+      <input type="text" id="dataSearchInput" placeholder="过滤 OAD / 值..." style="width:112px;height:20px" value="${esc(S.dataSearch)}">
       <button class="btn xs ghost" onclick="exportDataCsv()" data-tip="导出当前视图为 CSV 文件">↓ CSV</button>
     </div>
   </div>`;
+
+  const batchStripHtml = batchRunning ? `<div class="batch-strip">
+    <span><span class="dot run pulse" style="display:inline-block;margin-right:5px"></span>${batch.mode === "loop" ? `循环压测 第 ${batch.current_loop}/${batch.loops} 轮` : `批跑队列 ${batch.done}/${batch.total} (第${batch.current_loop}轮)`} · 合格 ${batch.passed} / 不合格 ${batch.failed}${batch.waiting_sec > 0 ? ` · 间隔倒计时 ${batch.waiting_sec}s` : ""}</span>
+    <button class="btn xs ghost" onclick="S.dockTab='verdicts';S.bottomOpen=true;renderMain(true)">看总览</button>
+  </div>` : "";
 
   const upperHtml = `<div class="upper-work">
     ${S.stepRailOpen ? `<div class="pane alt step-rail">
@@ -1497,6 +1696,7 @@ function renderPlansView() {
   const centerHtml = `<section class="pane center-col">
     ${tabsHtml}
     ${actionHtml}
+    ${batchStripHtml}
     ${sess && sess.error_msg ? `<div class="err-strip">ERR: ${esc(sess.error_msg)}</div>` : ""}
     ${upperHtml}
     ${S.bottomOpen ? `<div class="sash-h" onpointerdown="startSplitDrag(event,'bottomDockH')" ondblclick="resetSplit('bottomDockH')" data-tip="拖动调整底栏高度 · 双击重置"></div>${renderBottomDock(sess, plan)}` : ""}
@@ -2081,7 +2281,7 @@ function renderMain(force = false) {
   document.querySelectorAll("[data-scroll-key]").forEach(el => {
     const k = el.getAttribute("data-scroll-key"), snap = scrollSnap[k];
     if (!snap) return;
-    const autoStick = (k === "term-box") || (k === "dock-body" && (S.dockTab === "frames" || S.dockTab === "events"));
+    const autoStick = (k === "term-box") || (k === "dock-body" && (S.dockTab === "frames" || S.dockTab === "stream"));
     el.scrollTop = (autoStick && snap.atBottom) ? el.scrollHeight : snap.top;
     el.scrollLeft = snap.left;
   });
@@ -2089,7 +2289,8 @@ function renderMain(force = false) {
 }
 
 const SPLIT_DEFAULTS = {
-  mainLeft:    { css: "--main-left",     unit: "px", val: 244, min: 175, max: 460, axis: "x", dir: 1 },
+  mainLeft:    { css: "--main-left",     unit: "px", val: 256, min: 185, max: 460, axis: "x", dir: 1 },
+  nameplateH:  { css: "--nameplate-h",   unit: "px", val: 174, min: 92,  max: 380, axis: "y", dir: -1 },
   stepRailW:   { css: "--step-rail-w",   unit: "px", val: 204, min: 140, max: 380, axis: "x", dir: 1 },
   bottomDockH: { css: "--bottom-dock-h", unit: "px", val: 224, min: 96,  max: 520, axis: "y", dir: -1 },
   rightInspW:  { css: "--right-insp-w",  unit: "px", val: 320, min: 220, max: 560, axis: "x", dir: -1 },
@@ -2236,9 +2437,47 @@ window.jumpToPlan = async (rel) => {
 window.jumpToApp = (name) => { S.view = "apps"; S.appFilter = "全部"; S.appSearch = ""; S.selectedApp = name; renderTopbar(); renderMain(true); };
 window.jumpToEngine = (eng) => { S.view = "engines"; S.selectedEngineKey = "eng:" + eng; renderTopbar(); renderMain(true); };
 
+window.togglePlanCheck = (rel) => { S.checkedPlans[rel] = !S.checkedPlans[rel]; renderMain(true); };
+window.toggleGroupCheck = (gk) => {
+  const groups = groupPlansByDomain(getVisiblePlans());
+  const g = groups.find(x => x.key === gk);
+  if (!g) return;
+  const allOn = g.items.every(p => S.checkedPlans[p.rel_path]);
+  for (const p of g.items) S.checkedPlans[p.rel_path] = !allOn;
+  renderMain(true);
+};
+window.toggleCheckAllVisible = () => {
+  const plans = getVisiblePlans();
+  const allOn = plans.length && plans.every(p => S.checkedPlans[p.rel_path]);
+  for (const p of plans) S.checkedPlans[p.rel_path] = !allOn;
+  renderMain(true);
+};
+window.addThresholdRule = () => {
+  S.thresholdRules.push({ id: Date.now(), on: true, match: "", min: "", max: "" });
+  saveUiPrefs(); renderMain(true);
+};
+window.updateRule = (idx, field, val) => {
+  if (!S.thresholdRules[idx]) return;
+  S.thresholdRules[idx][field] = val;
+  saveUiPrefs();
+  if (field === "on") renderMain(true);
+};
+window.delRule = (idx) => { S.thresholdRules.splice(idx, 1); saveUiPrefs(); renderMain(true); };
+
 window.startSelectedPlan = async () => {
   const plan = findPlanByRel(S.selectedPlanRel);
   if (!plan) return;
+  if (S.loopCount > 1) {
+    const res = await apiPost("/api/batch/start", {
+      items: [{ rel_path: plan.rel_path, args: buildPlanArgs(plan), extra_raw: S.extraRaw[plan.rel_path] || "" }],
+      loops: S.loopCount, interval_sec: S.loopInterval, stop_on_fail: S.stopOnFail,
+      save_log: S.state.save_log, open_console: S.openConsole,
+    });
+    if (!res.ok) { toast(res.body.message || res.body.error || "START FAIL", "err"); return; }
+    toast(res.body.message || "LOOP STARTED", "ok");
+    renderMain(true);
+    return;
+  }
   const res = await apiPost("/api/run", {
     rel_path: plan.rel_path, args: buildPlanArgs(plan), extra_raw: S.extraRaw[plan.rel_path] || "",
     save_log: S.state.save_log, open_console: S.openConsole,
@@ -2247,6 +2486,40 @@ window.startSelectedPlan = async () => {
   if (res.body.session) S.sessions[plan.rel_path] = res.body.session;
   toast("STARTED", "ok");
   renderMain(true);
+};
+window.startBatchChecked = async () => {
+  const rels = Object.keys(S.checkedPlans).filter(k => S.checkedPlans[k] && findPlanByRel(k));
+  if (!rels.length) { toast("NO PLANS CHECKED", "err"); return; }
+  const items = rels.map(rel => {
+    const p = findPlanByRel(rel);
+    return { rel_path: rel, args: buildPlanArgs(p), extra_raw: S.extraRaw[rel] || "" };
+  });
+  const res = await apiPost("/api/batch/start", {
+    items, loops: S.loopCount, interval_sec: S.loopInterval, stop_on_fail: S.stopOnFail,
+    save_log: S.state.save_log, open_console: S.openConsole,
+  });
+  if (!res.ok) { toast(res.body.message || res.body.error || "BATCH FAIL", "err"); return; }
+  S.dockTab = "verdicts"; S.bottomOpen = true;
+  toast(res.body.message || "BATCH STARTED", "ok");
+  renderMain(true);
+};
+window.clearVerdicts = async () => {
+  const r = await apiPost("/api/verdicts/clear");
+  if (r.ok) toast("VERDICTS CLEARED", "ok");
+};
+window.exportVerdictsCsv = () => {
+  const rows = S.state?.verdicts || [];
+  if (!rows.length) { toast("NO VERDICTS", "err"); return; }
+  const q = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const lines = ["序号,时刻,方案脚本,方案名称,轮次,步骤进度,已采,应采,异常项,TX,RX,耗时s,总判定,备注"];
+  for (const v of rows) {
+    lines.push([v.id, v.ts, v.name, v.title, v.loop_no, `${v.step_done}/${v.step_total}`, v.filled_rows, v.applicable_rows, v.fail_rows, v.tx_count, v.rx_count, v.elapsed, v.verdict, v.error_msg].map(q).join(","));
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  a.download = `arale_verdicts_${new Date().toISOString().slice(0,10)}.csv`;
+  a.click();
+  toast("VERDICTS CSV EXPORTED", "ok");
 };
 window.stopActiveRun = async () => { const r = await apiPost("/api/stop"); toast(r.body.message || "STOPPED", r.ok ? "ok" : "err"); };
 
@@ -2641,7 +2914,12 @@ async function boot() {
     S.state = payload.state;
     if (payload.active_session) S.sessions[payload.active_session.plan_rel] = payload.active_session;
     await refreshSelectedSessionIfNeeded(lastActiveRel);
-    lastActiveRel = S.state.active_run?.plan_rel || null;
+    const curActiveRel = S.state.active_run?.plan_rel || null;
+    if (curActiveRel && curActiveRel !== lastActiveRel && S.state.batch?.running && S.view === "plans") {
+      S.selectedPlanRel = curActiveRel;
+      if (!S.openTabs.includes(curActiveRel)) S.openTabs.push(curActiveRel);
+    }
+    lastActiveRel = curActiveRel;
     renderTopbar();
     renderMain();
   });
@@ -2649,9 +2927,10 @@ async function boot() {
   setInterval(() => {
     if (!S.clockBaseMs) return;
     const t = getLiveClockStr();
-    const a = document.getElementById("topLiveClock"), b = document.getElementById("sbLiveClock");
+    const a = document.getElementById("topLiveClock"), b = document.getElementById("sbLiveClock"), c = document.getElementById("npLiveClock");
     if (a) a.textContent = t;
     if (b) b.textContent = t;
+    if (c) c.textContent = t.slice(5);
   }, 1000);
   setInterval(() => { fetch("/api/heartbeat", { method: "POST" }).catch(() => {}); }, 3000);
   window.addEventListener("pagehide", () => { try { navigator.sendBeacon("/api/closing", "{}"); } catch {} });
