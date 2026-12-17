@@ -765,7 +765,8 @@ function applyTheme(theme) {
 
 async function apiGet(url) {
   const r = await fetch(url, { cache: "no-store" });
-  return await r.json();
+  const text = await r.text();
+  try { return JSON.parse(text); } catch { return { ok: false, error: `HTTP ${r.status}` }; }
 }
 
 async function apiPost(url, data = {}) {
@@ -774,7 +775,9 @@ async function apiPost(url, data = {}) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  const body = await r.json();
+  const text = await r.text();
+  let body = {};
+  try { body = JSON.parse(text); } catch { body = { ok: false, error: `HTTP ${r.status}` }; }
   return { ok: r.ok, status: r.status, body };
 }
 
@@ -1732,7 +1735,10 @@ function groupSimPresets(presets) {
 
 function renderSimView() {
   const sim = S.sim;
-  if (!sim) { loadSimState(); return `<section class="pane" style="flex:1"><div class="empty-code">INIT SIM...</div></section>`; }
+  if (!sim) {
+    if (!S._simLoading) loadSimState();
+    return `<section class="pane" style="flex:1"><div class="empty-code">${S._simErr ? esc(S._simErr) : "INIT SIM..."}</div></section>`;
+  }
   const e = sim.env, proto = sim.prototype, channels = proto.channels || [];
   if (!channels.some(c => c.id === S.simChannel)) S.simChannel = channels[0]?.id || "CH485";
   const selNode = (proto.nodes || []).find(n => n.id === S.simSelectedNode) || proto.nodes[0];
@@ -2292,10 +2298,32 @@ function simAnimatePath(path, needsRender = true) {
   }, 240);
 }
 
-window.loadSimState = async () => { S.sim = await apiGet("/api/sim/state"); if (S.view === "sim") renderMain(true); };
+window.loadSimState = async () => {
+  if (S._simLoading) return;
+  S._simLoading = true;
+  S._simErr = "";
+  try {
+    const res = await apiGet("/api/sim/state");
+    if (res && res.prototype) { S.sim = res; }
+    else { S._simErr = res?.error || "SIM API UNAVAILABLE (请重启 GUI 服务)"; }
+  } catch (err) {
+    S._simErr = String(err || "SIM LOAD ERR");
+  } finally {
+    S._simLoading = false;
+    if (S.view === "sim") renderMain(true);
+  }
+};
 window.simSelectNode = (id) => { S.simSelectedNode = id; S.simRightTab = "inspect"; S.rightOpen = true; renderMain(true); };
-window.simSwitchProto = async (pid) => { const r = await apiPost("/api/sim/reset", { proto_id: pid }); if (r.ok) { S.sim = r.body.state; S.simActiveTrace = null; S.simSelectedSeg = null; S.simAnimIdx = -1; renderMain(true); } };
-window.simReset = async () => { const r = await apiPost("/api/sim/reset", { proto_id: S.sim?.proto_id || "single_chip" }); if (r.ok) { S.sim = r.body.state; S.simActiveTrace = null; S.simSelectedSeg = null; S.simAnimIdx = -1; toast("SIM RESET", "ok"); renderMain(true); } };
+window.simSwitchProto = async (pid) => {
+  const r = await apiPost("/api/sim/reset", { proto_id: pid });
+  if (r.ok) { S.sim = r.body.state; S.simActiveTrace = null; S.simSelectedSeg = null; S.simAnimIdx = -1; renderMain(true); }
+  else toast(r.body?.error || "SWITCH FAIL", "err");
+};
+window.simReset = async () => {
+  const r = await apiPost("/api/sim/reset", { proto_id: S.sim?.proto_id || "single_chip" });
+  if (r.ok) { S.sim = r.body.state; S.simActiveTrace = null; S.simSelectedSeg = null; S.simAnimIdx = -1; toast("SIM RESET", "ok"); renderMain(true); }
+  else toast(r.body?.error || "RESET FAIL", "err");
+};
 window.simUpdateEnv = async (patch) => {
   const prevLen = (S.sim?.history || []).length;
   const r = await apiPost("/api/sim/env", patch);
@@ -2304,9 +2332,13 @@ window.simUpdateEnv = async (patch) => {
     if ((r.body.notes || []).length) toast(r.body.notes.join(" · "), "ok");
     if ((S.sim.history || []).length > prevLen && S.sim.last_trace) { S.simActiveTrace = S.sim.last_trace; S.simSelectedSeg = null; simAnimatePath(S.sim.last_trace.path); }
     else renderMain(true);
-  }
+  } else toast(r.body?.error || "ENV ERR", "err");
 };
-window.simStepLoop = async () => { const r = await apiPost("/api/sim/step-loop"); if (r.ok) { S.sim = r.body.state; S.simAnimIdx = -1; renderMain(true); } };
+window.simStepLoop = async () => {
+  const r = await apiPost("/api/sim/step-loop");
+  if (r.ok) { S.sim = r.body.state; S.simAnimIdx = -1; renderMain(true); }
+  else toast(r.body?.error || "LOOP ERR", "err");
+};
 window.simToggleLoop = () => {
   S.simLoopPlaying = !S.simLoopPlaying; clearInterval(S.simLoopTimer);
   if (S.simLoopPlaying) { simStepLoop(); S.simLoopTimer = setInterval(() => { if (S.view === "sim" && S.simLoopPlaying) simStepLoop(); }, 1700); }
@@ -2315,7 +2347,8 @@ window.simToggleLoop = () => {
 window.simSend = async (cmdId) => {
   S.simBottomTab = "live"; S.bottomOpen = true;
   const r = await apiPost("/api/sim/send", { cmd_id: cmdId, channel: S.simChannel, custom_oad: S.simCustomOad });
-  if (r.ok) { S.sim = r.body.state; S.simActiveTrace = r.body.item; S.simSelectedSeg = null; simAnimatePath(r.body.item.path); }
+  if (r.ok && r.body.item) { S.sim = r.body.state; S.simActiveTrace = r.body.item; S.simSelectedSeg = null; simAnimatePath(r.body.item.path); }
+  else toast(r.body?.error || `SEND ERR (${r.status})`, "err");
 };
 window.simReplayHistory = (idx) => {
   const item = (S.sim?.history || [])[idx];
@@ -2485,6 +2518,7 @@ async function boot() {
   loadUiPrefs();
   loadSavedSplits();
   S.state = await apiGet("/api/state");
+  loadSimState();  // 后台预拉演示台初始状态，切换瞬开
   renderTopbar();
   renderMain(true);
 

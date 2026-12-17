@@ -819,7 +819,7 @@ class VirtualMeterLab:
     def _emit_auto_report(self, oi: str, name: str, detail: str, seq: int) -> None:
         oad = f"{oi}0200"
         piid = self._next_piid()
-        apdu = bytes([0x88, 0x01, piid, 0x01]) + p698.oad_bytes(oad) + bytes([0x01]) + p698.encode_data(p698.D_DoubleLongUnsigned, seq) + bytes([0x00, 0x00])
+        apdu = bytes([0x88, 0x01, piid, 0x01]) + p698.oad_bytes(oad) + bytes([0x01]) + p698.encode_data(p698.D_DoubleLongUn, seq) + bytes([0x00, 0x00])
         frame = p698.encode_frame(apdu, ctrl=0xC3)
         rx_d = dissect_698_deep(frame)
         self.report_count += 1
@@ -1042,7 +1042,7 @@ class VirtualMeterLab:
                 tx = p698.encode_frame(tx_apdu, ctrl=0x43)
                 d_clk = _encode_dt_s(self.clock_dt)
                 d_u = p698.encode_data(p698.D_LongUnsigned, int(round(self.voltage_v * 10)))
-                d_e = p698.encode_data(p698.D_DoubleLongUnsigned, int(round(self.forward_total * 10000)))
+                d_e = p698.encode_data(p698.D_DoubleLongUn, int(round(self.forward_total * 10000)))
                 rx_apdu = (
                     bytes([0x85, 0x02, piid, 3])
                     + p698.oad_bytes("40000200") + bytes([0x01]) + d_clk
@@ -1065,9 +1065,9 @@ class VirtualMeterLab:
                 latest = self.freezes["5004"][0]
                 dt_rec = datetime.strptime(latest["stamp"], "%Y-%m-%d %H:%M:%S")
                 row_bytes = (
-                    p698.encode_data(p698.D_DoubleLongUnsigned, int(latest["seq"]))
+                    p698.encode_data(p698.D_DoubleLongUn, int(latest["seq"]))
                     + _encode_dt_s(dt_rec)
-                    + p698.encode_data(p698.D_DoubleLongUnsigned, int(round(latest["energy"] * 10000)))
+                    + p698.encode_data(p698.D_DoubleLongUn, int(round(latest["energy"] * 10000)))
                 )
                 rx_apdu = bytes([0x85, 0x03, piid]) + p698.oad_bytes("50040200") + rcsd + bytes([0x01, 0x01]) + row_bytes + bytes([0x00, 0x00])
                 rx = p698.encode_frame(rx_apdu, ctrl=0xC3)
@@ -1155,12 +1155,12 @@ class VirtualMeterLab:
 
     def _handle_698_get(self, oad: str, channel: str) -> Tuple[int, bytes, str, List[str], List[str]]:
         if oad == "00100401":
-            raw = p698.encode_data(p698.D_DoubleLongUnsigned, int(round(self.forward_total * 10000)))
+            raw = p698.encode_data(p698.D_DoubleLongUn, int(round(self.forward_total * 10000)))
             self._mark_flow("metering", ["m1", "m3"])
             return 0, raw, f"正向有功总槽 (索引01) = {self.forward_total:.4f} kWh", ["ports", "comm_bus", "metering", "storage", "comm_bus", "ports"], [f"经 {channel} 收到 05 01 00100401 (索引01=仅总槽)", "返回单个 uint32 (×10⁻⁴ kWh)，不返回费率数组"]
         if oad.startswith("0010"):
             vals = [self.forward_total, *self.forward_rates]
-            raw = p698.encode_data(p698.D_Array, [(p698.D_DoubleLongUnsigned, int(round(v * 10000))) for v in vals])
+            raw = p698.encode_data(p698.D_Array, [(p698.D_DoubleLongUn, int(round(v * 10000))) for v in vals])
             self._mark_flow("metering", ["m1", "m2", "m3"])
             summary = f"正向有功 全槽(00) 总={self.forward_total:.4f} · T1={self.forward_rates[0]:.2f} T2={self.forward_rates[1]:.2f} T3={self.forward_rates[2]:.2f} T4={self.forward_rates[3]:.2f} kWh"
             return 0, raw, summary, ["ports", "comm_bus", "metering", "storage", "comm_bus", "ports"], [f"经 {channel} 收到 05 01 {oad} (索引00=全槽数组)", "从电量台账读取总槽与 T1~T4", "编码 array(5 × double-long-unsigned) 返回"]
@@ -1190,7 +1190,7 @@ class VirtualMeterLab:
             if recs is None:
                 return 6, b"", f"冻结对象 {oad} 不存在 (DAR=6)", ["ports", "comm_bus", "freeze_mgr", "comm_bus", "ports"], ["冻结台账未命中，返回 DAR=6"]
             latest = recs[0]
-            raw = p698.encode_data(p698.D_Struct, [(p698.D_DoubleLongUnsigned, int(latest["seq"])), (p698.D_DoubleLongUnsigned, int(round(latest["energy"] * 10000)))])
+            raw = p698.encode_data(p698.D_Struct, [(p698.D_DoubleLongUn, int(latest["seq"])), (p698.D_DoubleLongUn, int(round(latest["energy"] * 10000)))])
             self._mark_flow("freeze_mgr", ["f2", "f3"])
             return 0, raw, f"冻结 {code} 最新 #{latest['seq']} · {latest['stamp']} · {latest['energy']:.4f} kWh", ["ports", "comm_bus", "freeze_mgr", "storage", "comm_bus", "ports"], [f"读取 {code} 最新冻结记录 #{latest['seq']}"]
         if oad.startswith("30"):
@@ -1198,7 +1198,7 @@ class VirtualMeterLab:
             recs = self.events.get(oi)
             if recs is None:
                 return 6, b"", f"事件对象 {oad} 不存在 (DAR=6)", ["ports", "comm_bus", "event_mgr", "comm_bus", "ports"], ["事件目录未命中，返回 DAR=6"]
-            raw = p698.encode_data(p698.D_DoubleLongUnsigned, len(recs))
+            raw = p698.encode_data(p698.D_DoubleLongUn, len(recs))
             latest_txt = f"最近 @ {recs[0]['stamp']} ({recs[0]['detail']})" if recs else "暂无记录"
             return 0, raw, f"事件 {oi} 累计 {len(recs)} 次 · {latest_txt}", ["ports", "comm_bus", "event_mgr", "storage", "comm_bus", "ports"], [f"从存储区读取 {oi} 事件计数与记录"]
         if oad.startswith("F100"):

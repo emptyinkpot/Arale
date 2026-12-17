@@ -284,40 +284,40 @@ class AraleGuiHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "message": "正在后台只读探明实表能力..."})
             return
 
-        if path == "/api/sim/reset":
-            pid = body.get("proto_id")
-            self._send_json({"ok": True, "state": srv.sim.reset(str(pid) if pid else None)})
-            return
-
-        if path == "/api/sim/env":
-            res = srv.sim.update_env(body)
-            self._send_json({"ok": True, **res})
-            return
-
-        if path == "/api/sim/step-loop":
-            self._send_json({"ok": True, "state": srv.sim.step_loop()})
-            return
-
-        if path == "/api/sim/send":
-            cmd_id = str(body.get("cmd_id") or "get_energy")
-            channel = str(body.get("channel") or "CH485")
-            custom_oad = str(body.get("custom_oad") or "")
-            res = srv.sim.send_command(cmd_id, channel=channel, custom_oad=custom_oad)
-            self._send_json({"ok": True, **res})
-            return
-
-        if path == "/api/sim/dissect":
-            raw_hex = str(body.get("hex") or "")
-            res = dissect_raw_hex(raw_hex)
-            self._send_json(res, status=200 if res.get("ok") else 400)
-            return
-
-        if path == "/api/sim/scenario":
-            sid = str(body.get("scenario_id") or "")
-            step_idx = int(body.get("step_index", 0))
-            res = srv.sim.run_scenario_step(sid, step_idx)
-            self._send_json(res, status=200 if res.get("ok") else 400)
-            return
+        if path.startswith("/api/sim/"):
+            try:
+                if path == "/api/sim/reset":
+                    pid = body.get("proto_id")
+                    self._send_json({"ok": True, "state": srv.sim.reset(str(pid) if pid else None)})
+                    return
+                if path == "/api/sim/env":
+                    res = srv.sim.update_env(body)
+                    self._send_json({"ok": True, **res})
+                    return
+                if path == "/api/sim/step-loop":
+                    self._send_json({"ok": True, "state": srv.sim.step_loop()})
+                    return
+                if path == "/api/sim/send":
+                    cmd_id = str(body.get("cmd_id") or "get_energy")
+                    channel = str(body.get("channel") or "CH485")
+                    custom_oad = str(body.get("custom_oad") or "")
+                    res = srv.sim.send_command(cmd_id, channel=channel, custom_oad=custom_oad)
+                    self._send_json({"ok": True, **res})
+                    return
+                if path == "/api/sim/dissect":
+                    raw_hex = str(body.get("hex") or "")
+                    res = dissect_raw_hex(raw_hex)
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+                if path == "/api/sim/scenario":
+                    sid = str(body.get("scenario_id") or "")
+                    step_idx = int(body.get("step_index", 0))
+                    res = srv.sim.run_scenario_step(sid, step_idx)
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status=500)
+                return
 
         if path == "/api/rescan":
             ctrl.rescan()
