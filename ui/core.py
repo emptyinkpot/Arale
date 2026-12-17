@@ -476,7 +476,7 @@ def fmt_dar(dar: Any) -> str:
     if dar is None:
         return "-"
     label = DAR_LABELS.get(dar)
-    return f"DAR={dar}({label})" if label else f"DAR={dar}"
+    return f"{dar} ({label})" if label else f"DAR={dar}"
 
 
 def oad_label(oad: str) -> str:
@@ -1815,7 +1815,7 @@ class LiveRunSession:
                 "oad": rec_oad,
                 "meta": [
                     {"k": "记录 OAD", "v": rec_oad},
-                    {"k": "查询方式", "v": f"按时标 {q_stamp}" if q_stamp else (f"位置 {pos_v}" if pos_v is not None else "-")},
+                    {"k": "查询方式", "v": f"按时标 {q_stamp} (Selector1)" if q_stamp else (f"上 {pos_v} 次 (Selector9={pos_v})" if pos_v is not None else "-")},
                     {"k": "冻结序号", "v": str(rec.get("sequence", "-"))},
                     {"k": "冻结时标", "v": str(rec.get("stamp", "-"))},
                     {"k": "通道/项数", "v": f"ch={rec.get('channel', 0)} · {len(vals)} 项"},

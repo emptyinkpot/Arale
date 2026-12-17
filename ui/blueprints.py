@@ -430,28 +430,28 @@ def _bp_4_1() -> Dict[str, Any]:
         "steps": [
             *_common_head(True, False),
             _step("cfg", "读取瞬时冻结关联配置", "50000300", ["读取瞬时冻结关联配置"]),
-            _step("before", "读取触发前表钟与历史瞬时冻结", "位置 1..4", ["读取触发前表钟与历史瞬时冻结"]),
+            _step("before", "读取触发前表钟与历史瞬时冻结", "Selector9 上1~4次", ["读取触发前表钟与历史瞬时冻结"]),
             _step("t1", "执行瞬时冻结触发 (1/4)", "50000300 动作", ["执行瞬时冻结触发 (1/4)"]),
             _step("t2", "执行瞬时冻结触发 (2/4)", "间隔 ≥60s", ["执行瞬时冻结触发 (2/4)", "等待第 2/4 次触发间隔"]),
             _step("t3", "执行瞬时冻结触发 (3/4)", "间隔 ≥60s", ["执行瞬时冻结触发 (3/4)", "等待第 3/4 次触发间隔"]),
-            _step("t4", "执行瞬时冻结触发 (4/4)", "验证 3 条轮换 + 位4空", ["执行瞬时冻结触发 (4/4)", "等待第 4/4 次触发间隔"]),
+            _step("t4", "执行瞬时冻结触发 (4/4)", "验证 3 次轮换 + 上4次越界空", ["执行瞬时冻结触发 (4/4)", "等待第 4/4 次触发间隔"]),
             *_common_tail(False, True),
         ],
         "tables": [
             _table(
                 "triggers",
-                "瞬时冻结 4 次触发与 4 位置轮换矩阵表 (50000200)",
+                "瞬时冻结 4 次触发与历史队列轮换表 (50000200 · Selector9)",
                 [
-                    _col("stage", "阶段", "112px"),
-                    _col("dar", "触发DAR", "82px", True),
-                    _col("p1", "位置 1 (最新)", "155px", True),
-                    _col("p2", "位置 2", "155px", True),
-                    _col("p3", "位置 3", "155px", True),
-                    _col("p4", "位置 4 (应空)", "110px", True),
+                    _col("stage", "阶段", "104px"),
+                    _col("dar", "触发DAR", "78px", True),
+                    _col("p1", "上 1 次 (最新)", "98px", True),
+                    _col("p2", "上 2 次", "94px", True),
+                    _col("p3", "上 3 次 (满容)", "98px", True),
+                    _col("p4", "上 4 次 (越界)", "82px", True),
                     _col("cmp", "当前 vs 冻结比对", ""),
                 ],
                 rows,
-                "规范：保存最近 3 次，第 4 次触发后位置 1~3 应为第 4/3/2 次，位置 4 返回空",
+                "规范(深度 N=3)：第 4 次触发后 上1~3次 应为第 4/3/2 次，上4次(越界) 返回空",
             ),
         ],
     }
@@ -534,26 +534,26 @@ def _bp_4_3() -> Dict[str, Any]:
                     _col("rev", "反向有功 (当前 / 冻结)", "", True),
                 ],
                 [
-                    _row("before", {"stage": "触发前基线", "target": "位置 1"}),
+                    _row("before", {"stage": "触发前基线", "target": "上 1 次 (最新)"}),
                     _row("h1", {"stage": "第 1 次整点", "target": "下一整点"}),
                     _row("h2", {"stage": "第 2 次整点", "target": "下二整点"}),
                 ],
             ),
             _table(
                 "cap254",
-                "表 2：254 条容量边界探读表 (位置 254 vs 255)",
+                "表 2：254 条容量边界探读表 (Selector9 上254次 vs 上255次)",
                 [
-                    _col("stage", "探读阶段", "120px"),
-                    _col("pos", "位置", "72px", True, "center"),
-                    _col("state", "返回状态", "130px"),
-                    _col("seq", "序号", "80px", True, "center"),
+                    _col("stage", "探读阶段", "105px"),
+                    _col("pos", "记录次序 (Selector9)", "135px", True),
+                    _col("state", "返回状态", "115px"),
+                    _col("seq", "序号", "76px", True, "center"),
                     _col("stamp", "冻结时标", "", True),
                 ],
                 [
-                    _row("before_254", {"stage": "触发前", "pos": "pos 254"}),
-                    _row("before_255", {"stage": "触发前", "pos": "pos 255"}),
-                    _row("after_254", {"stage": "触发后", "pos": "pos 254"}),
-                    _row("after_255", {"stage": "触发后", "pos": "pos 255"}),
+                    _row("before_254", {"stage": "触发前", "pos": "上 254 次 (满容)"}),
+                    _row("before_255", {"stage": "触发前", "pos": "上 255 次 (越界)"}),
+                    _row("after_254", {"stage": "触发后", "pos": "上 254 次 (满容)"}),
+                    _row("after_255", {"stage": "触发后", "pos": "上 255 次 (越界)"}),
                 ],
             ),
         ],
@@ -562,7 +562,7 @@ def _bp_4_3() -> Dict[str, Any]:
 
 def _bp_4_4() -> Dict[str, Any]:
     targets = [
-        ("before", "触发前基线", "位置 1"),
+        ("before", "触发前基线", "上 1 次 (最新)"),
         ("普通跨日", "普通跨日", "2027-03-16 00:00:00"),
         ("跨月", "跨月零点", "2027-04-01 00:00:00"),
         ("跨年", "跨年零点", "2028-01-01 00:00:00"),
@@ -571,7 +571,7 @@ def _bp_4_4() -> Dict[str, Any]:
         "kind": "4_4",
         "steps": [
             *_common_head(True, True),
-            _step("base", "读取日冻结配置与历史记录", "50040300 · 位置 1..3", ["读取日冻结配置与历史记录"]),
+            _step("base", "读取日冻结配置与历史记录", "50040300 · 上1~3次", ["读取日冻结配置与历史记录"]),
             _step("d1", "日冻结跨界 (1/3): 普通跨日", "2027-03-16 00:00:00", ["普通跨日"]),
             _step("d2", "日冻结跨界 (2/3): 跨月", "2027-04-01 00:00:00", ["跨月"]),
             _step("d3", "日冻结跨界 (3/3): 跨年", "2028-01-01 00:00:00", ["跨年"]),
@@ -582,11 +582,11 @@ def _bp_4_4() -> Dict[str, Any]:
                 "days",
                 "日冻结跨零点核对表 (50040200)",
                 [
-                    _col("scene", "场景", "96px"),
-                    _col("target", "目标零点", "152px", True),
-                    _col("seq", "实读序号", "74px", True, "center"),
-                    _col("stamp", "实读时标", "152px", True),
-                    _col("pos_cmp", "Pos1/Pos2 序号核对", "145px", True),
+                    _col("scene", "场景", "92px"),
+                    _col("target", "目标零点", "146px", True),
+                    _col("seq", "实读序号", "72px", True, "center"),
+                    _col("stamp", "实读时标", "146px", True),
+                    _col("pos_cmp", "上1次/上2次 序号差", "150px", True),
                     _col("summary", "当前 vs 冻结摘要", ""),
                 ],
                 [_row(rid, {"scene": scn, "target": tgt}) for rid, scn, tgt in targets],
@@ -614,18 +614,18 @@ def _bp_4_5() -> Dict[str, Any]:
         "tables": [
             _table(
                 "switches",
-                "时区/时段切换冻结与 2 次容量轮换表 (50080200 / 50090200)",
+                "时区/时段切换冻结与历史队列轮换表 (50080200 / 50090200 · Selector9)",
                 [
-                    _col("kind", "轮次 / 场景", "135px"),
-                    _col("oad", "记录OAD", "88px", True),
+                    _col("kind", "轮次 / 场景", "124px"),
+                    _col("oad", "记录OAD", "84px", True),
                     _col("dar", "切套DAR", "78px", True),
-                    _col("p1", "位置 1 (最新)", "155px", True),
-                    _col("p2", "位置 2", "155px", True),
-                    _col("p3", "位置 3 (应空)", "110px", True),
+                    _col("p1", "上 1 次 (最新)", "98px", True),
+                    _col("p2", "上 2 次 (满容)", "98px", True),
+                    _col("p3", "上 3 次 (越界)", "82px", True),
                     _col("summary", "当前 vs 冻结摘要", ""),
                 ],
                 rows,
-                "规范：约定切换冻结保存最近 2 次，位置 3 应为空",
+                "规范(深度 N=2)：保存最近 2 次，上 3 次(越界) 应返回空",
             ),
         ],
     }
@@ -677,15 +677,15 @@ def _bp_4_6() -> Dict[str, Any]:
             ),
             _table(
                 "backfill",
-                "表 3：断电补冻 12 条结算记录与容量边界表 (位置 1..13)",
+                "表 3：断电补冻 12 条结算记录与容量边界表 (Selector9 上1~13次)",
                 [
-                    _col("pos", "位置", "68px", True, "center"),
-                    _col("seq", "序号", "76px", True, "center"),
-                    _col("stamp", "冻结时标", "155px", True),
+                    _col("pos", "记录次序", "110px", True),
+                    _col("seq", "序号", "72px", True, "center"),
+                    _col("stamp", "冻结时标", "150px", True),
                     _col("summary", "结算电量摘要", ""),
                     _col("cap", "容量预期", "115px"),
                 ],
-                [_row(f"p{i}", {"pos": f"pos {i}", "cap": "应有效 (12条内)" if i <= 12 else "应空 (超12条)"}) for i in range(1, 14)],
+                [_row(f"p{i}", {"pos": f"上 {i} 次" + (" (最新)" if i == 1 else (" (满容)" if i == 12 else (" (越界)" if i == 13 else ""))), "cap": "应有效 (12次内)" if i <= 12 else "应空 (越界)"}) for i in range(1, 14)],
             ),
         ],
     }
@@ -722,15 +722,15 @@ def _bp_4_7() -> Dict[str, Any]:
             ),
             _table(
                 "cap6",
-                "表 2：6 次存储容量边界探读表 (位置 1..7)",
+                "表 2：6 次存储容量边界探读表 (Selector9 上1~7次)",
                 [
-                    _col("pos", "位置", "68px", True, "center"),
-                    _col("seq", "序号", "76px", True, "center"),
-                    _col("stamp", "冻结时标", "155px", True),
-                    _col("val", "阶梯用电量 (20320200)", "155px", True, "right"),
+                    _col("pos", "记录次序", "110px", True),
+                    _col("seq", "序号", "72px", True, "center"),
+                    _col("stamp", "冻结时标", "150px", True),
+                    _col("val", "阶梯用电量 (20320200)", "150px", True, "right"),
                     _col("cap", "容量预期", ""),
                 ],
-                [_row(f"p{i}", {"pos": f"pos {i}", "cap": "应有效 (6次内)" if i <= 6 else "应空 (超6次)"}) for i in range(1, 8)],
+                [_row(f"p{i}", {"pos": f"上 {i} 次" + (" (最新)" if i == 1 else (" (满容)" if i == 6 else (" (越界)" if i == 7 else ""))), "cap": "应有效 (6次内)" if i <= 6 else "应空 (越界)"}) for i in range(1, 8)],
             ),
         ],
     }
@@ -738,7 +738,7 @@ def _bp_4_7() -> Dict[str, Any]:
 
 def _bp_4_8() -> Dict[str, Any]:
     rows = [
-        _row("base", {"round": "测试前基线", "target": "位置 1"}),
+        _row("base", {"round": "测试前基线", "target": "上 1 次 (最新)"}),
         _row("r1", {"round": "第 1 轮跨月", "target": "2028-04-01 00:00:00"}),
         _row("r2", {"round": "第 2 轮跨月", "target": "2028-05-01 00:00:00"}),
     ]
@@ -756,14 +756,14 @@ def _bp_4_8() -> Dict[str, Any]:
                 "months",
                 "月冻结跨月末零点核对表 (50060200)",
                 [
-                    _col("round", "轮次", "95px"),
-                    _col("target", "目标月初零点", "152px", True),
-                    _col("by_stamp", "按时标实读 (序号/时标)", "185px", True),
-                    _col("pos1", "Pos 1 最新 (序号/时标)", "185px", True),
+                    _col("round", "轮次", "92px"),
+                    _col("target", "目标月初零点", "146px", True),
+                    _col("by_stamp", "按时标实读 (Selector1)", "172px", True),
+                    _col("pos1", "上 1 次最新 (Selector9)", "172px", True),
                     _col("summary", "当前 vs 冻结摘要", ""),
                 ],
                 rows,
-                "按时标与 Pos 1 分列展示，防止漏冻时被旧记录覆盖伪装合格",
+                "按时标(Selector1) 与 上1次(Selector9) 分列展示，防止漏冻时被旧记录伪装合格",
             ),
         ],
     }
@@ -792,16 +792,16 @@ def _bp_5_1() -> Dict[str, Any]:
             ),
             _table(
                 "recs",
-                "表 2：过流最近 10 次历史记录表 (30050700)",
+                "表 2：过流最近 10 次历史记录表 (30050700 · Selector9)",
                 [
-                    _col("pos", "位", "52px", True, "center"),
+                    _col("pos", "记录次序", "86px", True),
                     _col("seq", "序号", "68px", True, "center"),
-                    _col("start", "发生时刻", "152px", True),
-                    _col("end", "结束时刻", "152px", True),
-                    _col("e_start", "发生正向总", "115px", True, "right"),
+                    _col("start", "发生时刻", "146px", True),
+                    _col("end", "结束时刻", "146px", True),
+                    _col("e_start", "发生正向总", "110px", True, "right"),
                     _col("e_end", "结束正向总", "", True, "right"),
                 ],
-                [_row(f"p{i}", {"pos": f"#{i}"}) for i in range(1, 11)],
+                [_row(f"p{i}", {"pos": f"上 {i} 次" + (" (最新)" if i == 1 else (" (满容)" if i == 10 else ""))}) for i in range(1, 11)],
             ),
         ],
     }
@@ -895,16 +895,16 @@ def _bp_5_11() -> Dict[str, Any]:
             ),
             _table(
                 "recs",
-                "表 2：最近 10 次误动作记录表 (302B0200)",
+                "表 2：最近 10 次误动作记录表 (302B0200 · Selector9)",
                 [
-                    _col("pos", "位", "52px", True, "center"),
+                    _col("pos", "记录次序", "86px", True),
                     _col("seq", "序号", "68px", True, "center"),
-                    _col("start", "发生时刻", "152px", True),
-                    _col("end", "结束时刻", "152px", True),
-                    _col("relay", "开关状态", "95px", True),
+                    _col("start", "发生时刻", "146px", True),
+                    _col("end", "结束时刻", "146px", True),
+                    _col("relay", "开关状态", "92px", True),
                     _col("energy", "关联正向总", "", True, "right"),
                 ],
-                [_row(f"p{i}", {"pos": f"#{i}"}) for i in range(1, 11)],
+                [_row(f"p{i}", {"pos": f"上 {i} 次" + (" (最新)" if i == 1 else (" (满容)" if i == 10 else ""))}) for i in range(1, 11)],
             ),
         ],
     }
@@ -2156,12 +2156,12 @@ class SheetTracker:
                 self._update_row("days", rid, {"seq": str(meta.get("seq", "-")), "stamp": str(meta.get("stamp", "-")), "summary": val}, seq, st, detail=detail)
             elif pos == 1:
                 self._mem[f"4_4_p1_{rid}"] = meta.get("seq")
-                self._update_row("days", rid, {"pos_cmp": f"P1=#{meta.get('seq', '-')}"}, seq, st, preserve_status=True)
+                self._update_row("days", rid, {"pos_cmp": f"上1=#{meta.get('seq', '-')}"}, seq, st, preserve_status=True)
             elif pos == 2:
                 p1 = self._mem.get(f"4_4_p1_{rid}")
                 p2 = meta.get("seq")
                 diff_s = f" (Δ={p1 - p2})" if isinstance(p1, int) and isinstance(p2, int) else ""
-                self._update_row("days", rid, {"pos_cmp": f"P1=#{p1} / P2=#{p2}{diff_s}"}, seq, st, preserve_status=True)
+                self._update_row("days", rid, {"pos_cmp": f"上1=#{p1} / 上2=#{p2}{diff_s}"}, seq, st, preserve_status=True)
 
     def _route_4_5(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
         if svc in ("activate_zone_table", "activate_day_tables"):
