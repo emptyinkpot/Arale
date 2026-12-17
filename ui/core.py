@@ -450,6 +450,24 @@ class EventRow:
     style: str = "white"
 
 
+@dataclass
+class LiveLogItem:
+    id: int
+    clock: str
+    kind: str  # "step" | "tx" | "rx" | "data" | "wait" | "event"
+    tag: str
+    text: str
+    detail: str = ""
+    hex_str: str = ""
+    protocol: str = ""
+    target: str = ""
+    level: str = ""  # "" | "ok" | "warn" | "err" | "tx" | "rx" | "wait" | "step"
+    wait_id: str = ""
+    wait_total: float = 0.0
+    wait_rem: float = 0.0
+    wait_done: bool = False
+
+
 def fmt_dar(dar: Any) -> str:
     if dar is None:
         return "-"
@@ -632,13 +650,17 @@ class LiveRunSession:
         self.data_rows: List[DataRow] = []
         self.frame_rows: List[FrameRow] = []
         self.event_rows: List[EventRow] = []
+        self.live_log: List[LiveLogItem] = []  # 动作+报文+解析+倒数统一时间线
         self.output_lines: List[str] = []
         self.seq = 0
+        self._live_seq = 0
         self._lock = threading.Lock()
         self._server: Optional[socket.socket] = None
         self._proc: Optional[subprocess.Popen] = None
         self._stop_srv = threading.Event()
         self._frame_by_tid: Dict[str, int] = {}
+        self._live_by_tid: Dict[str, int] = {}
+        self._wait_idx: Dict[str, int] = {}
 
     @property
     def is_running(self) -> bool:
@@ -931,11 +953,56 @@ class LiveRunSession:
         if len(self.steps) > 48:
             self.steps = self.steps[-48:]
 
+    def _append_live_locked(self, item: LiveLogItem, tid: str = "") -> None:
+        self.live_log.append(item)
+        if len(self.live_log) > 1200:
+            drop = len(self.live_log) - 1200
+            self.live_log = self.live_log[drop:]
+            self._live_by_tid = {k: v - drop for k, v in self._live_by_tid.items() if v >= drop}
+            self._wait_idx = {k: v - drop for k, v in self._wait_idx.items() if v >= drop}
+        if tid:
+            self._live_by_tid[tid] = len(self.live_log) - 1
+
+    def _upsert_wait_locked(self, clk: str, evt: Dict[str, Any]) -> None:
+        wid = str(evt.get("wait_id") or "w")
+        label = str(evt.get("label") or "等待")
+        total = max(0.0, float(evt.get("total") or 0.0))
+        rem = max(0.0, float(evt.get("remaining") or 0.0))
+        done = bool(evt.get("done", False))
+        t_s = f"{int(round(total))}" if abs(total - round(total)) < 0.05 else f"{total:.1f}"
+        r_s = f"{int(round(rem))}" if abs(rem - round(rem)) < 0.05 else f"{rem:.1f}"
+        text = f"{label} {t_s}s ({'已完成' if done else f'剩余 {r_s}s'})"
+        idx = self._wait_idx.get(wid)
+        if idx is not None and 0 <= idx < len(self.live_log):
+            cur = self.live_log[idx]
+            cur.clock = clk
+            cur.text = text
+            cur.wait_total = total
+            cur.wait_rem = rem
+            cur.wait_done = done
+            cur.level = "ok" if done else "wait"
+            return
+        self._live_seq += 1
+        item = LiveLogItem(
+            id=self._live_seq, clock=clk, kind="wait", tag="WAIT", text=text,
+            level="ok" if done else "wait", wait_id=wid, wait_total=total, wait_rem=rem, wait_done=done,
+        )
+        self._append_live_locked(item)
+        self._wait_idx[wid] = len(self.live_log) - 1
+
     def _append_data_locked(self, row: DataRow) -> None:
         self.data_rows.append(row)
         self.sheet.on_data_row(row, self.seq + 1)
         if len(self.data_rows) > 500:
             self.data_rows = self.data_rows[-500:]
+        st = row.style or ""
+        lvl = "err" if "red" in st else ("warn" if "yellow" in st else "ok")
+        self._live_seq += 1
+        self._append_live_locked(LiveLogItem(
+            id=self._live_seq, clock=row.clock, kind="data", tag="DATA",
+            text=f"[{row.chip}] {row.oad} {row.label} → {row.value}",
+            detail=row.extra if row.extra != "-" else "", level=lvl, target=row.oad,
+        ))
 
     def _append_frame_locked(self, row: FrameRow) -> None:
         self.frame_rows.append(row)
@@ -944,11 +1011,26 @@ class LiveRunSession:
             self._frame_by_tid.clear()
         if row.tx_id:
             self._frame_by_tid[row.tx_id] = len(self.frame_rows) - 1
+        is_tx = row.direction.startswith("发")
+        self._live_seq += 1
+        self._append_live_locked(LiveLogItem(
+            id=self._live_seq, clock=row.clock, kind="tx" if is_tx else "rx",
+            tag=row.direction, text=f"{row.protocol} {row.target} ({row.length})",
+            detail=row.hex_str, hex_str=row.hex_str, protocol=row.protocol,
+            target=row.target, level="tx" if is_tx else "rx",
+        ), tid=row.tx_id)
 
     def _append_event_locked(self, clock: str, tag: str, text: str, style: str = "white") -> None:
         self.event_rows.append(EventRow(clock=clock, tag=tag, text=text, style=style))
         if len(self.event_rows) > 500:
             self.event_rows = self.event_rows[-500:]
+        st = style or ""
+        lvl = "err" if ("red" in st or tag in ("ERR", "STOP")) else ("warn" if "yellow" in st else ("ok" if ("green" in st or tag == "OK") else ("step" if tag in ("STEP", "RUN") else "")))
+        self._live_seq += 1
+        self._append_live_locked(LiveLogItem(
+            id=self._live_seq, clock=clock, kind="step" if tag == "STEP" else "event",
+            tag=tag, text=text, level=lvl,
+        ))
 
     def _append_output_locked(self, line: str) -> None:
         self.output_lines.append(line)
@@ -1011,15 +1093,23 @@ class LiveRunSession:
             elif kind == "application.observation":
                 msg = f"{evt.get('name', '').split('.')[-1]}({evt.get('address') or '-'}) {evt.get('detail') or ''}"
                 self._append_event_locked(clk, "OBS", msg[:110], "white")
+            elif kind == "wait":
+                self._upsert_wait_locked(clk, evt)
             elif kind in ("serial.tx", "serial.rx", "serial.rx.frame"):
                 self._handle_frame_locked(clk, kind, evt)
             elif kind == "transaction.complete":
                 tid = str(evt.get("transaction_id") or "")
                 el = evt.get("elapsed")
-                if tid and tid in self._frame_by_tid and el is not None:
-                    idx = self._frame_by_tid[tid]
-                    if 0 <= idx < len(self.frame_rows):
-                        self.frame_rows[idx].length = f"{self.frame_rows[idx].length} {float(el)*1000:.0f}ms"
+                if tid and el is not None:
+                    ms_s = f"{float(el)*1000:.0f}ms"
+                    if tid in self._frame_by_tid:
+                        idx = self._frame_by_tid[tid]
+                        if 0 <= idx < len(self.frame_rows):
+                            self.frame_rows[idx].length = f"{self.frame_rows[idx].length} {ms_s}"
+                    if tid in self._live_by_tid:
+                        lidx = self._live_by_tid[tid]
+                        if 0 <= lidx < len(self.live_log) and ms_s not in self.live_log[lidx].text:
+                            self.live_log[lidx].text = f"{self.live_log[lidx].text} · {ms_s}"
             self.seq += 1
         self._notify()
 
@@ -1469,6 +1559,7 @@ class LiveRunSession:
                 "data_rows": list(self.data_rows),
                 "frame_rows": list(self.frame_rows),
                 "event_rows": list(self.event_rows),
+                "live_log": list(self.live_log),
                 "output_lines": list(self.output_lines),
                 "seq": self.seq,
             }
@@ -1479,6 +1570,7 @@ class LiveRunSession:
         snap["data_rows"] = [asdict(r) for r in snap["data_rows"]]
         snap["frame_rows"] = [asdict(f) for f in snap["frame_rows"]]
         snap["event_rows"] = [asdict(e) for e in snap["event_rows"]]
+        snap["live_log"] = [asdict(x) for x in snap["live_log"]]
         return snap
 
 

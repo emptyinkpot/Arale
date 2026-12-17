@@ -262,9 +262,55 @@ def _tui_feed_send(kind, channel=None, fields=None):
             _TUI_SOCK = None
 
 
+_ORIG_SLEEP = time.sleep
+_IN_WAIT = threading.local()
+_WAIT_SEQ = 0
+_WAIT_LOCK = threading.Lock()
+
+
 def step(title, detail="", *, status="running", channel="B"):
     """记录流程步骤节点，供 TUI 实时流程图展示。"""
     return emit("step", channel=channel, title=str(title), detail=str(detail), status=str(status))
+
+
+def wait(seconds, label="等待", *, interval=1.0):
+    """可观测倒计时等待：向 GUI/TUI 原地推送每秒剩余倒数。"""
+    total = float(seconds or 0.0)
+    if total <= 0:
+        return
+    if not os.environ.get("ARALE_TUI_FEED", "").strip():
+        _ORIG_SLEEP(total)
+        return
+    global _WAIT_SEQ
+    with _WAIT_LOCK:
+        _WAIT_SEQ += 1
+        wid = f"w{_WAIT_SEQ}"
+    deadline = time.monotonic() + total
+    prev_flag = getattr(_IN_WAIT, "active", False)
+    _IN_WAIT.active = True
+    try:
+        _tui_feed_send("wait", "B", {"wait_id": wid, "label": str(label), "total": round(total, 1), "remaining": round(total, 1), "done": False})
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            _ORIG_SLEEP(min(interval, rem))
+            rem = max(0.0, deadline - time.monotonic())
+            _tui_feed_send("wait", "B", {"wait_id": wid, "label": str(label), "total": round(total, 1), "remaining": round(rem, 1), "done": rem <= 0.05})
+        _tui_feed_send("wait", "B", {"wait_id": wid, "label": str(label), "total": round(total, 1), "remaining": 0.0, "done": True})
+    finally:
+        _IN_WAIT.active = prev_flag
+
+
+def _gui_sleep_proxy(secs):
+    if secs >= 2.0 and not getattr(_IN_WAIT, "active", False) and os.environ.get("ARALE_TUI_FEED", "").strip():
+        wait(secs, "等待")
+        return
+    _ORIG_SLEEP(secs)
+
+
+if os.environ.get("ARALE_TUI_FEED", "").strip() and time.sleep is _ORIG_SLEEP:
+    time.sleep = _gui_sleep_proxy  # GUI 运行下自动为 >=2s 的 sleep 提供实时倒数
 
 
 def _event_session():

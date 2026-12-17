@@ -626,11 +626,19 @@ html[data-theme="dark"] .lcd-f.warn { color: #fca5a5; }
 .num-r { text-align: right; font-family: var(--mono); }
 .stream-row {
   padding: 2px 8px; border-bottom: 1px solid var(--border-sub); font-family: var(--mono); font-size: 11.2px;
-  display: flex; gap: 7px; align-items: baseline;
+  display: flex; gap: 6px; align-items: center; min-height: 22px;
 }
+.stream-row.step-r { background: var(--bg-1); font-weight: 700; border-left: 3px solid var(--accent); padding-left: 5px; color: var(--text); }
+.stream-row.tx-r { cursor: pointer; color: var(--accent-text); }
+.stream-row.rx-r { cursor: pointer; color: var(--green); }
+.stream-row.tx-r:hover, .stream-row.rx-r:hover { background: var(--bg-hover); }
 .stream-row.ok-val { color: var(--green); }
 .stream-row.alert { background: var(--red-soft); color: var(--red); font-weight: 700; border-left: 3px solid var(--red); padding-left: 5px; }
 .stream-row.warn { background: var(--amber-soft); color: var(--amber); border-left: 3px solid var(--amber); padding-left: 5px; }
+.stream-row.wait-r { background: var(--amber-soft); color: var(--amber); font-weight: 700; border-left: 3px solid var(--amber); padding-left: 5px; }
+.stream-hex { color: var(--text-dim); font-size: 10.6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 80px; }
+.wait-bar { width: 64px; height: 5px; background: var(--border); border-radius: 1px; overflow: hidden; flex-shrink: 0; }
+.wait-bar > i { display: block; height: 100%; background: var(--amber); transition: width .25s linear; }
 .rule-row { display: grid; grid-template-columns: 16px 1fr 48px 48px 18px; gap: 3px; align-items: center; padding: 3px 6px; border-bottom: 1px solid var(--border-sub); }
 .rule-row input[type="text"], .rule-row input[type="number"] { height: 20px; padding: 0 4px; font-size: 10.8px; font-family: var(--mono); width: 100%; }
 </style>
@@ -736,9 +744,10 @@ const S = {
   mainGridMode: "sheet",    // sheet | data
   statusFilter: "all",      // all | ok | fail | warn | pending | na
   dataSearch: "",
-  dockTab: "stream",        // verdicts | stream | frames | output | logs
+  dockTab: "stream",        // stream(实时日志) | verdicts | frames | output | logs
   dockSearch: "",
   logOnlyAlerts: false,
+  logShowFrames: true,
   checkedPlans: {},         // { rel_path: true }
   loopCount: 1,
   loopInterval: 2,
@@ -1235,24 +1244,62 @@ function getFilteredDockFrames(sess) {
 }
 
 function buildStructuredStream(sess) {
-  if (!sess) return [];
   const out = [];
-  for (const ev of sess.event_rows || []) {
-    const isErr = /red/.test(ev.style || "") || ev.tag === "ERR" || ev.tag === "STOP" || /失败|异常|不合格|越限|超时/.test(ev.text || "");
-    const isWarn = !isErr && (/yellow/.test(ev.style || "") || /告警|警告|跳过/.test(ev.text || ""));
-    const isOk = !isErr && !isWarn && (/green/.test(ev.style || "") || ev.tag === "OK" || /成功|合格|通过/.test(ev.text || ""));
-    out.push({ clock: ev.clock, tag: ev.tag, text: ev.text, level: isErr ? "alert" : (isWarn ? "warn" : (isOk ? "ok-val" : "")) });
+  const raw = sess?.live_log;
+  if (Array.isArray(raw) && raw.length) {
+    for (const it of raw) {
+      let breach = null;
+      if (it.kind === "data") breach = checkThresholdBreach(`${it.target} ${it.text}`, { value: it.text });
+      let cls = "";
+      if (breach || it.level === "err") cls = "alert";
+      else if (it.kind === "wait") cls = it.wait_done ? "ok-val" : "wait-r";
+      else if (it.kind === "step") cls = "step-r";
+      else if (it.kind === "tx") cls = "tx-r";
+      else if (it.kind === "rx") cls = "rx-r";
+      else if (it.level === "warn") cls = "warn";
+      else if (it.level === "ok") cls = "ok-val";
+      out.push({ ...it, breach, cls });
+    }
+  } else if (sess) {
+    for (const ev of sess.event_rows || []) {
+      const isErr = /red/.test(ev.style || "") || ev.tag === "ERR" || ev.tag === "STOP";
+      out.push({ id: 0, clock: ev.clock, kind: "event", tag: ev.tag, text: ev.text, detail: "", hex_str: "", cls: isErr ? "alert" : "" });
+    }
   }
-  for (const dr of sess.data_rows || []) {
-    const breach = checkThresholdBreach(`${dr.oad} ${dr.label} ${dr.value}`, { value: dr.value });
-    const isErr = !!breach || /red/.test(dr.style || "") || /失败|异常|DAR=[1-9]/.test(`${dr.value} ${dr.extra}`);
-    const isWarn = !isErr && /yellow/.test(dr.style || "");
-    const txt = `[${dr.chip}] ${dr.oad} ${dr.label} → ${dr.value}${dr.extra && dr.extra !== "-" ? ` (${dr.extra})` : ""}${breach ? `  !! ${breach}` : ""}`;
-    out.push({ clock: dr.clock, tag: breach ? "超差" : "数据", text: txt, level: isErr ? "alert" : (isWarn ? "warn" : "ok-val") });
+  const b = S.state?.batch;
+  if (b && b.running && b.waiting_sec > 0) {
+    const tot = Number(b.interval_sec || b.waiting_sec);
+    const rem = Number(b.waiting_sec);
+    out.push({
+      id: -1, clock: new Date().toTimeString().slice(0, 8), kind: "wait", tag: "WAIT",
+      text: `批跑/循环间隔 ${tot}s (剩余 ${rem.toFixed(1)}s)`, detail: "", hex_str: "",
+      wait_total: tot, wait_rem: rem, wait_done: false, cls: "wait-r",
+    });
   }
-  out.sort((a, b) => String(a.clock || "").localeCompare(String(b.clock || "")));
   return out;
 }
+
+window.pickLiveLogFrame = async (idx) => {
+  const sess = S.sessions[S.selectedPlanRel];
+  const rows = buildStructuredStream(sess).filter(r => {
+    if (!S.logShowFrames && (r.kind === "tx" || r.kind === "rx")) return false;
+    if (S.logOnlyAlerts && r.cls !== "alert" && r.cls !== "warn") return false;
+    const kw = S.dockSearch.trim().toLowerCase();
+    if (kw && !`${r.tag} ${r.text} ${r.detail}`.toLowerCase().includes(kw)) return false;
+    return true;
+  });
+  const item = rows[idx];
+  if (!item || !item.hex_str) return;
+  S.inspFrameMeta = { direction: item.tag, protocol: item.protocol || "698", target: item.target || "-", length: `${item.hex_str.replace(/\s+/g, "").length / 2}B`, hex_str: item.hex_str };
+  S.inspDissect = null;
+  S.inspSelectedSeg = null;
+  S.rightOpen = true;
+  S.inspTab = "frame";
+  renderMain(true);
+  const res = await apiPost("/api/sim/dissect", { hex: item.hex_str });
+  S.inspDissect = res.body;
+  renderMain(true);
+};
 
 function renderBottomDock(sess, plan) {
   const verdicts = S.state?.verdicts || [];
@@ -1290,13 +1337,29 @@ function renderBottomDock(sess, plan) {
     }
   } else if (S.dockTab === "stream") {
     let rows = streamRows;
-    if (S.logOnlyAlerts) rows = rows.filter(r => r.level === "alert" || r.level === "warn");
-    if (kw) rows = rows.filter(r => `${r.tag} ${r.text}`.toLowerCase().includes(kw));
-    body = !rows.length ? `<div class="empty-code">NO STREAM</div>` : rows.map(r => `<div class="stream-row ${r.level}">
-      <span class="muted">[${esc(r.clock)}]</span>
-      <span class="ev-badge ${r.level === "alert" ? "ERR" : (r.level === "ok-val" ? "OK" : "INFO")}">${esc(r.tag)}</span>
-      <span style="word-break:break-all">${esc(r.text)}</span>
-    </div>`).join("");
+    if (!S.logShowFrames) rows = rows.filter(r => r.kind !== "tx" && r.kind !== "rx");
+    if (S.logOnlyAlerts) rows = rows.filter(r => r.cls === "alert" || r.cls === "warn");
+    if (kw) rows = rows.filter(r => `${r.tag} ${r.text} ${r.detail}`.toLowerCase().includes(kw));
+    body = !rows.length ? `<div class="empty-code">IDLE · RUN TO TRACE</div>` : rows.map((r, ri) => {
+      const bCls = r.cls === "alert" ? "ERR" : (r.cls === "ok-val" || r.kind === "rx" ? "OK" : "INFO");
+      const isFrame = !!(r.hex_str);
+      let extraHtml = "";
+      if (r.kind === "wait" && r.wait_total > 0) {
+        const pct = r.wait_done ? 100 : Math.min(100, Math.max(0, Math.round(((r.wait_total - r.wait_rem) / r.wait_total) * 100)));
+        extraHtml = `<span class="wait-bar"><i style="width:${pct}%"></i></span>`;
+      } else if (isFrame) {
+        extraHtml = `<span class="stream-hex" title="${esc(r.hex_str)}">${esc(r.hex_str)}</span>`;
+      } else if (r.detail) {
+        extraHtml = `<span class="muted trunc" style="max-width:260px">${esc(r.detail)}</span>`;
+      }
+      return `<div class="stream-row ${r.cls}" ${isFrame ? `onclick="pickLiveLogFrame(${ri})" data-tip="点击在右侧检查器原地 698/645 拆帧"` : ""}>
+        <span class="muted" style="flex-shrink:0">[${esc(r.clock)}]</span>
+        ${r.kind === "wait" && !r.wait_done ? `<span class="dot run pulse"></span>` : ""}
+        <span class="ev-badge ${bCls}" style="flex-shrink:0">${esc(r.tag)}</span>
+        <span style="white-space:nowrap;flex-shrink:0">${esc(r.text)}${r.breach ? ` !! ${esc(r.breach)}` : ""}</span>
+        ${extraHtml}
+      </div>`;
+    }).join("");
   } else if (S.dockTab === "frames") {
     const rows = getFilteredDockFrames(sess);
     if (!rows.length) body = `<div class="empty-code">NO FRAMES</div>`;
@@ -1346,13 +1409,14 @@ function renderBottomDock(sess, plan) {
   return `<div class="pane bottom-dock">
     <div class="pane-bar">
       <div class="inline-tabs">
+        <button class="inline-tab ${S.dockTab === "stream" ? "active" : ""}" onclick="S.dockTab='stream';renderMain(true)">实时日志 (${streamRows.length})</button>
         <button class="inline-tab ${S.dockTab === "verdicts" ? "active" : ""}" onclick="S.dockTab='verdicts';renderMain(true)">结论总览 (${verdicts.length}${vFail ? `·✖${vFail}` : (vPass ? `·✔${vPass}` : "")})</button>
-        <button class="inline-tab ${S.dockTab === "stream" ? "active" : ""}" onclick="S.dockTab='stream';renderMain(true)">判定流水 (${streamRows.length})</button>
-        <button class="inline-tab ${S.dockTab === "frames" ? "active" : ""}" onclick="S.dockTab='frames';renderMain(true)">帧流 (${fCount})</button>
+        <button class="inline-tab ${S.dockTab === "frames" ? "active" : ""}" onclick="S.dockTab='frames';renderMain(true)">纯帧流 (${fCount})</button>
         <button class="inline-tab ${S.dockTab === "output" ? "active" : ""}" onclick="S.dockTab='output';renderMain(true)">终端 (${oCount})</button>
         <button class="inline-tab ${S.dockTab === "logs" ? "active" : ""}" onclick="S.dockTab='logs';loadPlanLogs('${esc(plan.rel_path)}');renderMain(true)">历史 (${lCount || "-"})</button>
       </div>
       <div style="display:flex;align-items:center;gap:4px">
+        ${S.dockTab === "stream" ? `<label class="chk" data-tip="在实时日志中穿插显示每条 TX/RX 报文"><input type="checkbox" ${S.logShowFrames ? "checked" : ""} onchange="S.logShowFrames=this.checked;renderMain(true)"><span>含报文</span></label>` : ""}
         ${(S.dockTab === "verdicts" || S.dockTab === "stream") ? `<label class="chk" data-tip="仅显示不合格、异常或超差项"><input type="checkbox" ${S.logOnlyAlerts ? "checked" : ""} onchange="S.logOnlyAlerts=this.checked;renderMain(true)"><span>仅异常</span></label>` : ""}
         ${S.dockTab === "verdicts" ? `<button class="btn xs ghost" onclick="exportVerdictsCsv()" data-tip="导出本次会话整表总检 CSV">↓ 总检CSV</button><button class="btn xs ghost" onclick="clearVerdicts()" data-tip="换表前清空总览汇总">清空</button>` : ""}
         ${S.dockTab !== "logs" ? `<input type="text" id="dockSearchInput" placeholder="过滤..." style="width:120px;height:20px" value="${esc(S.dockSearch)}">` : `<button class="btn xs ghost" onclick="loadPlanLogs('${esc(plan.rel_path)}',true)" data-tip="刷新历史日志列表">刷新</button>`}
