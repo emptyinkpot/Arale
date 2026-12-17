@@ -141,3 +141,9 @@
 - `POST /api/probe` / `POST /api/discover` / `POST /api/rescan` / `POST /api/settings`：串口探活、只读能力探明、工作区重扫与配置切换。
 - `GET /api/sim/state`、`POST /api/sim/reset`、`POST /api/sim/env`、`POST /api/sim/step-loop`、`POST /api/sim/send`、`POST /api/sim/dissect`、`POST /api/sim/scenario`：抽象电表演示与 698/645 通用逆向拆帧接口。
 - `POST /api/heartbeat` / `POST /api/closing`：前端保活与关闭清理。
+
+## 9. 数据表格对齐、语义格式化与行明细规范
+
+- **列级显式对齐（禁止正则猜对齐）**：每列在 `ui/blueprints.py` 的 `_col(..., align="left"|"right"|"center")` 中声明对齐，`<th>` 与 `<td>` 严格一致：OAD / OI / 表号 / 时标 / 文本摘要统一左对齐；度量数值（电量、差值、电压、深度、耗时等）统一右对齐并启用 `tabular-nums`；序号与判定标签居中。
+- **后端语义格式化（主表零原始 JSON/Python 字面量）**：`ui/core.py` 的 `format_oad_value()` 将 `50xx0300` 冻结关联表、冻结记录、`4116` 结算日、`2000/2001` 电压电流数组、`4014/4016` 时区时段表及嵌套 `dict/list` 统一转为工程可读摘要，并按完整 OAD（OI + 属性号）严格分流，`50xx0300` 仅写配置列，不提前将记录行标为“合格”。
+- **右侧检查器「明细」Tab**：点击数据表或全量数据流中的任意行，在右侧检查器「明细」Tab 实时展开完整键值对、关联配置/冻结字段子表与折叠原始 JSON。

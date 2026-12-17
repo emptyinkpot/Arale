@@ -352,6 +352,13 @@ table.grid td {
   vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 table.grid td.wrap { white-space: normal; word-break: break-all; }
+table.grid th.align-l, table.grid td.align-l { text-align: left; }
+table.grid th.align-r, table.grid td.align-r { text-align: right; font-variant-numeric: tabular-nums; }
+table.grid th.align-c, table.grid td.align-c { text-align: center; }
+.det-dot { display: inline-block; margin-left: 4px; font-size: 9.5px; color: var(--accent-text); opacity: .75; }
+.detail-raw { margin: 0; padding: 6px 8px; background: var(--bg-1); font-family: var(--mono); font-size: 10.6px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; color: var(--text-sub); max-height: 240px; overflow: auto; border-top: 1px solid var(--border-sub); }
+details.raw-fold > summary { cursor: pointer; padding: 4px 8px; font-size: 10.8px; font-weight: 600; color: var(--text-sub); background: var(--bg-2); user-select: none; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+details.raw-fold > summary:hover { color: var(--text); }
 table.grid th:last-child, table.grid td:last-child { border-right: none; }
 table.grid tbody tr:nth-child(even) { background: rgba(128,128,128,.025); }
 table.grid tbody tr:hover { background: var(--bg-hover); }
@@ -753,7 +760,8 @@ const S = {
   loopInterval: 2,
   stopOnFail: false,
   thresholdRules: [],       // [{ id, on, match, min, max }]
-  inspTab: "props",         // props | cap | frame
+  inspTab: "props",         // props | detail | cap | frame
+  inspRowRef: null,         // { mode: "sheet"|"raw", planRel, tblId, rowId, rowIdx }
   openConsole: false,
   leftOpen: true,
   stepRailOpen: true,
@@ -1167,6 +1175,8 @@ function renderSheetTables(tables, sess) {
     const progCls = hasErr ? "err" : (pct >= 100 && appRows > 0 ? "ok" : "");
     const sortSt = S.sortState[tblKey];
 
+    const alignCls = a => a === "right" ? "align-r" : (a === "center" ? "align-c" : "align-l");
+
     return `<div class="sheet-hdr">
       <div class="trunc"><span class="sheet-title">${esc(tbl.title)}</span>${tbl.subtitle ? `<span class="sheet-sub">${esc(tbl.subtitle)}</span>` : ""}</div>
       <span class="sheet-stat">${filled}/${appRows}${unsup ? ` · UNSUP ${unsup}` : ""}${na ? ` · NA ${na}` : ""}</span>
@@ -1178,9 +1188,9 @@ function renderSheetTables(tables, sess) {
           const wKey = `${tblKey}:${c.key}`;
           const w = S.colWidths[wKey] ? `${S.colWidths[wKey]}px` : (c.width || "");
           const arrow = sortSt?.col === c.key ? (sortSt.dir === 1 ? " ▲" : " ▼") : "";
-          return `<th class="sortable" style="${w ? `width:${esc(w)}` : ""}" onclick="toggleSort('${esc(tblKey)}','${esc(c.key)}')">${esc(c.label)}${arrow}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(wKey)}')"></span></th>`;
+          return `<th class="sortable ${alignCls(c.align)}" style="${w ? `width:${esc(w)}` : ""}" onclick="toggleSort('${esc(tblKey)}','${esc(c.key)}')">${esc(c.label)}${arrow}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(wKey)}')"></span></th>`;
         }).join("")}
-        <th class="sortable" style="width:${S.colWidths[tblKey + ":__st"] || 72}px" onclick="toggleSort('${esc(tblKey)}','__st')">判定${sortSt?.col === "__st" ? (sortSt.dir === 1 ? " ▲" : " ▼") : ""}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(tblKey)}:__st')"></span></th>
+        <th class="sortable align-c" style="width:${S.colWidths[tblKey + ":__st"] || 72}px" onclick="toggleSort('${esc(tblKey)}','__st')">判定${sortSt?.col === "__st" ? (sortSt.dir === 1 ? " ▲" : " ▼") : ""}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(tblKey)}:__st')"></span></th>
       </tr></thead>
       <tbody>${rows.map(r => {
         const isFresh = sess && sess.state === "running" && r.updated_seq && r.updated_seq >= sess.seq - 1;
@@ -1188,18 +1198,20 @@ function renderSheetTables(tables, sess) {
         const rowTxt = Object.values(r.cells || {}).join(" ");
         const breach = (!isMuted && r.status !== "pending") ? checkThresholdBreach(rowTxt, r.cells) : null;
         const st = breach ? "breach" : (r.status || "pending");
-        const rCls = (st === "fail" || st === "breach") ? "row-err" : (st === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : "")));
+        const isSel = S.inspRowRef && S.inspRowRef.mode === "sheet" && S.inspRowRef.planRel === S.selectedPlanRel && S.inspRowRef.tblId === tbl.id && S.inspRowRef.rowId === r.id;
+        const rCls = [isSel ? "sel-row" : "", (st === "fail" || st === "breach") ? "row-err" : (st === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : "")))].filter(Boolean).join(" ");
         const dotCls = st === "ok" ? "ok" : ((st === "fail" || st === "breach") ? "fail" : ((st === "running" || st === "warn") ? "run" : "idle"));
-        return `<tr class="${rCls}" ${breach ? `data-tip="越限告警: ${esc(breach)}"` : ""}>
+        const hasDet = !!(r.detail && r.detail.sections && Object.keys(r.detail.sections).length);
+        return `<tr class="${rCls}" style="cursor:pointer" onclick="pickSheetRow('${esc(tbl.id)}','${esc(r.id)}')" ${breach ? `data-tip="越限告警: ${esc(breach)}"` : `data-tip="点击在右侧「明细」查看完整字段"`}>
           ${(tbl.columns || []).map((c, ci) => {
             const v = r.cells ? r.cells[c.key] : null;
             const hasVal = v !== undefined && v !== null && String(v) !== "";
             const txt = hasVal ? String(v) : "";
-            const isNum = hasVal && /^[+-]?\d+(?:\.\d+)?(?:\s*(?:kWh|V|A|W|Hz|℃|ms|s|%))?$/i.test(txt.trim());
-            const tdCls = [c.mono ? "mono" : "", isNum ? "num-r" : ""].filter(Boolean).join(" ");
-            return `<td class="${tdCls}" style="${hasVal && ci > 0 && !isMuted ? "font-weight:600" : ""}" ondblclick="copyCell(this)" title="${esc(txt)}">${hasVal ? esc(txt) : `<span class="cell-empty">${isMuted ? "—" : "·"}</span>`}</td>`;
+            const tdCls = [c.mono ? "mono" : "", alignCls(c.align)].filter(Boolean).join(" ");
+            const detMark = (ci === 0 && hasDet) ? `<span class="det-dot" title="含结构化明细">⊞</span>` : "";
+            return `<td class="${tdCls}" style="${hasVal && ci > 0 && !isMuted ? "font-weight:600" : ""}" ondblclick="event.stopPropagation();copyCell(this)" title="${esc(txt)}">${hasVal ? esc(txt) : `<span class="cell-empty">${isMuted ? "—" : "·"}</span>`}${detMark}</td>`;
           }).join("")}
-          <td><span class="st-tag ${esc(st === "breach" ? "fail" : st)}"><span class="dot ${dotCls}"></span>${esc(stLabels[st] || "待采")}</span></td>
+          <td class="align-c"><span class="st-tag ${esc(st === "breach" ? "fail" : st)}"><span class="dot ${dotCls}"></span>${esc(stLabels[st] || "待采")}</span></td>
         </tr>`;
       }).join("")}</tbody>
     </table>` : `<div class="empty-code">${sess ? "NO MATCH" : "IDLE"}</div>`}`;
@@ -1209,7 +1221,7 @@ function renderSheetTables(tables, sess) {
 function renderRawDataGrid(sess) {
   if (!sess) return `<div class="empty-code">IDLE</div>`;
   const kw = S.dataSearch.trim().toLowerCase();
-  let rows = sess.data_rows || [];
+  let rows = (sess.data_rows || []).map((r, origIdx) => ({ ...r, __origIdx: origIdx }));
   if (S.statusFilter === "fail") rows = rows.filter(r => /red/.test(r.style || ""));
   else if (S.statusFilter === "warn") rows = rows.filter(r => /yellow/.test(r.style || ""));
   else if (S.statusFilter === "ok") rows = rows.filter(r => !/red|yellow/.test(r.style || ""));
@@ -1217,23 +1229,26 @@ function renderRawDataGrid(sess) {
   if (!rows.length) return `<div class="empty-code">${sess.state === "running" ? "WAITING DATA" : "NO DATA"}</div>`;
   const tblKey = `${S.selectedPlanRel}:raw`;
   rows = sortRows(rows, tblKey, (r, col) => r[col] ?? "");
-  const cols = [["clock","时刻",66,true],["chip","芯片",54,false],["oad","OAD",90,true],["label","含义",132,false],["value","数值",0,true],["extra","原始/耗时",150,true]];
+  const cols = [["clock","时刻",66,true,"left"],["chip","芯片",54,false,"left"],["oad","OAD",90,true,"left"],["label","含义",132,false,"left"],["value","数值",0,false,"left"],["extra","原始/耗时",140,true,"left"]];
   const sortSt = S.sortState[tblKey];
   return `<table class="grid">
-    <thead><tr>${cols.map(([k, l, w]) => {
+    <thead><tr>${cols.map(([k, l, w, , al]) => {
       const wKey = `${tblKey}:${k}`;
       const cw = S.colWidths[wKey] || w;
       const arrow = sortSt?.col === k ? (sortSt.dir === 1 ? " ▲" : " ▼") : "";
-      return `<th class="sortable" style="${cw ? `width:${cw}px` : ""}" onclick="toggleSort('${esc(tblKey)}','${k}')">${l}${arrow}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(wKey)}')"></span></th>`;
+      return `<th class="sortable align-${al[0]}" style="${cw ? `width:${cw}px` : ""}" onclick="toggleSort('${esc(tblKey)}','${k}')">${l}${arrow}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(wKey)}')"></span></th>`;
     }).join("")}</tr></thead>
-    <tbody>${rows.map(r => `<tr class="${rowClass(r.style)}">
-      <td class="mono" ondblclick="copyCell(this)">${esc(r.clock)}</td>
-      <td ondblclick="copyCell(this)">${esc(r.chip)}</td>
-      <td class="mono" ondblclick="copyCell(this)">${esc(r.oad)}</td>
-      <td ondblclick="copyCell(this)" title="${esc(r.label)}">${esc(r.label)}</td>
-      <td class="mono" style="font-weight:600" ondblclick="copyCell(this)" title="${esc(r.value)}">${esc(r.value)}</td>
-      <td class="mono muted" ondblclick="copyCell(this)" title="${esc(r.extra)}">${esc(r.extra)}</td>
-    </tr>`).join("")}</tbody></table>`;
+    <tbody>${rows.map(r => {
+      const isSel = S.inspRowRef && S.inspRowRef.mode === "raw" && S.inspRowRef.planRel === S.selectedPlanRel && S.inspRowRef.rowIdx === r.__origIdx;
+      return `<tr class="${[isSel ? "sel-row" : "", rowClass(r.style)].filter(Boolean).join(" ")}" style="cursor:pointer" onclick="pickRawRow(${r.__origIdx})" data-tip="点击在右侧「明细」查看完整字段">
+      <td class="mono align-l" ondblclick="event.stopPropagation();copyCell(this)">${esc(r.clock)}</td>
+      <td class="align-l" ondblclick="event.stopPropagation();copyCell(this)">${esc(r.chip)}</td>
+      <td class="mono align-l" ondblclick="event.stopPropagation();copyCell(this)">${esc(r.oad)}${r.detail ? `<span class="det-dot">⊞</span>` : ""}</td>
+      <td class="align-l" ondblclick="event.stopPropagation();copyCell(this)" title="${esc(r.label)}">${esc(r.label)}</td>
+      <td class="align-l" style="font-weight:600" ondblclick="event.stopPropagation();copyCell(this)" title="${esc(r.value)}">${esc(r.value)}</td>
+      <td class="mono muted align-l" ondblclick="event.stopPropagation();copyCell(this)" title="${esc(r.extra)}">${esc(r.extra)}</td>
+    </tr>`;
+    }).join("")}</tbody></table>`;
 }
 
 function getFilteredDockFrames(sess) {
@@ -1472,13 +1487,92 @@ function renderDissectBlock(title, dissect, hexStr, prefix, pickFn, selSeg) {
   </div>`;
 }
 
+function resolveInspRowDetail(plan) {
+  const ref = S.inspRowRef;
+  if (!ref || !plan) return null;
+  const sess = S.sessions[ref.planRel];
+  if (ref.mode === "sheet") {
+    const tables = (sess && sess.tables && sess.tables.length) ? sess.tables : (plan.blueprint?.tables || []);
+    const tbl = tables.find(t => t.id === ref.tblId);
+    const row = tbl?.rows?.find(r => r.id === ref.rowId);
+    if (!tbl || !row) return null;
+    const kv = (tbl.columns || []).map(c => ({ k: c.label, v: row.cells?.[c.key] ?? "-", mono: !!c.mono }));
+    const sections = row.detail?.sections ? Object.values(row.detail.sections) : (row.detail ? [row.detail] : []);
+    return { title: tbl.title, status: row.status || "pending", kv, sections };
+  }
+  if (ref.mode === "raw") {
+    const row = sess?.data_rows?.[ref.rowIdx];
+    if (!row) return null;
+    const kv = [
+      { k: "时刻", v: row.clock, mono: true },
+      { k: "芯片", v: row.chip },
+      { k: "OAD", v: row.oad, mono: true },
+      { k: "含义", v: row.label },
+      { k: "格式化值", v: row.value },
+      { k: "附加/耗时", v: row.extra, mono: true },
+    ];
+    const sections = row.detail ? [row.detail] : [];
+    return { title: `${row.oad} ${row.label}`, status: /red/.test(row.style || "") ? "fail" : (/yellow/.test(row.style || "") ? "warn" : "ok"), kv, sections };
+  }
+  return null;
+}
+
+function renderDetailSection(sec) {
+  const alCls = a => a === "right" ? "align-r" : (a === "center" ? "align-c" : "align-l");
+  let inner = "";
+  if (Array.isArray(sec.meta) && sec.meta.length) {
+    inner += `<table class="kv-tbl">${sec.meta.map(m => `<tr><td class="k">${esc(m.k)}</td><td class="mono" ondblclick="copyCell(this)">${esc(m.v)}</td></tr>`).join("")}</table>`;
+  }
+  if (Array.isArray(sec.columns) && sec.columns.length && Array.isArray(sec.rows) && sec.rows.length) {
+    inner += `<table class="grid auto-layout"><thead><tr>${sec.columns.map(c => `<th class="${alCls(c.align)}">${esc(c.label)}</th>`).join("")}</tr></thead><tbody>${sec.rows.map(r => `<tr>${sec.columns.map(c => `<td class="${c.mono ? "mono " : ""}${alCls(c.align)}" ondblclick="copyCell(this)" title="${esc(r[c.key] ?? "")}">${esc(r[c.key] ?? "-")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  } else if (Array.isArray(sec.items) && sec.items.length) {
+    inner += `<table class="kv-tbl">${sec.items.map(it => `<tr><td class="k mono">${esc(it.k)}</td><td class="mono" ondblclick="copyCell(this)">${esc(it.v)}</td></tr>`).join("")}</table>`;
+  }
+  const rawHtml = sec.raw !== undefined ? `<details class="raw-fold"><summary><span>原始结构 (JSON)</span><span class="muted">展开</span></summary><pre class="detail-raw" ondblclick="copyCell(this)" title="双击复制 JSON">${esc(JSON.stringify(sec.raw, null, 2))}</pre></details>` : "";
+  return `<div class="prop-sec">
+    <div class="prop-sec-h"><span class="trunc">${esc(sec.title || sec.oad || "结构化明细")}</span><span class="mono">${Array.isArray(sec.rows) ? `${sec.rows.length} 项` : (Array.isArray(sec.items) ? `${sec.items.length} 项` : "")}</span></div>
+    ${inner || (sec.summary ? `<div style="padding:5px 8px;font-size:11.2px">${esc(sec.summary)}</div>` : "")}
+    ${rawHtml}
+  </div>`;
+}
+
+window.pickSheetRow = (tblId, rowId) => {
+  S.inspRowRef = { mode: "sheet", planRel: S.selectedPlanRel, tblId, rowId };
+  S.rightOpen = true;
+  S.inspTab = "detail";
+  renderMain(true);
+};
+
+window.pickRawRow = (rowIdx) => {
+  S.inspRowRef = { mode: "raw", planRel: S.selectedPlanRel, rowIdx };
+  S.rightOpen = true;
+  S.inspTab = "detail";
+  renderMain(true);
+};
+
 function renderPlanInspector(plan) {
   const m = getCurrentModel();
   const chips = m ? Object.entries(m.chips || {}).map(([k, v]) => `${k}=${v}`).join(" ") : "-";
   const lr = S.state.last_runs?.[plan.rel_path];
   let body = "";
 
-  if (S.inspTab === "props") {
+  if (S.inspTab === "detail") {
+    const det = resolveInspRowDetail(plan);
+    if (!det) {
+      body = `<div class="empty-code">CLICK ANY DATA ROW</div>`;
+    } else {
+      const stLabels = { pending: "待采", running: "采集中", ok: "合格", warn: "告警", fail: "不合格", unsupported: "不支持", na: "未配置" };
+      body = `<div class="pane-scroll" data-scroll-key="insp-detail">
+        <div class="prop-sec">
+          <div class="prop-sec-h"><span class="trunc">${esc(det.title)}</span><span class="st-tag ${esc(det.status)}">${esc(stLabels[det.status] || det.status)}</span></div>
+          <table class="kv-tbl">
+            ${det.kv.map(it => `<tr><td class="k">${esc(it.k)}</td><td class="${it.mono ? "mono" : ""}" ondblclick="copyCell(this)">${esc(it.v)}</td></tr>`).join("")}
+          </table>
+        </div>
+        ${det.sections.length ? det.sections.map(renderDetailSection).join("") : `<div style="padding:10px 8px;font-size:11px;color:var(--text-dim)">该行无额外嵌套子项（双击任意单元格可复制）</div>`}
+      </div>`;
+    }
+  } else if (S.inspTab === "props") {
     const vals = S.argValues[plan.rel_path] || {};
     const extraRaw = S.extraRaw[plan.rel_path] || "";
     const fullCmd = [plan.cmd_preview, ...buildPlanArgs(plan), extraRaw].filter(Boolean).join(" ");
@@ -1585,6 +1679,7 @@ function renderPlanInspector(plan) {
     <div class="pane-bar">
       <div class="inline-tabs">
         <button class="inline-tab ${S.inspTab === "props" ? "active" : ""}" onclick="S.inspTab='props';renderMain(true)">属性</button>
+        <button class="inline-tab ${S.inspTab === "detail" ? "active" : ""}" onclick="S.inspTab='detail';renderMain(true)">明细${S.inspRowRef ? "●" : ""}</button>
         <button class="inline-tab ${S.inspTab === "cap" ? "active" : ""}" onclick="S.inspTab='cap';renderMain(true)">能力</button>
         <button class="inline-tab ${S.inspTab === "frame" ? "active" : ""}" onclick="S.inspTab='frame';renderMain(true)">拆帧${S.inspFrameMeta ? "●" : ""}</button>
       </div>
