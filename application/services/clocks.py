@@ -25,8 +25,14 @@ def cross_time(meter, target, *, before=25, after=5, chip='计量芯', wait_time
     def capture(selected):
         data = {}
         for selected_chip in selected:
-            clock = clocks.read_clock(meter, chip=selected_chip, timeout=request_timeout, quiet=quiet)
-            steps.append(clock)
+            clock = None
+            for attempt in range(3):  # 计量芯走透传桥偶发单次超时，最多重试 2 次并保留全部帧证据
+                clock = clocks.read_clock(meter, chip=selected_chip, timeout=request_timeout, quiet=quiet)
+                steps.append(clock)
+                if not op.failed(clock) and clock['decoded']:
+                    break
+                if attempt < 2:
+                    time.sleep(0.3)
             item = dict(clock=clock['decoded'], operation=clock)
             if energy_oads:
                 keys = energy_oads

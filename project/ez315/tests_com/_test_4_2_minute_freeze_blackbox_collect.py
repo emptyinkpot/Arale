@@ -122,9 +122,21 @@ def collect_period(meter, period):
         runlog.emit("text", {'label': '15分钟配置容量', 'required_records': 35040,
                'value': rows, 'actual_full_records': None}, flush=True, channel='B')
     for index in range(1, 3):
-        read_current_values(meter, oads, f"{period}分钟第{index}次跨界前")
-        clock = capture("读取计量芯表钟用于计算边界", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="计量芯"))))
-        if "exception" in clock:
+        pre_cur = read_current_values(meter, oads, f"{period}分钟第{index}次跨界前")
+        if index == 1 and period == PERIODS[0]:
+            en_vals = [total_value((pre_cur.get(o) or {}).get('value', {}).get(o)) for o in oads[:12]]
+            if en_vals and all(str(v) in ('0', '0.0', '0.00', '0.0000', 'None') for v in en_vals):
+                warn_msg = "⚠ 当前 12 类基础电量底度均为 0（空载），正/反基波与正谐波冻结归零缺陷无分辨力"
+                runlog.emit("text", warn_msg, flush=True, channel='B')
+                runlog.sheet("periods", str(period), {}, preserve_status=True, subtitle=warn_msg)
+        clock = None
+        for attempt in range(3):  # 读计量芯表钟偶发透传超时重试
+            clock = capture("读取计量芯表钟用于计算边界", lambda: app_ops.decoded(app_flows.observe(app_clocks.read_clock(meter, chip="计量芯"))))
+            if "exception" not in clock and clock.get("value"):
+                break
+            if attempt < 2:
+                time.sleep(0.3)
+        if "exception" in clock or not clock.get("value"):
             runlog.step(f'分钟冻结周期 {period}min 采集', '表钟读取异常', status='fail')
             return False
         target = next_boundary(clock["value"], period)
@@ -210,7 +222,7 @@ def main():
                 entered = entry.get("value") is True
                 if not entered:
                     return 1
-                saved = capture("保存原分钟冻结配置和两芯表钟", lambda: app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=("计量芯", "管理芯"), freezes=(("管理芯", MINUTE_SUBCLASS),))))["data"])
+                saved = capture("保存原分钟冻结配置和计量芯表钟", lambda: app_ops.require(app_flows.observe(app_flows.snapshot_state(meter, chips=("计量芯",), freezes=(("管理芯", MINUTE_SUBCLASS),))))["data"])  # 管理芯表钟只随计量芯同步，不直接写管理芯避免 DAR=255
                 state = saved.get("value")
                 if state is None:
                     return 1
