@@ -434,14 +434,19 @@ table.kv-tbl input[type="text"], table.kv-tbl select { width: 100%; height: 21px
 svg.arch-svg { width: 100%; height: 100%; display: block; }
 .arch-node { cursor: pointer; }
 .arch-node rect.node-bg { fill: var(--bg-0); stroke: var(--border-strong); stroke-width: 1.2; rx: 2; }
-.arch-node:hover rect.node-bg { stroke: var(--accent); fill: var(--bg-hover); }
-.arch-node.selected rect.node-bg { stroke: var(--accent); stroke-width: 2; fill: var(--bg-active); }
+.arch-node rect.node-foot { fill: var(--bg-1); }
+.arch-node:hover rect.node-bg { stroke: var(--accent); }
+.arch-node.selected rect.node-bg { stroke: var(--accent); stroke-width: 2; }
 .arch-node.loop-on rect.node-bg { stroke: var(--cyan); stroke-width: 2; }
-.arch-node.path-hit rect.node-bg { stroke: var(--amber); stroke-width: 2.2; fill: var(--amber-soft); }
+.arch-node.path-hit rect.node-bg { stroke: var(--amber); stroke-width: 2.2; }
 .arch-node.path-cur rect.node-bg { stroke: var(--green); stroke-width: 2.6; fill: var(--green-soft); }
-.arch-edge { stroke: var(--border-strong); stroke-width: 1.2; fill: none; }
-.arch-edge.active { stroke: var(--accent); stroke-width: 2.2; stroke-dasharray: 5 3; animation: flowDash .65s linear infinite; }
-@keyframes flowDash { to { stroke-dashoffset: -16; } }
+.arch-edge { stroke: var(--border-strong); stroke-width: 1.25; fill: none; opacity: .45; transition: opacity .15s, stroke .15s; }
+.arch-edge.rel { stroke: var(--text-sub); stroke-width: 1.5; opacity: .82; }
+.arch-edge.dim { opacity: .14; }
+.arch-edge.active { stroke: var(--accent); stroke-width: 2.3; opacity: 1; stroke-dasharray: 6 4; animation: flowDash .65s linear infinite; }
+.edge-lbl { opacity: 0; pointer-events: none; transition: opacity .15s; }
+.edge-lbl.show { opacity: 1; }
+@keyframes flowDash { to { stroke-dashoffset: -20; } }
 
 .dissect-pane { flex: 1; min-height: 130px; }
 .dissect-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
@@ -1652,36 +1657,101 @@ function simNodeLiveFacts(nodeId, sim) {
   return [["通道", S.simChannel],["帧统计", `TX ${cnt.tx || 0} / RX ${cnt.rx || 0} / RPT ${cnt.reports || 0}`],["协议", "698.45 / 645-07"]];
 }
 
+const SIM_LAYOUT = {
+  ports:      { x: 118, y: 16,  w: 248, h: 74, bar: "#2563eb" },
+  comm_bus:   { x: 424, y: 16,  w: 256, h: 74, bar: "#2563eb" },
+  esam:       { x: 738, y: 16,  w: 244, h: 74, bar: "#2563eb" },
+  clock_rate: { x: 118, y: 142, w: 248, h: 74, bar: "#059669" },
+  freeze_mgr: { x: 424, y: 142, w: 256, h: 74, bar: "#059669" },
+  event_mgr:  { x: 738, y: 142, w: 244, h: 74, bar: "#059669" },
+  storage:    { x: 424, y: 268, w: 256, h: 74, bar: "#d97706" },
+  metering:   { x: 118, y: 394, w: 248, h: 74, bar: "#0891b2" },
+  temp_adc:   { x: 424, y: 394, w: 256, h: 74, bar: "#0891b2" },
+  relay_lcd:  { x: 738, y: 394, w: 244, h: 74, bar: "#0891b2" },
+};
+
+// 正交通道预设走线，严格避让所有节点与层标牌
+const SIM_ROUTES = {
+  "ports->comm_bus":      { pts: [[366,53],[421,53]], lbl: [394,43] },
+  "comm_bus->esam":       { pts: [[680,53],[735,53]], lbl: [708,43] },
+  "comm_bus->clock_rate": { pts: [[488,90],[488,112],[242,112],[242,139]], lbl: [365,112] },
+  "comm_bus->freeze_mgr": { pts: [[552,90],[552,139]], lbl: [552,115] },
+  "comm_bus->event_mgr":  { pts: [[616,90],[616,112],[830,112],[830,139]], lbl: [724,112] },
+  "comm_bus->storage":    { pts: [[454,90],[454,126],[394,126],[394,236],[476,236],[476,265]], lbl: [394,236] },
+  "comm_bus->relay_lcd":  { pts: [[654,90],[654,126],[714,126],[714,364],[818,364],[818,391]], lbl: [714,296] },
+  "clock_rate->freeze_mgr": { pts: [[366,179],[421,179]], lbl: [394,169] },
+  "freeze_mgr->storage":  { pts: [[552,216],[552,265]], lbl: [552,241] },
+  "event_mgr->storage":   { pts: [[794,216],[794,236],[626,236],[626,265]], lbl: [710,236] },
+  "metering->storage":    { pts: [[296,394],[296,368],[486,368],[486,345]], lbl: [392,368] },
+  "metering->event_mgr":  { pts: [[210,394],[210,252],[844,252],[844,219]], lbl: [272,252] },
+  "temp_adc->storage":    { pts: [[552,394],[552,345]], lbl: [552,370] },
+  "temp_adc->event_mgr":  { pts: [[624,394],[624,374],[698,374],[698,194],[735,194]], lbl: [698,318] },
+  "relay_lcd->event_mgr": { pts: [[892,394],[892,219]], lbl: [892,306] },
+};
+
+function buildOrthoPath(pts, r = 6) {
+  if (!pts || pts.length < 2) return "";
+  let d = `M ${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+    const d1 = Math.hypot(x1 - x0, y1 - y0), d2 = Math.hypot(x2 - x1, y2 - y1);
+    const rr = Math.min(r, d1 / 2, d2 / 2);
+    const ax = x1 - ((x1 - x0) / d1) * rr, ay = y1 - ((y1 - y0) / d1) * rr;
+    const bx = x1 + ((x2 - x1) / d2) * rr, by = y1 + ((y2 - y1) / d2) * rr;
+    d += ` L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${x1} ${y1} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1];
+  return d + ` L ${last[0]} ${last[1]}`;
+}
+
 function renderSimSvg(sim) {
   const proto = sim.prototype, nodes = proto.nodes || [], edges = proto.edges || [];
-  const nodeMap = Object.fromEntries(nodes.map(n => [n.id, n]));
   const animSet = new Set(S.simAnimIdx >= 0 ? S.simAnimPath.slice(0, S.simAnimIdx + 1) : []);
   const curAnimNode = S.simAnimIdx >= 0 ? S.simAnimPath[S.simAnimIdx] : null;
   const loopNodes = new Set((sim.loop?.stage?.nodes) || []);
+  const hasAnim = S.simAnimIdx > 0;
 
   const bands = [
-    { y: 10, h: 94, label: "L4  COMM & SECURITY", bar: "#2563eb" },
-    { y: 118, h: 102, label: "L2  CORE SERVICES (CLOCK / RATE / FREEZE / EVENT)", bar: "#059669" },
-    { y: 232, h: 98, label: "L3  NVM STORAGE & MIRROR", bar: "#d97706" },
-    { y: 342, h: 100, label: "L1  SENSORS & ACTUATORS", bar: "#0891b2" },
+    { y: 16,  h: 74, code: "L4", name: "通信与安全", bar: "#2563eb" },
+    { y: 142, h: 74, code: "L2", name: "核心业务层", bar: "#059669" },
+    { y: 268, h: 74, code: "L3", name: "存储与镜像", bar: "#d97706" },
+    { y: 394, h: 74, code: "L1", name: "感知与执行", bar: "#0891b2" },
   ];
-  const nodeBarColor = (y) => y < 110 ? "#2563eb" : (y < 225 ? "#059669" : (y < 335 ? "#d97706" : "#0891b2"));
 
   const activeEdgePairs = new Set();
-  if (S.simAnimIdx > 0) {
-    for (let i = 0; i < S.simAnimIdx; i++) {
-      activeEdgePairs.add(`${S.simAnimPath[i]}->${S.simAnimPath[i + 1]}`);
-      activeEdgePairs.add(`${S.simAnimPath[i + 1]}->${S.simAnimPath[i]}`);
+  for (let i = 0; i < S.simAnimIdx; i++) {
+    activeEdgePairs.add(`${S.simAnimPath[i]}->${S.simAnimPath[i + 1]}`);
+    activeEdgePairs.add(`${S.simAnimPath[i + 1]}->${S.simAnimPath[i]}`);
+  }
+
+  let edgePaths = "", edgeLabels = "";
+  for (const [a, b, tag] of edges) {
+    const key = `${a}->${b}`;
+    const route = SIM_ROUTES[key];
+    if (!route) continue;
+    const isAct = activeEdgePairs.has(key);
+    const isRel = !hasAnim && (a === S.simSelectedNode || b === S.simSelectedNode);
+    const cls = ["arch-edge", isAct ? "active" : (hasAnim ? "dim" : (isRel ? "rel" : ""))].filter(Boolean).join(" ");
+    const mk = isAct ? "arrAct" : (isRel ? "arrRel" : "arr");
+    edgePaths += `<path data-edge="${esc(key)}" d="${buildOrthoPath(route.pts)}" class="${cls}" marker-end="url(#${mk})" />`;
+    if (tag) {
+      const [lx, ly] = route.lbl;
+      const tw = Math.max(40, tag.length * 10 + 10);
+      edgeLabels += `<g data-edge-lbl="${esc(key)}" class="edge-lbl ${isAct || isRel ? "show" : ""}">
+        <rect x="${lx - tw / 2}" y="${ly - 8}" width="${tw}" height="16" rx="2" fill="var(--bg-0)" stroke="${isAct ? "var(--accent)" : "var(--border-strong)"}" stroke-width="1" />
+        <text x="${lx}" y="${ly + 3.5}" text-anchor="middle" fill="${isAct ? "var(--accent-text)" : "var(--text-sub)"}" font-size="9.5" font-weight="600">${esc(tag)}</text>
+      </g>`;
     }
   }
-  const edgeSvg = edges.map(([a, b]) => {
-    const na = nodeMap[a], nb = nodeMap[b];
-    if (!na || !nb) return "";
-    const isAct = activeEdgePairs.has(`${a}->${b}`);
-    return `<line data-edge="${esc(a)}->${esc(b)}" x1="${na.x + na.w / 2}" y1="${na.y + na.h / 2}" x2="${nb.x + nb.w / 2}" y2="${nb.y + nb.h / 2}" class="arch-edge ${isAct ? "active" : ""}" marker-end="url(#arr${isAct ? "Act" : ""})" />`;
+
+  const clipDefs = nodes.map(n => {
+    const g = SIM_LAYOUT[n.id];
+    return g ? `<clipPath id="cp_${esc(n.id)}"><rect x="${g.x + 1}" y="${g.y + 1}" width="${g.w - 2}" height="${g.h - 2}" rx="2" /></clipPath>` : "";
   }).join("");
 
   const nodeSvg = nodes.map(n => {
+    const g = SIM_LAYOUT[n.id];
+    if (!g) return "";
     const cls = ["arch-node"];
     if (n.id === S.simSelectedNode) cls.push("selected");
     if (S.simLoopPlaying && loopNodes.has(n.id)) cls.push("loop-on");
@@ -1689,32 +1759,49 @@ function renderSimSvg(sim) {
     if (n.id === curAnimNode) cls.push("path-cur");
     let liveMini = n.sub;
     const e = sim.env;
-    if (n.id === "metering") liveMini = `${e.voltage_v.toFixed(0)}V ${e.current_a.toFixed(1)}A ${e.forward_total.toFixed(2)}kWh`;
-    else if (n.id === "temp_adc") liveMini = `${e.term_temp_c.toFixed(1)}℃ ${e.overtemp_active ? "ALARM" : "OK"}`;
+    if (n.id === "metering") liveMini = `${e.voltage_v.toFixed(0)}V ${e.current_a.toFixed(1)}A · ${e.forward_total.toFixed(2)}kWh`;
+    else if (n.id === "temp_adc") liveMini = `${e.term_temp_c.toFixed(1)}℃ ${e.overtemp_active ? "ALARM" : "OK"} (限${e.temp_limit_h}℃)`;
     else if (n.id === "relay_lcd") liveMini = `${e.relay_closed ? "合闸" : "拉闸"}${e.keep_power ? "[保电]" : ""} · ${e.cover_open ? "开盖" : "闭盖"}`;
-    else if (n.id === "clock_rate") liveMini = `${e.clock.slice(11)} T${e.rate_no}(${e.rate_name})`;
+    else if (n.id === "clock_rate") liveMini = `${e.clock.slice(11)} · T${e.rate_no}(${e.rate_name})`;
     else if (n.id === "esam") liveMini = `FAC=${e.in_factory ? 1 : 0} ESAM=${e.esam_authed ? 1 : 0} CONN=${e.app_connected ? 1 : 0}`;
     else if (n.id === "comm_bus") liveMini = `${e.link_logged_in ? "LINK" : "IDLE"} · ${e.app_connected ? "CONN" : "NO-CONN"} · TX${sim.counters?.tx || 0}`;
-    else if (n.id === "freeze_mgr") liveMini = `5004#${sim.freezes?.["5004"]?.[0]?.seq ?? 0} 500C#${sim.freezes?.["500C"]?.[0]?.seq ?? 0}`;
-    else if (n.id === "event_mgr") liveMini = `3032:${(sim.events?.["3032"] || []).length} 待报:${e.pending_reports || 0}`;
+    else if (n.id === "freeze_mgr") liveMini = `5004#${sim.freezes?.["5004"]?.[0]?.seq ?? 0} · 500C#${sim.freezes?.["500C"]?.[0]?.seq ?? 0}`;
+    else if (n.id === "event_mgr") liveMini = `3032:${(sim.events?.["3032"] || []).length} · 待报:${e.pending_reports || 0}`;
+    else if (n.id === "ports") liveMini = `CH:${S.simChannel} · TX${sim.counters?.tx || 0}/RX${sim.counters?.rx || 0}`;
+    else if (n.id === "storage") liveMini = `冻:${Object.values(sim.counters?.freezes || {}).reduce((a, b) => a + b, 0)} · 事:${Object.values(sim.counters?.events || {}).reduce((a, b) => a + b, 0)}`;
+
     return `<g data-node-id="${esc(n.id)}" class="${cls.join(" ")}" onclick="simSelectNode('${esc(n.id)}')">
-      <rect class="node-bg" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" />
-      <rect x="${n.x}" y="${n.y}" width="3" height="${n.h}" fill="${nodeBarColor(n.y)}" />
-      <text x="${n.x + 11}" y="${n.y + 21}" fill="var(--text)" font-size="12.5" font-weight="700">${esc(n.title)}</text>
-      <text x="${n.x + 11}" y="${n.y + 39}" fill="var(--text-dim)" font-size="10.4">${esc(n.sub)}</text>
-      <text x="${n.x + 11}" y="${n.y + 57}" fill="var(--accent-text)" font-size="10.8" font-family="var(--mono)" font-weight="700">${esc(liveMini)}</text>
+      <rect class="node-bg" x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" />
+      <g clip-path="url(#cp_${esc(n.id)})">
+        <rect class="node-foot" x="${g.x}" y="${g.y + g.h - 21}" width="${g.w}" height="21" />
+        <line x1="${g.x}" y1="${g.y + g.h - 21}" x2="${g.x + g.w}" y2="${g.y + g.h - 21}" stroke="var(--border-sub)" stroke-width="1" />
+        <rect x="${g.x}" y="${g.y}" width="3" height="${g.h}" fill="${g.bar}" />
+        <text x="${g.x + 11}" y="${g.y + 20}" fill="var(--text)" font-size="12.2" font-weight="700">${esc(n.title)}</text>
+        <text x="${g.x + 11}" y="${g.y + 38}" fill="var(--text-dim)" font-size="10.2">${esc(n.sub)}</text>
+        <text x="${g.x + 11}" y="${g.y + g.h - 6.5}" fill="var(--accent-text)" font-size="10.4" font-family="var(--mono)" font-weight="700">${esc(liveMini)}</text>
+      </g>
     </g>`;
   }).join("");
 
-  return `<svg class="arch-svg" viewBox="0 0 940 450" preserveAspectRatio="xMidYMid meet">
+  const layerRail = bands.map(b => `
+    <rect x="8" y="${b.y}" width="84" height="${b.h}" rx="2" fill="var(--bg-1)" stroke="var(--border)" stroke-width="1" />
+    <rect x="8" y="${b.y}" width="3" height="${b.h}" fill="${b.bar}" />
+    <text x="19" y="${b.y + 30}" fill="${b.bar}" font-size="12" font-weight="800" font-family="var(--mono)">${b.code}</text>
+    <text x="19" y="${b.y + 49}" fill="var(--text-sub)" font-size="10.6" font-weight="600">${b.name}</text>
+    <line x1="92" y1="${b.y + b.h / 2}" x2="992" y2="${b.y + b.h / 2}" stroke="var(--border-sub)" stroke-dasharray="2 4" opacity=".55" />
+  `).join("");
+
+  return `<svg class="arch-svg" viewBox="0 0 1000 484" preserveAspectRatio="xMidYMid meet">
     <defs>
-      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--border-strong)" /></marker>
-      <marker id="arrAct" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker>
+      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--border-strong)" /></marker>
+      <marker id="arrRel" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--text-sub)" /></marker>
+      <marker id="arrAct" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker>
+      ${clipDefs}
     </defs>
-    ${bands.map(b => `<rect x="10" y="${b.y}" width="920" height="${b.h}" rx="2" fill="none" stroke="var(--border)" stroke-dasharray="3 3" />
-      <rect x="10" y="${b.y}" width="3" height="15" fill="${b.bar}" />
-      <text x="19" y="${b.y + 11}" fill="var(--text-dim)" font-size="9.8" font-weight="700" font-family="var(--mono)">${esc(b.label)}</text>`).join("")}
-    ${edgeSvg}${nodeSvg}
+    ${layerRail}
+    ${edgePaths}
+    ${nodeSvg}
+    ${edgeLabels}
   </svg>`;
 }
 
@@ -2279,6 +2366,7 @@ window.triggerDiscover = async () => { const r = await apiPost("/api/discover");
 function simSyncSvgClasses() {
   const animSet = new Set(S.simAnimIdx >= 0 ? S.simAnimPath.slice(0, S.simAnimIdx + 1) : []);
   const curAnimNode = S.simAnimIdx >= 0 ? S.simAnimPath[S.simAnimIdx] : null;
+  const hasAnim = S.simAnimIdx > 0;
   const activeEdges = new Set();
   for (let i = 0; i < S.simAnimIdx; i++) {
     activeEdges.add(`${S.simAnimPath[i]}->${S.simAnimPath[i + 1]}`);
@@ -2289,10 +2377,25 @@ function simSyncSvgClasses() {
     el.classList.toggle("path-hit", animSet.has(nid));
     el.classList.toggle("path-cur", nid === curAnimNode);
   });
-  document.querySelectorAll("line.arch-edge[data-edge]").forEach(el => {
-    const act = activeEdges.has(el.getAttribute("data-edge"));
+  document.querySelectorAll("path.arch-edge[data-edge]").forEach(el => {
+    const key = el.getAttribute("data-edge");
+    const [a, b] = key.split("->");
+    const act = activeEdges.has(key);
+    const rel = !hasAnim && (a === S.simSelectedNode || b === S.simSelectedNode);
     el.classList.toggle("active", act);
-    el.setAttribute("marker-end", act ? "url(#arrAct)" : "url(#arr)");
+    el.classList.toggle("rel", rel);
+    el.classList.toggle("dim", hasAnim && !act);
+    el.setAttribute("marker-end", act ? "url(#arrAct)" : (rel ? "url(#arrRel)" : "url(#arr)"));
+  });
+  document.querySelectorAll("g.edge-lbl[data-edge-lbl]").forEach(el => {
+    const key = el.getAttribute("data-edge-lbl");
+    const [a, b] = key.split("->");
+    const act = activeEdges.has(key);
+    const rel = !hasAnim && (a === S.simSelectedNode || b === S.simSelectedNode);
+    el.classList.toggle("show", act || rel);
+    const rect = el.querySelector("rect"), txt = el.querySelector("text");
+    if (rect) rect.setAttribute("stroke", act ? "var(--accent)" : "var(--border-strong)");
+    if (txt) txt.setAttribute("fill", act ? "var(--accent-text)" : "var(--text-sub)");
   });
 }
 function simAnimatePath(path, needsRender = true) {
