@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 from copy import deepcopy
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
@@ -24,12 +25,25 @@ def _col(key: str, label: str, width: str = "", mono: bool = False, align: str =
     return {"key": key, "label": label, "width": width, "mono": mono, "align": align}
 
 
-def _row(row_id: str, cells: Dict[str, Any], detail: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    return {"id": row_id, "cells": dict(cells), "status": "pending", "updated_seq": 0, "detail": detail}
+def _row(row_id: str, cells: Dict[str, Any], detail: Optional[Dict[str, Any]] = None, children: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    out = {"id": row_id, "cells": dict(cells), "status": "pending", "updated_seq": 0, "detail": detail}
+    if children:
+        out["children"] = children
+    return out
 
 
-def _table(tid: str, title: str, columns: List[Dict[str, Any]], rows: List[Dict[str, Any]], subtitle: str = "") -> Dict[str, Any]:
-    return {"id": tid, "title": title, "subtitle": subtitle, "columns": columns, "rows": rows}
+def _table(
+    tid: str,
+    title: str,
+    columns: List[Dict[str, Any]],
+    rows: List[Dict[str, Any]],
+    subtitle: str = "",
+    detail_panel: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"id": tid, "title": title, "subtitle": subtitle, "columns": columns, "rows": rows}
+    if detail_panel:
+        out["detail_panel"] = detail_panel
+    return out
 
 
 def _common_head(include_factory: bool = True, include_snapshot: bool = False) -> List[Dict[str, Any]]:
@@ -54,7 +68,18 @@ def _common_tail(include_restore: bool = False, include_factory: bool = True) ->
     return steps
 
 
+def _unwrap_scalar(v: Any) -> Any:
+    if isinstance(v, (list, tuple)) and len(v) == 1:
+        return v[0]
+    if isinstance(v, str):
+        m = re.match(r"^\[\s*['\"]?([^'\"\[\],]+)['\"]?\s*\]$", v.strip())  # 兜底拆包 ['247.3'] 字符串
+        if m:
+            return m.group(1)
+    return v
+
+
 def _to_dec(v: Any) -> Optional[Decimal]:
+    v = _unwrap_scalar(v)
     if v is None:
         return None
     if isinstance(v, Decimal):
@@ -69,6 +94,32 @@ def _to_dec(v: Any) -> Optional[Decimal]:
         return Decimal(m.group(0))
     except InvalidOperation:
         return None
+
+
+def _parse_stamp(s: Any) -> Optional[datetime]:
+    if not s:
+        return None
+    try:
+        return datetime.strptime(str(s).strip()[:19], "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+
+
+_ITEMS_18_META = [
+    ("00100401", "正向有功总"), ("00200401", "反向有功总"), ("00300401", "组合无功1总"), ("00400401", "组合无功2总"),
+    ("00500401", "一象限无功总"), ("00600401", "二象限无功总"), ("00700401", "三象限无功总"), ("00800401", "四象限无功总"),
+    ("01100401", "正向基波总"), ("01200401", "反向基波总"), ("02100401", "正向谐波总"), ("02200401", "反向谐波总"),
+    ("20000200", "A相电压"), ("20010200", "A相电流"), ("20010400", "零线电流"), ("20040200", "有功功率"),
+    ("20050200", "无功功率"), ("200A0200", "功率因数"),
+]
+
+_ITEMS_18_COLS = [
+    _col("name", "对象名称", "115px"),
+    _col("oad", "OAD", "95px", True),
+    _col("cur", "冻结时刻当前值", "130px", True, "right"),
+    _col("frz", "冻结记录值", "130px", True, "right"),
+    _col("diff", "差值 / 结论", "", True, "right"),
+]
 
 
 _BASE_10_OIS = [
@@ -281,6 +332,7 @@ def _bp_1_3() -> Dict[str, Any]:
                     _col("result", "实测冻结精度摘要", ""),
                 ],
                 [_row(code, {"name": cn, "oad": f"{code}0200"}) for code, cn in freezes],
+                detail_panel={"title": "冻结关联配置与实测明细子表", "empty_hint": "点击上方任意带底纹冻结类，切换查看该类的关联配置或实测明细"},
             ),
         ],
     }
@@ -310,7 +362,8 @@ def _bp_2_1() -> Dict[str, Any]:
                     _col("behavior", "同步行为判定", ""),
                 ],
                 [_row(off, {"offset": f"{off}s"}) for off in offsets],
-                "规范：±90s/±2s 应跟随至 |差|≤1s，0s/±1s 保持稳态不误拉（点击行看 10 轮采样表）",
+                "规范：±90s/±2s 应跟随至 |差|≤1s，0s/±1s 保持稳态不误拉（点击行切换下方 10 轮采样表）",
+                detail_panel={"title": "表 2：双芯表钟 10 轮采样轨迹表", "empty_hint": "点击上方任意已采集偏移量行，查看对应的 10 轮双芯表钟采样轨迹"},
             ),
         ],
     }
@@ -356,7 +409,8 @@ def _bp_3_1() -> Dict[str, Any]:
                     _col("diff", "总-目标差(kWh)", "", True, "right"),
                 ],
                 [_row(f"T{i}", {"slot": f"T{i}"}) for i in range(1, 13)],
-                "规范：每时段仅总槽与目标槽增长且相等，其余 11 槽增量应为 0（点击行看全 13 槽）",
+                "规范：每时段仅总槽与目标槽增长且相等，其余 11 槽增量应为 0（点击行展开下方全 13 槽明细）",
+                detail_panel={"title": "表 3：所选时段全 13 槽起/止/增量对照表", "empty_hint": "点击上方任意已采集费率时段 (T1~T12)，查看全 13 槽起/止/增量"},
             ),
         ],
     }
@@ -451,7 +505,8 @@ def _bp_4_1() -> Dict[str, Any]:
                     _col("cmp", "当前 vs 冻结比对", ""),
                 ],
                 rows,
-                "规范(深度 N=3)：第 4 次触发后 上1~3次 应为第 4/3/2 次，上4次(越界) 返回空",
+                "规范(深度 N=3)：第 4 次触发后 上1~3次 应为第 4/3/2 次，上4次(越界) 返回空（点击行看各次冻结明细）",
+                detail_panel={"title": "表 2：所选阶段瞬时冻结记录明细表", "empty_hint": "点击上方任意带底纹阶段行，并在本栏切换「上1次/上2次/上3次」查看冻结值"},
             ),
         ],
     }
@@ -459,13 +514,6 @@ def _bp_4_1() -> Dict[str, Any]:
 
 def _bp_4_2() -> Dict[str, Any]:
     periods = [("1", "1 分钟周期 (2次跨点)"), ("60", "60 分钟周期 (2次跨点)"), ("15", "15 分钟周期 (2次跨点)"), ("0", "异常边界 0 分钟 (应拒)"), ("61", "异常边界 61 分钟 (应拒)")]
-    items18 = [
-        ("00100401", "正向有功总"), ("00200401", "反向有功总"), ("00300401", "组合无功1总"), ("00400401", "组合无功2总"),
-        ("00500401", "一象限无功总"), ("00600401", "二象限无功总"), ("00700401", "三象限无功总"), ("00800401", "四象限无功总"),
-        ("01100401", "正向基波总"), ("01200401", "反向基波总"), ("02100401", "正向谐波总"), ("02200401", "反向谐波总"),
-        ("20000200", "A相电压"), ("20010200", "A相电流"), ("20010400", "零线电流"), ("20040200", "有功功率"),
-        ("20050200", "无功功率"), ("200A0200", "功率因数"),
-    ]
     return {
         "kind": "4_2",
         "steps": [
@@ -483,27 +531,17 @@ def _bp_4_2() -> Dict[str, Any]:
                 "periods",
                 "表 1：分钟冻结多周期与异常边界核对表 (50020200)",
                 [
-                    _col("period", "周期项", "160px"),
-                    _col("cfg_dar", "写配置DAR", "95px", True),
-                    _col("rb_period", "回读周期", "90px", True),
-                    _col("c1", "跨点 1 (序号/时标)", "165px", True),
-                    _col("c2", "跨点 2 (序号/时标)", "165px", True),
-                    _col("gap", "时标间隔", "82px", True, "right"),
+                    _col("period", "周期项", "168px"),
+                    _col("cfg_dar", "写配置DAR", "84px", True),
+                    _col("rb_period", "回读周期", "86px", True),
+                    _col("c1", "跨点 1 (序号/时标)", "128px", True),
+                    _col("c2", "跨点 2 (序号/时标)", "128px", True),
+                    _col("gap", "时标间隔", "76px", True, "right"),
                     _col("match", "18项一致/备注", ""),
                 ],
                 [_row(p, {"period": lbl}) for p, lbl in periods],
-            ),
-            _table(
-                "items18",
-                "表 2：最新一轮 18 项分钟冻结 vs 当前值逐项对照表",
-                [
-                    _col("name", "对象名称", "115px"),
-                    _col("oad", "OAD", "95px", True),
-                    _col("cur", "冻结时刻当前值", "130px", True, "right"),
-                    _col("frz", "冻结记录值", "130px", True, "right"),
-                    _col("diff", "差值 / 结论", "", True, "right"),
-                ],
-                [_row(oad, {"name": cn, "oad": oad}) for oad, cn in items18],
+                "点击带底纹周期行切换下方 18 项对照表，并在表 2 标题栏切换「跨点 1 / 跨点 2」",
+                detail_panel={"title": "表 2：18 项分钟冻结 vs 当前值逐项对照表", "empty_hint": "点击上方任意带底纹周期行 (1/60/15 分钟) 查看每次跨点的 18 项逐项对照"},
             ),
         ],
     }
@@ -590,6 +628,7 @@ def _bp_4_4() -> Dict[str, Any]:
                     _col("summary", "当前 vs 冻结摘要", ""),
                 ],
                 [_row(rid, {"scene": scn, "target": tgt}) for rid, scn, tgt in targets],
+                detail_panel={"title": "表 2：所选日冻结记录全量电量明细表", "empty_hint": "点击上方任意已采集场景行，查看该日冻结记录的全部关联电量值"},
             ),
         ],
     }
@@ -625,7 +664,8 @@ def _bp_4_5() -> Dict[str, Any]:
                     _col("summary", "当前 vs 冻结摘要", ""),
                 ],
                 rows,
-                "规范(深度 N=2)：保存最近 2 次，上 3 次(越界) 应返回空",
+                "规范(深度 N=2)：保存最近 2 次，上 3 次(越界) 应返回空（点击行查看各次冻结明细）",
+                detail_panel={"title": "表 2：所选切换冻结记录明细表", "empty_hint": "点击上方任意带底纹切换行，并在本栏切换「上1次 / 上2次」查看明细"},
             ),
         ],
     }
@@ -686,6 +726,7 @@ def _bp_4_6() -> Dict[str, Any]:
                     _col("cap", "容量预期", "115px"),
                 ],
                 [_row(f"p{i}", {"pos": f"上 {i} 次" + (" (最新)" if i == 1 else (" (满容)" if i == 12 else (" (越界)" if i == 13 else ""))), "cap": "应有效 (12次内)" if i <= 12 else "应空 (越界)"}) for i in range(1, 14)],
+                detail_panel={"title": "表 4：所选结算日补冻记录全量电量明细", "empty_hint": "点击上方任意有效结算日记录，查看该结算日全部费率电量"},
             ),
         ],
     }
@@ -764,6 +805,7 @@ def _bp_4_8() -> Dict[str, Any]:
                 ],
                 rows,
                 "按时标(Selector1) 与 上1次(Selector9) 分列展示，防止漏冻时被旧记录伪装合格",
+                detail_panel={"title": "表 2：所选月冻结记录全量电量明细", "empty_hint": "点击上方任意已采集轮次行，查看该月冻结全部费率电量"},
             ),
         ],
     }
@@ -859,6 +901,7 @@ def _bp_5_9_10(is_off: bool) -> Dict[str, Any]:
                     _col("energy", "发生时电能", "", True, "right"),
                 ],
                 ev_rows,
+                detail_panel={"title": "表 3：所选事件最近 10 次历史记录明细 (动作前 / 动作后)", "empty_hint": "点击上方任意事件行 (301F / 3020 / 302B)，并在本栏切换「动作前 / 动作后」查看记录"},
             ),
         ],
     }
@@ -1089,6 +1132,7 @@ def _bp_7_1() -> Dict[str, Any]:
                     _col("obs", "关键观测 (表钟/空闲/启停/脉冲)", ""),
                 ],
                 [_row(rid, {"stage": cn}) for rid, cn in ble_rows],
+                detail_panel={"title": "表 3：所选 BLE 阶段 698 抄读明细表", "empty_hint": "点击上方「BLE 首次连接 / 断线重连」行，查看该阶段每轮 698 抄读结果"},
             ),
         ],
     }
@@ -1373,21 +1417,32 @@ def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Opt
                     r["cells"]["cfg"] = f"已配 {info['count']} 项 · 深 {info.get('max_depth') or '-'}"
                     entries = info.get("entries") or []
                     if entries:
+                        cfg_cols = [
+                            _col("idx", "#", "50px", True, "center"),
+                            _col("oad", "关联 OAD", "105px", True),
+                            _col("period", "周期", "75px", True, "right"),
+                            _col("depth", "存储深度", "", True, "right"),
+                        ]
+                        cfg_rows = [
+                            _row(f"c{i}", {"idx": f"#{i}", "oad": str(e.get("oad", "-")), "period": str(e.get("period", "-")), "depth": str(e.get("depth", "-"))})
+                            for i, e in enumerate(entries, 1)
+                        ]
+                        for cr in cfg_rows:
+                            cr["status"] = "ok"
+                        r["children"] = [{
+                            "key": "config",
+                            "label": f"关联配置 ({len(entries)}项)",
+                            "title": f"冻结关联配置 ({info.get('config_oad', r['id'] + '0300')})",
+                            "columns": cfg_cols,
+                            "rows": cfg_rows,
+                        }]
                         r["detail"] = {
                             "sections": {
                                 "config": {
                                     "title": f"冻结关联配置 ({info.get('config_oad', r['id'] + '0300')})",
                                     "kind": "freeze_config",
-                                    "columns": [
-                                        {"key": "idx", "label": "#", "align": "center", "mono": True},
-                                        {"key": "oad", "label": "关联 OAD", "align": "left", "mono": True},
-                                        {"key": "period", "label": "周期", "align": "right", "mono": True},
-                                        {"key": "depth", "label": "深度", "align": "right", "mono": True},
-                                    ],
-                                    "rows": [
-                                        {"idx": f"#{i}", "oad": str(e.get("oad", "-")), "period": str(e.get("period", "-")), "depth": str(e.get("depth", "-"))}
-                                        for i, e in enumerate(entries, 1)
-                                    ],
+                                    "columns": cfg_cols,
+                                    "rows": [cr["cells"] for cr in cfg_rows],
                                     "raw": entries,
                                 }
                             }
@@ -1573,6 +1628,61 @@ class SheetTracker:
         cur["sections"][sec_key] = sec
         target["detail"] = cur
 
+    def _upsert_child_table(
+        self,
+        tid: str,
+        row_id: str,
+        child_key: str,
+        label: str,
+        title: str,
+        columns: List[Dict[str, Any]],
+        rows: List[Dict[str, Any]],
+        seq: int,
+        subtitle: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        r = self._find_row(tid, row_id)
+        if r is None:
+            return None
+        children = r.setdefault("children", [])
+        norm_rows = []
+        for idx, item in enumerate(rows, 1):
+            if isinstance(item, dict) and "cells" in item and "id" in item:
+                norm_rows.append(item)
+            elif isinstance(item, dict):
+                nr = _row(f"r{idx}", item)
+                nr["status"] = "ok"
+                nr["updated_seq"] = seq
+                norm_rows.append(nr)
+        entry = {
+            "key": child_key,
+            "label": label,
+            "title": title,
+            "subtitle": subtitle,
+            "columns": columns,
+            "rows": norm_rows,
+            "updated_seq": seq,
+        }
+        for i, ch in enumerate(children):
+            if ch.get("key") == child_key:
+                children[i] = entry
+                r["updated_seq"] = seq
+                return entry
+        children.append(entry)
+        r["updated_seq"] = seq
+        return entry
+
+    def _promote_detail_to_child(self, tbl: Dict[str, Any], target: Dict[str, Any], detail: Optional[Dict[str, Any]], seq: int, *, child_key: Optional[str] = None, child_label: Optional[str] = None) -> None:
+        if not tbl.get("detail_panel") or not isinstance(detail, dict):
+            return
+        cols = detail.get("columns")
+        rows = detail.get("rows")
+        if not (isinstance(cols, list) and cols and isinstance(rows, list) and rows):
+            return
+        kind = str(detail.get("kind") or "table")
+        ck = child_key or ("config" if kind == "freeze_config" else ("record" if kind == "freeze_record" else f"{kind}_{detail.get('oad') or 'd'}"))
+        lbl = child_label or ("关联配置" if kind == "freeze_config" else ("实测冻结明细" if kind == "freeze_record" else str(detail.get("title") or "明细")))
+        self._upsert_child_table(tbl["id"], target["id"], ck, lbl, str(detail.get("title") or tbl["detail_panel"].get("title") or lbl), cols, rows, seq, str(detail.get("summary") or ""))
+
     def _update_row(
         self,
         tid: str,
@@ -1585,6 +1695,9 @@ class SheetTracker:
         detail: Optional[Dict[str, Any]] = None,
         preserve_status: bool = False,
         subtitle: Optional[str] = None,
+        promote_child: bool = True,
+        child_key: Optional[str] = None,
+        child_label: Optional[str] = None,
     ) -> None:
         tbl = self._find_table(tid)
         if tbl is None:
@@ -1607,6 +1720,8 @@ class SheetTracker:
         if not preserve_status:
             target["status"] = status
         self._merge_detail(target, detail)
+        if promote_child:
+            self._promote_detail_to_child(tbl, target, detail, seq, child_key=child_key, child_label=child_label)
         target["updated_seq"] = seq
 
     def on_sheet_event(self, evt: Dict[str, Any], seq: int) -> None:
@@ -2060,7 +2175,7 @@ class SheetTracker:
     def _route_4_1(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
         rid = self._stage_hint if self._find_row("triggers", self._stage_hint) else "before"
         if op == "action" and oad_base.startswith("5000"):
-            self._update_row("triggers", rid, {"dar": val}, seq, "running" if st == "ok" else "fail", detail=detail)
+            self._update_row("triggers", rid, {"dar": val}, seq, "running" if st == "ok" else "fail", detail=detail, promote_child=False)
             return
         if oad.startswith("5000") and "#" in oad:
             pos = meta.get("position")
@@ -2069,53 +2184,100 @@ class SheetTracker:
                 pos = self._mem.get(c_key, 0) + 1
                 self._mem[c_key] = pos
             if pos in (1, 2, 3, 4):
-                cell_v = "(空)" if meta.get("empty") else f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
+                is_empty = bool(meta.get("empty"))
+                cell_v = "(空)" if is_empty else f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
                 upd = {f"p{pos}": cell_v}
-                if pos == 1 and not meta.get("empty"):
+                if pos == 1 and not is_empty:
                     upd["cmp"] = val
-                r_st = "ok" if (pos == 4 and meta.get("empty")) or (pos < 4 and not meta.get("empty")) else ("warn" if pos == 4 and not meta.get("empty") else st)
-                self._update_row("triggers", rid, upd, seq, r_st if pos == 4 else "running", detail=detail if pos == 1 else None, preserve_status=pos < 4 and self._find_row("triggers", rid)["status"] == "ok")
+                r_st = "ok" if (pos == 4 and is_empty) or (pos < 4 and not is_empty) else ("warn" if pos == 4 and not is_empty else st)
+                self._update_row(
+                    "triggers", rid, upd, seq, r_st if pos == 4 else "running",
+                    detail=detail if pos == 1 else None,
+                    preserve_status=pos < 4 and self._find_row("triggers", rid)["status"] == "ok",
+                    promote_child=False,
+                )
+                if pos in (1, 2, 3) and not is_empty and isinstance(detail, dict) and detail.get("rows"):
+                    self._upsert_child_table(
+                        "triggers", rid, f"p{pos}", f"上 {pos} 次 ({cell_v})",
+                        f"瞬时冻结 · 上 {pos} 次记录明细 ({cell_v})",
+                        detail["columns"], detail["rows"], seq,
+                    )
 
     def _route_4_2(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
         if not self._find_row("periods", self._stage_hint):
             return
         is_abn = self._stage_hint in ("0", "61")
         if svc in ("write_config", "set_minute_period"):
-            if is_abn and self._mem.get("4_2_restoring"):  # 不让异常探测后的恢复 15min 覆盖拒写 DAR
+            if is_abn and self._mem.get("4_2_restoring"):
                 return
             dar_v = meta.get("dar")
             if is_abn:
                 self._mem["4_2_restoring"] = True
                 ok_abn = dar_v not in (0, None)
-                self._update_row("periods", self._stage_hint, {"cfg_dar": f"DAR={dar_v}" if dar_v is not None else "OK", "rb_period": str(meta.get("readback_text") or "-"), "match": "已拒写(合规)" if ok_abn else "异常受理!"}, seq, "ok" if ok_abn else "fail", detail=detail)
+                self._update_row("periods", self._stage_hint, {"cfg_dar": f"DAR={dar_v}" if dar_v is not None else "OK", "rb_period": str(meta.get("readback_text") or "-"), "match": "已拒写(合规)" if ok_abn else "异常受理!"}, seq, "ok" if ok_abn else "fail", detail=detail, promote_child=False)
             else:
-                self._update_row("periods", self._stage_hint, {"cfg_dar": f"DAR={dar_v}" if dar_v is not None else "OK", "rb_period": f"{self._stage_hint}min"}, seq, "running" if st == "ok" else "fail", detail=detail)
+                self._update_row("periods", self._stage_hint, {"cfg_dar": f"DAR={dar_v}" if dar_v is not None else "OK", "rb_period": f"{self._stage_hint}min"}, seq, "running" if st == "ok" else "fail", detail=detail, promote_child=False)
+        elif svc == "read_values":
+            self._mem.setdefault("4_2_cur", {})[oad_base] = _unwrap_scalar(meta.get("value"))
         elif svc == "read_record_values" and oad.startswith("5002"):
-            c_key = f"4_2_c_{self._stage_hint}"
-            idx = self._mem.get(c_key, 0) + 1
-            self._mem[c_key] = idx
-            tag = f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
-            col = "c1" if idx == 1 else "c2"
-            upd = {col: tag}
-            if idx >= 2:
-                upd["gap"] = f"{self._stage_hint}min"
-            self._update_row("periods", self._stage_hint, upd, seq, "ok" if idx >= 2 else "running", detail=detail)
+            r_seq = meta.get("seq", "-")
+            r_stamp = str(meta.get("stamp") or "-")
+            if r_stamp == "-" and meta.get("empty"):
+                return
+            c_map = self._mem.setdefault("4_2_crossings", {}).setdefault(self._stage_hint, [])  # 按 (seq, stamp) 去重合并 6 批 18 项
+            sig = (str(r_seq), r_stamp)
+            c_idx = next((i for i, x in enumerate(c_map) if x["sig"] == sig), -1)
+            if c_idx < 0:
+                if len(c_map) >= 2:  # 超出 2 次跨点时更新最新一次，避免旧的 pos=2 干扰
+                    c_idx = len(c_map) - 1
+                else:
+                    c_idx = len(c_map)
+                    c_key = f"c{c_idx + 1}"
+                    tpl_rows = [_row(o, {"name": cn, "oad": o}) for o, cn in _ITEMS_18_META]
+                    c_entry = {"sig": sig, "key": c_key, "stamp": r_stamp, "seq": r_seq, "rows": tpl_rows}
+                    c_map.append(c_entry)
+            c_entry = c_map[c_idx]
+            c_key = c_entry["key"]
+            tag = f"#{c_entry['seq']} {c_entry['stamp'][-8:]}"
             vals = meta.get("values") if isinstance(meta.get("values"), dict) else {}
             cur_cache = self._mem.get("4_2_cur") or {}
+            row_by_oad = {r["id"]: r for r in c_entry["rows"]}
             for k, v in vals.items():
-                if self._find_row("items18", str(k)) is not None:
-                    fv = v.get("value") if isinstance(v, dict) else v
-                    cv = cur_cache.get(str(k))
-                    df_s = "-"
-                    ist = "ok"
-                    if _to_dec(fv) is not None and _to_dec(cv) is not None:
-                        df = _to_dec(fv) - _to_dec(cv)
-                        df_s = f"{df:+.4f}"
-                        ist = "ok" if abs(df) <= Decimal("0.01") else "warn"
-                    self._update_row("items18", str(k), {"cur": str(cv) if cv is not None else None, "frz": str(fv), "diff": df_s}, seq, ist)
-        elif svc == "read_values" and self._find_row("items18", oad_base) is not None:
-            self._mem.setdefault("4_2_cur", {})[oad_base] = meta.get("value")
-            self._update_row("items18", oad_base, {"cur": val}, seq, "running", preserve_status=True)
+                ko = str(k)
+                tr = row_by_oad.get(ko)
+                if tr is None:
+                    continue
+                fv_raw = v.get("value") if isinstance(v, dict) else v
+                fv = _unwrap_scalar(fv_raw)
+                cv = _unwrap_scalar(cur_cache.get(ko))
+                df_s = "-"
+                ist = "ok"
+                fd, cd = _to_dec(fv), _to_dec(cv)
+                if fd is not None and cd is not None:
+                    df = fd - cd
+                    df_s = f"{df:+.4f}"
+                    ist = "ok" if abs(df) <= Decimal("0.5" if ko.startswith("2000") else "0.01") else "warn"
+                tr["cells"]["cur"] = str(cv) if cv is not None else "-"
+                tr["cells"]["frz"] = str(fv) if fv is not None else "-"
+                tr["cells"]["diff"] = df_s
+                tr["status"] = ist
+                tr["updated_seq"] = seq
+            self._upsert_child_table(
+                "periods", self._stage_hint, c_key, f"跨点 {c_idx + 1} ({tag})",
+                f"表 2：{self._stage_hint} 分钟周期 · 跨点 {c_idx + 1} ({c_entry['stamp']}) 18 项对照",
+                _ITEMS_18_COLS, c_entry["rows"], seq,
+            )
+            ok_n = sum(1 for r in c_entry["rows"] if r["status"] == "ok")
+            warn_n = sum(1 for r in c_entry["rows"] if r["status"] in ("warn", "fail"))
+            upd: Dict[str, Any] = {c_key: tag, "match": f"{ok_n}/18 一致" + (f" · {warn_n} 告警" if warn_n else "")}
+            if len(c_map) >= 2:
+                dt1, dt2 = _parse_stamp(c_map[0]["stamp"]), _parse_stamp(c_map[1]["stamp"])
+                if dt1 and dt2:
+                    mins = abs((dt2 - dt1).total_seconds()) / 60.0
+                    upd["gap"] = f"{mins:g}min"
+                else:
+                    upd["gap"] = f"{self._stage_hint}min"
+            self._update_row("periods", self._stage_hint, upd, seq, "warn" if warn_n else ("ok" if len(c_map) >= 2 else "running"), detail=detail, promote_child=False)
 
     def _route_4_3(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
         if svc == "cross_time" and self._stage_hint in ("h1", "h2"):
@@ -2176,12 +2338,15 @@ class SheetTracker:
             if meta.get("query_stamp"):
                 self._update_row("switches", rid, {"summary": val}, seq, st, create_if_missing=True, detail=detail)
             elif pos in (1, 2, 3):
-                cell_v = "(空)" if meta.get("empty") else f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
+                is_empty = bool(meta.get("empty"))
+                cell_v = "(空)" if is_empty else f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
                 upd = {f"p{pos}": cell_v}
-                if pos == 1 and not meta.get("empty"):
+                if pos == 1 and not is_empty:
                     upd["summary"] = val
-                r_st = "ok" if (pos == 3 and meta.get("empty")) or (pos < 3 and not meta.get("empty")) else "warn"
-                self._update_row("switches", rid, upd, seq, r_st if pos == 3 else "running", create_if_missing=True, detail=detail if pos == 1 else None, preserve_status=pos < 3 and (self._find_row("switches", rid) or {}).get("status") == "ok")
+                r_st = "ok" if (pos == 3 and is_empty) or (pos < 3 and not is_empty) else "warn"
+                self._update_row("switches", rid, upd, seq, r_st if pos == 3 else "running", create_if_missing=True, detail=detail if pos == 1 else None, preserve_status=pos < 3 and (self._find_row("switches", rid) or {}).get("status") == "ok", promote_child=False)
+                if pos in (1, 2) and not is_empty and isinstance(detail, dict) and detail.get("rows"):
+                    self._upsert_child_table("switches", rid, f"p{pos}", f"上 {pos} 次 ({cell_v})", f"切换冻结 · 上 {pos} 次明细 ({cell_v})", detail["columns"], detail["rows"], seq)
 
     def _route_4_6(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
         if oad_base == "41160200" and self._stage_hint == "param_probe":
@@ -2285,7 +2450,7 @@ class SheetTracker:
             lat = meta.get("latest") or {}
             if not is_after:
                 self._mem[f"5_9_cb_{oi}"] = cnt
-                self._update_row("events", oi, {"c_before": str(cnt if cnt is not None else "-"), "seq": lat.get("seq"), "start": lat.get("start"), "energy": lat.get("energy")}, seq, "running", detail=detail)
+                self._update_row("events", oi, {"c_before": str(cnt if cnt is not None else "-"), "seq": lat.get("seq"), "start": lat.get("start"), "energy": lat.get("energy")}, seq, "running", detail=detail, child_key="before", child_label=f"动作前 ({len(meta.get('records') or [])}条)")
             else:
                 cb = self._mem.get(f"5_9_cb_{oi}")
                 delta = (cnt - cb) if isinstance(cnt, int) and isinstance(cb, int) else None
@@ -2295,7 +2460,7 @@ class SheetTracker:
                     "c_after": str(cnt if cnt is not None else "-"),
                     "delta": f"{delta:+d}" if delta is not None else "-",
                     "seq": lat.get("seq"), "start": lat.get("start"), "energy": lat.get("energy"),
-                }, seq, "ok" if (delta is None or ok_d) else "warn", detail=detail)
+                }, seq, "ok" if (delta is None or ok_d) else "warn", detail=detail, child_key="after", child_label=f"动作后 ({len(meta.get('records') or [])}条)")
 
     def _route_5_11(self, oad: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
         if svc != "event_snapshot":
@@ -2438,11 +2603,20 @@ class SheetTracker:
     def tables_dict(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for t in self.tables:
-            out.append(enrich_table_stats({
+            rows_copy = []
+            for r in t["rows"]:
+                rc = deepcopy(r)
+                if rc.get("children"):
+                    rc["children"] = [enrich_table_stats(ch) for ch in rc["children"]]
+                rows_copy.append(rc)
+            entry = {
                 "id": t["id"],
                 "title": t["title"],
                 "subtitle": t.get("subtitle") or "",
                 "columns": t["columns"],
-                "rows": [deepcopy(r) for r in t["rows"]],
-            }))
+                "rows": rows_copy,
+            }
+            if t.get("detail_panel"):
+                entry["detail_panel"] = deepcopy(t["detail_panel"])
+            out.append(enrich_table_stats(entry))
         return out

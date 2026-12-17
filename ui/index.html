@@ -363,6 +363,38 @@ table.grid th:last-child, table.grid td:last-child { border-right: none; }
 table.grid tbody tr:nth-child(even) { background: rgba(128,128,128,.025); }
 table.grid tbody tr:hover { background: var(--bg-hover); }
 table.grid tbody tr.sel-row { background: var(--bg-active) !important; }
+table.grid tbody tr.has-children { background: rgba(29, 94, 240, .048); box-shadow: inset 3px 0 0 rgba(29, 94, 240, .34); }
+table.grid tbody tr.has-children:hover { background: rgba(29, 94, 240, .10); box-shadow: inset 3px 0 0 var(--accent); }
+table.grid tbody tr.has-children.master-active { background: var(--accent-soft) !important; box-shadow: inset 3px 0 0 var(--accent); }
+table.grid tbody tr.has-children.master-active td:first-child { color: var(--accent-text); font-weight: 700; }
+.m-chev { display: inline-block; width: 12px; font-size: 10px; color: var(--accent-text); margin-right: 3px; font-weight: 700; }
+.m-badge {
+  display: inline-block; margin-left: 5px; padding: 0 4px; border-radius: 2px;
+  font-family: var(--mono); font-size: 9.8px; font-weight: 600; line-height: 15px;
+  background: rgba(29, 94, 240, .12); color: var(--accent-text); vertical-align: middle;
+}
+.detail-link-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  padding: 3px 8px; background: var(--bg-2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--accent); position: relative; min-height: 25px;
+}
+.detail-link-l { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.m-crumb {
+  font-size: 10.6px; font-weight: 700; padding: 1px 6px; border-radius: 2px;
+  background: var(--accent); color: #fff; white-space: nowrap;
+}
+.sub-pills { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.sub-pill {
+  height: 19px; padding: 0 7px; border-radius: 2px; border: 1px solid var(--border);
+  background: var(--bg-0); color: var(--text-sub); font-family: var(--mono); font-size: 10.4px;
+  cursor: pointer; white-space: nowrap; line-height: 17px;
+}
+.sub-pill:hover { border-color: var(--accent); color: var(--text); }
+.sub-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
+.detail-empty-box {
+  padding: 7px 10px; font-size: 11px; color: var(--text-dim); background: var(--bg-1);
+  border-bottom: 1px solid var(--border); border-left: 3px solid var(--border);
+}
 table.grid tbody tr.row-err { background: var(--red-soft); }
 table.grid tbody tr.row-warn { background: var(--amber-soft); }
 table.grid tbody tr.row-ok { background: var(--green-soft); }
@@ -762,6 +794,7 @@ const S = {
   thresholdRules: [],       // [{ id, on, match, min, max }]
   inspTab: "props",         // props | detail | cap | frame
   inspRowRef: null,         // { mode: "sheet"|"raw", planRel, tblId, rowId, rowIdx }
+  masterSel: {},            // { tblKey: { rowId, childKey, locked } }
   openConsole: false,
   leftOpen: true,
   stepRailOpen: true,
@@ -1154,6 +1187,118 @@ function checkThresholdBreach(rowText, cellsObj) {
   return null;
 }
 
+function resolveMasterSelection(tbl, tblKey, sess) {
+  const drillRows = (tbl.rows || []).filter(r => Array.isArray(r.children) && r.children.length > 0);
+  if (!drillRows.length) return null;
+  const cur = S.masterSel[tblKey];
+  let chosenRow = null;
+  if (cur && cur.locked) {
+    chosenRow = drillRows.find(r => r.id === cur.rowId) || null;
+  }
+  if (!chosenRow) {
+    if (sess && sess.state === "running") {
+      chosenRow = drillRows.reduce((best, r) => ((r.updated_seq || 0) >= (best.updated_seq || 0) ? r : best), drillRows[0]);
+    } else if (cur && cur.rowId) {
+      chosenRow = drillRows.find(r => r.id === cur.rowId) || drillRows[0];
+    } else {
+      chosenRow = drillRows[0];
+    }
+  }
+  const kids = chosenRow.children || [];
+  let chosenChild = null;
+  if (cur && cur.locked && cur.rowId === chosenRow.id && cur.childKey) {
+    chosenChild = kids.find(c => c.key === cur.childKey) || null;
+  }
+  if (!chosenChild) {
+    chosenChild = (sess && sess.state === "running") ? kids[kids.length - 1] : kids[0];
+  }
+  return { row: chosenRow, child: chosenChild, kids, locked: !!(cur && cur.locked) };
+}
+
+window.pickChildSubTab = (tblKey, rowId, childKey) => {
+  S.masterSel[tblKey] = { rowId, childKey, locked: true };
+  renderMain(true);
+};
+
+window.unlockMasterFollow = (tblKey) => {
+  delete S.masterSel[tblKey];
+  renderMain(true);
+};
+
+function renderLinkedDetailTable(tbl, tblKey, sel, sess, stLabels, alignCls) {
+  const dp = tbl.detail_panel || {};
+  if (!sel || !sel.child) {
+    if (!tbl.detail_panel) return "";
+    return `<div class="detail-link-hdr">
+      <div class="detail-link-l"><span class="sheet-title">${esc(dp.title || "联动明细表")}</span></div>
+      <span class="sheet-stat">0/0</span>
+    </div>
+    <div class="detail-empty-box">${esc(dp.empty_hint || "点击上方带浅蓝底纹的行，即可在此切换查看对应的明细子表")}</div>`;
+  }
+  const ch = sel.child;
+  const firstColKey = tbl.columns?.[0]?.key;
+  const rowTitle = (firstColKey && sel.row.cells?.[firstColKey]) ? String(sel.row.cells[firstColKey]) : sel.row.id;
+  const subKey = `${tblKey}:ch:${sel.row.id}:${ch.key}`;
+  const kw = S.dataSearch.trim().toLowerCase();
+  let crows = (ch.rows || []).filter(r => matchStatusFilter(r.status || "pending"));
+  if (kw) crows = crows.filter(r => Object.values(r.cells || {}).join(" ").toLowerCase().includes(kw));
+  crows = sortRows(crows, subKey, (r, col) => col === "__st" ? (r.status || "") : (r.cells?.[col] ?? ""));
+  const sortSt = S.sortState[subKey];
+  const total = ch.total_rows ?? (ch.rows || []).length;
+  const filled = ch.filled_rows ?? (ch.rows || []).filter(r => r.status === "ok" || r.status === "warn" || r.status === "fail").length;
+  const hasErr = (ch.rows || []).some(r => r.status === "fail");
+  const pct = total > 0 ? Math.min(100, Math.round((filled / total) * 100)) : 0;
+  const progCls = hasErr ? "err" : (pct >= 100 && total > 0 ? "ok" : "");
+  const pillsHtml = sel.kids.length > 1
+    ? `<div class="sub-pills">${sel.kids.map(k => `<button class="sub-pill ${k.key === ch.key ? "active" : ""}" onclick="pickChildSubTab('${esc(tblKey)}','${esc(sel.row.id)}','${esc(k.key)}')">${esc(k.label || k.key)}</button>`).join("")}</div>`
+    : (ch.label ? `<span class="sheet-sub">${esc(ch.label)}</span>` : "");
+  const followBtn = (sel.locked && sess && sess.state === "running")
+    ? `<button class="btn xs ghost" onclick="unlockMasterFollow('${esc(tblKey)}')" data-tip="恢复自动跟随最新采集行">⟳ 跟随最新</button>`
+    : "";
+
+  return `<div class="detail-link-hdr">
+    <div class="detail-link-l">
+      <span class="sheet-title">${esc(ch.title || dp.title || "联动明细表")}</span>
+      <span class="m-crumb">${esc(rowTitle)}</span>
+      ${pillsHtml}
+    </div>
+    <div style="display:flex;align-items:center;gap:6px">
+      ${followBtn}
+      <span class="sheet-stat">${filled}/${total}</span>
+    </div>
+    <div class="sheet-prog ${progCls}" style="width:${pct}%"></div>
+  </div>
+  ${crows.length ? `<table class="grid">
+    <thead><tr>
+      ${(ch.columns || []).map(c => {
+        const wKey = `${subKey}:${c.key}`;
+        const w = S.colWidths[wKey] ? `${S.colWidths[wKey]}px` : (c.width || "");
+        const arrow = sortSt?.col === c.key ? (sortSt.dir === 1 ? " ▲" : " ▼") : "";
+        return `<th class="sortable ${alignCls(c.align)}" style="${w ? `width:${esc(w)}` : ""}" onclick="toggleSort('${esc(subKey)}','${esc(c.key)}')">${esc(c.label)}${arrow}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(wKey)}')"></span></th>`;
+      }).join("")}
+      <th class="sortable align-c" style="width:${S.colWidths[subKey + ":__st"] || 70}px" onclick="toggleSort('${esc(subKey)}','__st')">判定${sortSt?.col === "__st" ? (sortSt.dir === 1 ? " ▲" : " ▼") : ""}<span class="col-resizer" onclick="event.stopPropagation()" onpointerdown="startColResize(event,'${esc(subKey)}:__st')"></span></th>
+    </tr></thead>
+    <tbody>${crows.map(r => {
+      const isMuted = r.status === "unsupported" || r.status === "na";
+      const rowTxt = Object.values(r.cells || {}).join(" ");
+      const breach = (!isMuted && r.status !== "pending") ? checkThresholdBreach(rowTxt, r.cells) : null;
+      const st = breach ? "breach" : (r.status || "pending");
+      const rCls = (st === "fail" || st === "breach") ? "row-err" : (st === "warn" ? "row-warn" : (isMuted ? "row-muted" : ""));
+      const dotCls = st === "ok" ? "ok" : ((st === "fail" || st === "breach") ? "fail" : ((st === "running" || st === "warn") ? "run" : "idle"));
+      return `<tr class="${rCls}" ${breach ? `data-tip="越限告警: ${esc(breach)}"` : ""}>
+        ${(ch.columns || []).map((c, ci) => {
+          const v = r.cells ? r.cells[c.key] : null;
+          const hasVal = v !== undefined && v !== null && String(v) !== "";
+          const txt = hasVal ? String(v) : "";
+          const tdCls = [c.mono ? "mono" : "", alignCls(c.align)].filter(Boolean).join(" ");
+          return `<td class="${tdCls}" style="${hasVal && ci > 0 && !isMuted ? "font-weight:600" : ""}" ondblclick="copyCell(this)" title="${esc(txt)}">${hasVal ? esc(txt) : `<span class="cell-empty">${isMuted ? "—" : "·"}</span>`}</td>`;
+        }).join("")}
+        <td class="align-c"><span class="st-tag ${esc(st === "breach" ? "fail" : st)}"><span class="dot ${dotCls}"></span>${esc(stLabels[st] || "待采")}</span></td>
+      </tr>`;
+    }).join("")}</tbody>
+  </table>` : `<div class="empty-code">NO MATCH</div>`}`;
+}
+
 function renderSheetTables(tables, sess) {
   const kw = S.dataSearch.trim().toLowerCase();
   if (!tables || !tables.length) return `<div class="empty-code">NO SCHEMA</div>`;
@@ -1174,8 +1319,9 @@ function renderSheetTables(tables, sess) {
     const pct = appRows > 0 ? Math.min(100, Math.round((filled / appRows) * 100)) : 0;
     const progCls = hasErr ? "err" : (pct >= 100 && appRows > 0 ? "ok" : "");
     const sortSt = S.sortState[tblKey];
-
     const alignCls = a => a === "right" ? "align-r" : (a === "center" ? "align-c" : "align-l");
+    const masterSel = resolveMasterSelection(tbl, tblKey, sess);
+    const isMasterTable = !!(tbl.detail_panel || masterSel);
 
     return `<div class="sheet-hdr">
       <div class="trunc"><span class="sheet-title">${esc(tbl.title)}</span>${tbl.subtitle ? `<span class="sheet-sub">${esc(tbl.subtitle)}</span>` : ""}</div>
@@ -1198,23 +1344,36 @@ function renderSheetTables(tables, sess) {
         const rowTxt = Object.values(r.cells || {}).join(" ");
         const breach = (!isMuted && r.status !== "pending") ? checkThresholdBreach(rowTxt, r.cells) : null;
         const st = breach ? "breach" : (r.status || "pending");
-        const isSel = S.inspRowRef && S.inspRowRef.mode === "sheet" && S.inspRowRef.planRel === S.selectedPlanRel && S.inspRowRef.tblId === tbl.id && S.inspRowRef.rowId === r.id;
-        const rCls = [isSel ? "sel-row" : "", (st === "fail" || st === "breach") ? "row-err" : (st === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : "")))].filter(Boolean).join(" ");
+        const kids = Array.isArray(r.children) ? r.children : [];
+        const hasKids = kids.length > 0;
+        const isMasterActive = !!(masterSel && masterSel.row.id === r.id);
+        const isSel = !hasKids && S.inspRowRef && S.inspRowRef.mode === "sheet" && S.inspRowRef.planRel === S.selectedPlanRel && S.inspRowRef.tblId === tbl.id && S.inspRowRef.rowId === r.id;
+        const rCls = [
+          hasKids ? "has-children" : "",
+          isMasterActive ? "master-active" : "",
+          isSel ? "sel-row" : "",
+          (st === "fail" || st === "breach") ? "row-err" : (st === "warn" ? "row-warn" : (isMuted ? "row-muted" : (isFresh ? "row-fresh" : ""))),
+        ].filter(Boolean).join(" ");
         const dotCls = st === "ok" ? "ok" : ((st === "fail" || st === "breach") ? "fail" : ((st === "running" || st === "warn") ? "run" : "idle"));
         const hasDet = !!(r.detail && r.detail.sections && Object.keys(r.detail.sections).length);
-        return `<tr class="${rCls}" style="cursor:pointer" onclick="pickSheetRow('${esc(tbl.id)}','${esc(r.id)}')" ${breach ? `data-tip="越限告警: ${esc(breach)}"` : `data-tip="点击在右侧「明细」查看完整字段"`}>
+        const kidBadge = hasKids ? `<span class="m-badge">${kids.length > 1 ? `${kids.length} 组` : `${(kids[0].rows || []).length} 项`}</span>` : "";
+        const tip = breach ? `越限告警: ${breach}` : (hasKids ? "点击切换下方联动明细子表" : "点击在右侧「明细」查看完整字段");
+        return `<tr class="${rCls}" style="cursor:pointer" onclick="pickSheetRow('${esc(tbl.id)}','${esc(r.id)}','${esc(tblKey)}',${hasKids})" data-tip="${esc(tip)}">
           ${(tbl.columns || []).map((c, ci) => {
             const v = r.cells ? r.cells[c.key] : null;
             const hasVal = v !== undefined && v !== null && String(v) !== "";
             const txt = hasVal ? String(v) : "";
             const tdCls = [c.mono ? "mono" : "", alignCls(c.align)].filter(Boolean).join(" ");
-            const detMark = (ci === 0 && hasDet) ? `<span class="det-dot" title="含结构化明细">⊞</span>` : "";
-            return `<td class="${tdCls}" style="${hasVal && ci > 0 && !isMuted ? "font-weight:600" : ""}" ondblclick="event.stopPropagation();copyCell(this)" title="${esc(txt)}">${hasVal ? esc(txt) : `<span class="cell-empty">${isMuted ? "—" : "·"}</span>`}${detMark}</td>`;
+            const chev = (ci === 0 && hasKids) ? `<span class="m-chev">${isMasterActive ? "▾" : "▸"}</span>` : "";
+            const detMark = (ci === 0 && !hasKids && hasDet) ? `<span class="det-dot" title="含结构化明细">⊞</span>` : "";
+            const badge = ci === 0 ? kidBadge : "";
+            return `<td class="${tdCls}" style="${hasVal && ci > 0 && !isMuted ? "font-weight:600" : ""}" ondblclick="event.stopPropagation();copyCell(this)" title="${esc(txt)}">${chev}${hasVal ? esc(txt) : `<span class="cell-empty">${isMuted ? "—" : "·"}</span>`}${badge}${detMark}</td>`;
           }).join("")}
           <td class="align-c"><span class="st-tag ${esc(st === "breach" ? "fail" : st)}"><span class="dot ${dotCls}"></span>${esc(stLabels[st] || "待采")}</span></td>
         </tr>`;
       }).join("")}</tbody>
-    </table>` : `<div class="empty-code">${sess ? "NO MATCH" : "IDLE"}</div>`}`;
+    </table>` : `<div class="empty-code">${sess ? "NO MATCH" : "IDLE"}</div>`}
+    ${isMasterTable ? renderLinkedDetailTable(tbl, tblKey, masterSel, sess, stLabels, alignCls) : ""}`;
   }).join("");
 }
 
@@ -1536,10 +1695,15 @@ function renderDetailSection(sec) {
   </div>`;
 }
 
-window.pickSheetRow = (tblId, rowId) => {
+window.pickSheetRow = (tblId, rowId, tblKey, hasKids) => {
   S.inspRowRef = { mode: "sheet", planRel: S.selectedPlanRel, tblId, rowId };
-  S.rightOpen = true;
-  S.inspTab = "detail";
+  if (hasKids && tblKey) {
+    const prev = S.masterSel[tblKey];
+    S.masterSel[tblKey] = { rowId, childKey: (prev && prev.rowId === rowId) ? prev.childKey : null, locked: true };
+  } else {
+    S.rightOpen = true;
+    S.inspTab = "detail";
+  }
   renderMain(true);
 };
 

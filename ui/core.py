@@ -566,6 +566,19 @@ def _fmt_comdcb(dcb: Any) -> str:
     return str(dcb)
 
 
+def _fmt_eng_value(val: Any, unit: str = "") -> Tuple[Any, str]:
+    if isinstance(val, (list, tuple)):
+        if len(val) == 1:
+            val = val[0]
+        elif len(val) > 1:
+            phases = ("A", "B", "C", "N")
+            parts = [f"{phases[i]}={x}" if i < len(phases) else f"#{i+1}={x}" for i, x in enumerate(val)]
+            return val, (" / ".join(parts) + (f" {unit}" if unit else "")).strip()
+    if val is None:
+        return None, "-"
+    return val, f"{val} {unit}".strip() if unit else str(val)
+
+
 def _atom_str(val: Any) -> str:
     v = _unwrap_axdr(val)
     if v is None:
@@ -577,7 +590,8 @@ def _atom_str(val: Any) -> str:
     if isinstance(v, dict):
         if "value" in v:
             u = UNIT_LABELS.get(v.get("unit"), "")
-            return f"{v['value']} {u}".strip()
+            _, txt = _fmt_eng_value(v.get("value"), u)
+            return txt
         if "comdcb" in v:  # F201/F209 通信端口对象
             desc = str(v.get("description") or "").strip()
             dcb_s = _fmt_comdcb(v["comdcb"])
@@ -1483,8 +1497,7 @@ class LiveRunSession:
                     if not isinstance(info, dict):
                         continue
                     unit = UNIT_LABELS.get(info.get("unit"), "")
-                    raw_val = info.get("value")
-                    val_str = f"{raw_val if raw_val is not None else '-'}" + (f" {unit}" if unit and raw_val is not None else "")
+                    raw_val, val_str = _fmt_eng_value(info.get("value"), unit)
                     raw_v = info.get("raw")
                     sc = info.get("scale")
                     extra = f"raw={raw_v[1] if isinstance(raw_v, list) and len(raw_v) == 2 else raw_v}" + (f" (1e{sc})" if sc is not None else "")
@@ -1762,7 +1775,7 @@ class LiveRunSession:
             for k, v in vals.items():
                 if isinstance(v, dict) and "value" in v:
                     u = UNIT_LABELS.get(v.get("unit"), "")
-                    vv = f"{v.get('value', '-')} {u}".strip()
+                    _, vv = _fmt_eng_value(v.get("value"), u)
                 else:
                     vv = _atom_str(v)
                 det_rows.append({"oad": str(k), "name": oad_label(str(k)), "value": vv})
@@ -1796,7 +1809,7 @@ class LiveRunSession:
             for k, v in vals.items():
                 if isinstance(v, dict):
                     u = UNIT_LABELS.get(v.get("unit"), "")
-                    vv = f"{v.get('value', '-')} {u}".strip() if "value" in v else _atom_str(v)
+                    _, vv = _fmt_eng_value(v.get("value"), u) if "value" in v else (None, _atom_str(v))
                     rv = str(v.get("raw", "-"))
                 else:
                     vv, rv = _atom_str(v), "-"
