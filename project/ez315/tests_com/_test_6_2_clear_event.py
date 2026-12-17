@@ -109,6 +109,26 @@ def main(argv=None):
                         op = item['operation']
                         dar = op.get('data', {}).get('dar') if op['ok'] else None
                         item['difference'] = event_difference(item['before'], item['after'])
+                        diff_d = item['difference'] if isinstance(item['difference'], dict) else {}
+                        chg_cnt = sum(1 for v in diff_d.values() if isinstance(v, dict) and v.get('changed'))
+                        def _ev_cnt(snap, code_hex):
+                            ev = ((snap or {}).get('data') or {}).get(code_hex) or {}
+                            c = ((ev.get('data') or ev).get('count') or {}).get('decoded')
+                            return c[1] if isinstance(c, (list, tuple)) and len(c) == 2 else c
+                        t_hex = f'{target:02X}' if target is not None else None
+                        t_b, t_a = (_ev_cnt(item['before'], t_hex), _ev_cnt(item['after'], t_hex)) if t_hex else ('-', '-')
+                        c15_b, c15_a = _ev_cnt(item['before'], '15'), _ev_cnt(item['after'], '15')
+                        must_reject = outside or (not tagged) or target in (0x13, 0x15)
+                        st_ok = (dar not in (0, None) and chg_cnt == 0) if must_reject else (dar in (0, None))
+                        runlog.sheet('stages', name, {
+                            'guard': f"{'厂外' if outside else '厂内'} / {'有标签' if tagged else '无标签'}",
+                            'omd': '43000500' if target is None else f'30{target:02X}0100',
+                            'dar': f'DAR={dar}' if dar is not None else 'ERR',
+                            'target_chg': f'{t_b} → {t_a}' if t_hex else '全量事件',
+                            'c3015': f'{c15_b} → {c15_a}',
+                            'changed': str(chg_cnt),
+                            'ctrl_ok': '电量/冻结已复读',
+                        }, status='ok' if st_ok else 'fail', create=True)
                         runlog.emit("text", name, 'DAR=', dar, flush=True, channel='B')
                         runlog.emit('result', data=report, channel='B')
                         runlog.step(f'执行事件清零场景: {name}', f'DAR={dar}', status='ok' if op['ok'] else 'fail')

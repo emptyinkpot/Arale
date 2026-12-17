@@ -180,9 +180,18 @@ class Collector:
             ('14分钟间隔', [(0, 0, 1), (0, 14, 2)]),
             ('时段输入乱序', [(0, 30, 2), (0, 0, 1)]),
             ('跨零点间隔14分钟', [(0, 0, 1), (23, 46, 2)])):
-            self.record(label + '原始SET', op.operation, self.meter, 'write', objects.DAY_BACKUP[0],
+            w_rec = self.record(label + '原始SET', op.operation, self.meter, 'write', objects.DAY_BACKUP[0],
                         table_raw(entries), timeout=self.timeout)
-            self.read(label + 'SET后读回', objects.DAY_BACKUP[0])
+            rb_rec = self.read(label + 'SET后读回', objects.DAY_BACKUP[0])
+            w_res = w_rec.get('result') or {}
+            rb_res = rb_rec.get('result') or {}
+            w_dar = w_res.get('dar')
+            want_ok = label == '15分钟间隔'
+            abn_ok = (w_dar in (0, None)) if want_ok else (w_dar not in (0, None) or label == '时段输入乱序')
+            runlog.sheet('abnormal', label, {
+                'dar': f'DAR={w_dar}' if w_dar is not None else 'OK',
+                'rb': f"读回 {len(rb_res.get('decoded') or [])} 段" if isinstance(rb_res.get('decoded'), list) else str(rb_res.get('dar') or '已读回'),
+            }, status='ok' if abn_ok else 'fail', detail={'kind': 'kv', 'oad': objects.DAY_BACKUP[0], 'title': f'{label} 探测明细', 'items': [{'k': '写DAR', 'v': str(w_dar)}, {'k': '回读raw', 'v': str(rb_res.get('raw'))[:120]}]})
             self.write(label + '恢复备用日时段表1并读回', objects.DAY_BACKUP[0], table_raw(DAY_TABLES[1]))
 
     def probe_current_tables(self):
@@ -208,6 +217,13 @@ class Collector:
                 row['write'] = self.record(label + '写入不同内容', op.operation, self.meter, 'write', key,
                                            row['requested'], timeout=self.timeout)
                 row['after'] = self.read(label + '写后', key)
+                w_dar = (row['write'].get('result') or {}).get('dar')
+                same = (row['after'].get('result') or {}).get('raw') == result['raw']
+                ro_ok = (w_dar not in (0, None)) and same
+                runlog.sheet('ro_protect', key, {
+                    'dar': f'DAR={w_dar}' if w_dar is not None else 'OK',
+                    'unchanged': '一致 (未改写)' if same else '内容被改写!',
+                }, status='ok' if ro_ok else 'fail')
             runlog.emit('result', data=self.evidence, channel='B')
 
     def expect_config(self, label, key, raw):
@@ -321,13 +337,22 @@ class Collector:
                 self.expect_config(f'确认本轮当前日时段表{number}已启用', objects.DAY_CURRENT[number - 1],
                                    table_raw(DAY_TABLES[number]))
             runlog.step('采集 8 张日时段表交界计量', f'年份 {year}')
+            n0 = len(self.evidence['windows'])
             self.collect_day_tables(year)
+            w_sub = self.evidence['windows'][n0:]
+            runlog.sheet('phases', 'day_tables', {'windows': f'{len(w_sub)}/{len(w_sub)}', 'status': f'已采 {len(w_sub)} 窗口'}, status='ok')
             runlog.step('采集 8 张日时段表交界计量', '完成', status='ok')
             runlog.step('采集 8 个年时区边界计量', f'年份 {year}')
+            n1 = len(self.evidence['windows'])
             self.collect_zone_boundaries(year)
+            w_sub = self.evidence['windows'][n1:]
+            runlog.sheet('phases', 'zone_bounds', {'windows': f'{len(w_sub)}/{len(w_sub)}', 'status': f'已采 {len(w_sub)} 窗口'}, status='ok')
             runlog.step('采集 8 个年时区边界计量', '完成', status='ok')
             runlog.step('采集公共假日与周休日优先级计量', f'年份 {year}')
+            n2 = len(self.evidence['windows'])
             self.collect_special_days(year)
+            w_sub = self.evidence['windows'][n2:]
+            runlog.sheet('phases', 'special_days', {'windows': f'{len(w_sub)}/{len(w_sub)}', 'status': f'已采 {len(w_sub)} 窗口'}, status='ok')
             runlog.step('采集公共假日与周休日优先级计量', '完成', status='ok')
         except Exception as exc:
             self.evidence['interruption'] = dict(type=type(exc).__name__, message=str(exc))

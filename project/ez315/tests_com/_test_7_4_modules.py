@@ -176,12 +176,21 @@ def main(argv=None):
                 runlog.emit('result', data=data, channel='B')
                 row['ack'] = record(data, output, '上报观察', '发送上报确认',
                     capture(lambda: meter.acknowledge_report(report, quiet=True)))
-                if module_change(report):
+                is_chg = module_change(report)
+                if is_chg:
                     listing = row['manager_modules'] = record(data, output, '模块变更通知后', '重读管理芯列表',
                         app_modules.read_modules(meter, 0, base=base, timeout=args.timeout, quiet=True))
                     # 事件未必携带目标逻辑地址，重读已知目标及新列表目标，不猜源端口。
                     logics = row['targets'] = targets(listing, logics)
                     collect(meter, args, data, output, base, logics, '模块变更通知后')
+                runlog.sheet('reports', f'rpt_{len(data["reports"])}', {
+                    'ts': stamp[11:19],
+                    'src': f"L{row['source'].get('logic', '-')}",
+                    'piid': str(row['piid']),
+                    'ev': '命中 3030 模组变更' if is_chg else '普通主动上报',
+                    'ack': '已确认' if row['ack'].get('ok') else '确认失败',
+                    'reload': f'目标={logics}' if is_chg else '-',
+                }, status='ok' if row['ack'].get('ok') else 'warn', create=True)
                 runlog.emit('result', data=data, channel='B')
             data['report_window']['finished'] = datetime.now().isoformat()
             runlog.step('监听模组主动上报', f'收到 {len(data["reports"])} 条上报', status='ok')

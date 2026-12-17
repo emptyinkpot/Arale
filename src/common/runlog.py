@@ -154,10 +154,12 @@ _TUI_DEAD = False       # 直推通道失败后置 True，避免重复阻塞测�
 def _tui_compact_step(step_item):
     if not isinstance(step_item, dict):
         return step_item
-    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error")
+    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error", "position", "stamp")
     out = {k: step_item[k] for k in keep if k in step_item}
-    if "decoded" in step_item and not isinstance(step_item["decoded"], dict):
-        out["decoded"] = step_item["decoded"]
+    if "decoded" in step_item:
+        dec = step_item["decoded"]
+        if not isinstance(dec, dict) or len(dec) <= 12:
+            out["decoded"] = _tui_prune(dec, 2)
     return out
 
 
@@ -169,7 +171,7 @@ _TUI_DROP_KEYS = frozenset({
 
 
 def _tui_prune(obj, depth=0):
-    if depth >= 5:
+    if depth >= 7:
         return str(obj)[:120]
     if isinstance(obj, dict):
         out = {}
@@ -179,25 +181,25 @@ def _tui_prune(obj, depth=0):
             out[k] = _tui_prune(v, depth + 1)
         return out
     if isinstance(obj, (list, tuple)):
-        return [_tui_prune(x, depth + 1) for x in obj[:30]]
+        return [_tui_prune(x, depth + 1) for x in obj[:60]]
     return obj
 
 
 def _tui_compact_result(res):
     if not isinstance(res, dict):
         return res
-    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error", "stopped", "reason")
+    keep = ("operation", "address", "chip", "elapsed", "response_choice", "dar", "error", "stopped", "reason", "position", "stamp")
     out = {k: res[k] for k in keep if k in res}
     if "data" in res:
         out["data"] = _tui_prune(res["data"], 0)
     if "decoded" in res and "data" not in res:
         dec = res["decoded"]
         if isinstance(dec, dict) and "values" in dec:
-            out["decoded"] = _tui_prune(dec["values"], 1)
-        elif not isinstance(dec, dict) or len(dec) <= 12:
+            out["decoded"] = _tui_prune(dec, 1)
+        elif not isinstance(dec, dict) or len(dec) <= 16:
             out["decoded"] = _tui_prune(dec, 1)
     if isinstance(res.get("steps"), list):
-        out["steps"] = [_tui_compact_step(st) for st in res["steps"][:40]]
+        out["steps"] = [_tui_compact_step(st) for st in res["steps"][:60]]
     return out
 
 
@@ -269,8 +271,23 @@ _WAIT_LOCK = threading.Lock()
 
 
 def step(title, detail="", *, status="running", channel="B"):
-    """记录流程步骤节点，供 TUI 实时流程图展示。"""
     return emit("step", channel=channel, title=str(title), detail=str(detail), status=str(status))
+
+
+def sheet(table, row_id, cells, *, status="ok", detail=None, create=False, preserve_status=False, subtitle=None, channel="B"):
+    payload = {
+        "table": str(table),
+        "row_id": str(row_id),
+        "cells": dict(cells or {}),
+        "status": str(status),
+        "create": bool(create),
+        "preserve_status": bool(preserve_status),
+    }
+    if detail is not None:
+        payload["detail"] = _tui_prune(detail, 0)
+    if subtitle is not None:
+        payload["subtitle"] = str(subtitle)
+    return emit("sheet", channel=channel, **payload)
 
 
 def wait(seconds, label="等待", *, interval=1.0):

@@ -63,6 +63,17 @@ def main(argv=None):
                         for chip in dict.fromkeys([*before_energy, *after_energy])}
                     for chip, rows in report['energy_difference'].items():
                         runlog.emit("text", chip, rows, flush=True, channel='B')
+                    m_map = {str(r.get('oi')): r for r in report['energy_difference'].get('管理芯', []) if r.get('slot') in (0, 1, None)}
+                    j_map = {str(r.get('oi')): r for r in report['energy_difference'].get('计量芯', []) if r.get('slot') in (0, 1, None)}
+                    for oi in dict.fromkeys([*m_map, *j_map]):
+                        mr, jr = m_map.get(oi) or {}, j_map.get(oi) or {}
+                        mb, ma = (mr.get('before') or {}).get('energy_4', '-'), (mr.get('after') or {}).get('energy_4', '-')
+                        jb, ja = (jr.get('before') or {}).get('energy_4', '-'), (jr.get('after') or {}).get('energy_4', '-')
+                        z_ok = str(ma) in ('0', '0.0', '0.0000') and str(ja) in ('0', '0.0', '0.0000')
+                        runlog.sheet('energy', oi, {'manage': f'{mb} → {ma}', 'meter': f'{jb} → {ja}', 'zeroed': '双芯已归零' if z_ok else '未完全归零'}, status='ok' if z_ok else 'warn')
+                    b_dem = (report['before'].get('data') or {}).get('demand') or {}
+                    a_dem = (report['after'].get('data') or {}).get('demand') or {}
+                    runlog.sheet('check', 'demand', {'before': f'{len(b_dem)} 项', 'after': f'{len(a_dem)} 项'}, status='ok')
                     runlog.step('采集清零后证据并比对电量差', '完成', status='fail' if report['after'].get('stopped') else 'ok')
                 finally:
                     report['exit_factory'] = capture(meter.exit_factory)

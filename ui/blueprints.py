@@ -1,11 +1,11 @@
-"""Arale 实验步骤蓝图与预留格式化数据表引擎。"""
 from __future__ import annotations
 
 import ast
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 
 def _step(key: str, title: str, detail: str = "", match: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -29,13 +29,7 @@ def _row(row_id: str, cells: Dict[str, Any], detail: Optional[Dict[str, Any]] = 
 
 
 def _table(tid: str, title: str, columns: List[Dict[str, Any]], rows: List[Dict[str, Any]], subtitle: str = "") -> Dict[str, Any]:
-    return {
-        "id": tid,
-        "title": title,
-        "subtitle": subtitle,
-        "columns": columns,
-        "rows": rows,
-    }
+    return {"id": tid, "title": title, "subtitle": subtitle, "columns": columns, "rows": rows}
 
 
 def _common_head(include_factory: bool = True, include_snapshot: bool = False) -> List[Dict[str, Any]]:
@@ -53,11 +47,42 @@ def _common_head(include_factory: bool = True, include_snapshot: bool = False) -
 def _common_tail(include_restore: bool = False, include_factory: bool = True) -> List[Dict[str, Any]]:
     steps = []
     if include_restore:
-        steps.append(_step("restore", "恢复电表原态", "恢复表钟与参数并回读", ["恢复电表原态", "恢复费率配置", "恢复 RS485 原波特率"]))
+        steps.append(_step("restore", "恢复电表原态", "恢复表钟与参数并回读", ["恢复电表原态", "恢复费率配置", "恢复 RS485 原波特率", "恢复蓝牙原配置"]))
     if include_factory:
         steps.append(_step("exit_factory", "退出厂内模式", "安全退出厂内状态", ["退出厂内模式"]))
     steps.append(_step("done", "执行完成", "汇总结果与日志", ["执行完成"]))
     return steps
+
+
+def _to_dec(v: Any) -> Optional[Decimal]:
+    if v is None:
+        return None
+    if isinstance(v, Decimal):
+        return v
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return Decimal(str(v))
+    s = str(v).strip()
+    m = re.match(r"^[+-]?\d+(?:\.\d+)?", s)
+    if not m:
+        return None
+    try:
+        return Decimal(m.group(0))
+    except InvalidOperation:
+        return None
+
+
+_BASE_10_OIS = [
+    ("0010", "正向有功"), ("0020", "反向有功"), ("0050", "一象限无功"),
+    ("0060", "二象限无功"), ("0070", "三象限无功"), ("0080", "四象限无功"),
+    ("0110", "正向基波有功"), ("0120", "反向基波有功"), ("0210", "正向谐波有功"), ("0220", "反向谐波有功"),
+]
+
+_ALL_13_OIS = [
+    ("0000", "组合有功"), ("0010", "正向有功"), ("0020", "反向有功"),
+    ("0030", "组合无功1"), ("0040", "组合无功2"), ("0050", "一象限无功"),
+    ("0060", "二象限无功"), ("0070", "三象限无功"), ("0080", "四象限无功"),
+    ("0110", "正向基波有功"), ("0120", "反向基波有功"), ("0210", "正向谐波有功"), ("0220", "反向谐波有功"),
+]
 
 
 def _bp_read_energy_50() -> Dict[str, Any]:
@@ -72,8 +97,15 @@ def _bp_read_energy_50() -> Dict[str, Any]:
             _table(
                 "samples",
                 "正向有功总电能持续抄读记录",
-                [_col("idx", "序号", "64px", True, "center"), _col("clock", "时刻", "84px", True, "left"), _col("oad", "OAD", "100px", True, "left"), _col("val", "正向有功总电能", "", True, "right"), _col("extra", "原始 / 耗时", "150px", True, "left")],
-                [_row(f"r{i}", {"idx": f"第 {i} 次", "oad": "00100401"}) for i in range(1, 6)],
+                [
+                    _col("idx", "序号", "58px", True, "center"),
+                    _col("clock", "时刻", "78px", True),
+                    _col("chip", "芯片", "72px"),
+                    _col("oad", "OAD", "92px", True),
+                    _col("val", "正向有功总电能", "130px", True, "right"),
+                    _col("extra", "原始 / 耗时", "", True),
+                ],
+                [_row(f"r{i}", {"idx": f"#{i}", "oad": "00100401"}) for i in range(1, 6)],
                 "按顺序填入最近抄读值，超出 5 次自动追加",
             ),
         ],
@@ -81,15 +113,18 @@ def _bp_read_energy_50() -> Dict[str, Any]:
 
 
 def _bp_1_1() -> Dict[str, Any]:
-    base_items = [
-        ("0010", "正向有功"), ("0020", "反向有功"), ("0050", "一象限无功"),
-        ("0060", "二象限无功"), ("0070", "三象限无功"), ("0080", "四象限无功"),
-        ("0110", "正向基波有功"), ("0120", "反向基波有功"), ("0210", "正向谐波有功"), ("0220", "反向谐波有功"),
+    combo_rows = [
+        _row("0000_m1", {"name": "组合有功", "param": "41120200", "mode": "0x05 (正+反)"}),
+        _row("0000_m2", {"name": "组合有功", "param": "41120200", "mode": "0x09 (正-反)"}),
+        _row("0030_m1", {"name": "组合无功1", "param": "41130200", "mode": "0x55 (四象全加)"}),
+        _row("0030_m2", {"name": "组合无功1", "param": "41130200", "mode": "0x99 (一-二+三-四)"}),
+        _row("0040_m1", {"name": "组合无功2", "param": "41140200", "mode": "0x55 (四象全加)"}),
+        _row("0040_m2", {"name": "组合无功2", "param": "41140200", "mode": "0x99 (一-二+三-四)"}),
     ]
-    combo_items = [
-        ("0000", "组合有功", "41120200", "0x05 / 0x09"),
-        ("0030", "组合无功1", "41130200", "0x55 / 0x99"),
-        ("0040", "组合无功2", "41140200", "0x55 / 0x99"),
+    restore_rows = [
+        _row("41120200", {"param": "41120200", "name": "组合有功特征字"}),
+        _row("41130200", {"param": "41130200", "name": "组合无功1特征字"}),
+        _row("41140200", {"param": "41140200", "name": "组合无功2特征字"}),
     ]
     return {
         "kind": "1_1",
@@ -104,49 +139,99 @@ def _bp_1_1() -> Dict[str, Any]:
         "tables": [
             _table(
                 "combo",
-                "组合电量特征字切换对照表",
-                [_col("name", "组合电类", "110px"), _col("param", "特征字 OAD", "105px", True), _col("modes", "测试模式", "110px", True), _col("val1", "模式1 组合电量", "", True, "right"), _col("val2", "模式2 组合电量", "", True, "right"), _col("status", "写入/状态", "110px")],
-                [_row(oi, {"name": cn, "param": param, "modes": modes}) for oi, cn, param, modes in combo_items],
+                "表 1：组合特征字切换与理论计算核对表",
+                [
+                    _col("name", "组合电类", "88px"),
+                    _col("param", "特征字OAD", "88px", True),
+                    _col("mode", "设定模式", "120px", True),
+                    _col("dar", "写DAR", "78px", True),
+                    _col("rb", "回读特征字", "96px", True),
+                    _col("sources", "基础源电量摘要", ""),
+                    _col("theory", "理论组合值", "108px", True, "right"),
+                    _col("actual", "实读组合值", "108px", True, "right"),
+                    _col("diff", "差值", "82px", True, "right"),
+                ],
+                combo_rows,
             ),
             _table(
                 "base",
-                "10 项基础电量基线表",
-                [_col("name", "电类", "120px"), _col("oad", "OAD", "105px", True), _col("val", "基线电量", "", True, "right"), _col("raw", "原始值 / 倍率", "165px", True)],
-                [_row(oi, {"name": cn, "oad": f"{oi}0401"}) for oi, cn in base_items],
+                "表 2：10 类基础电量基线表",
+                [
+                    _col("name", "电类", "115px"),
+                    _col("oad", "OAD", "92px", True),
+                    _col("val", "4位电量", "125px", True, "right"),
+                    _col("tail", "尾数(0601)", "100px", True, "right"),
+                    _col("raw", "原始值 / 倍率", "", True),
+                ],
+                [_row(oi, {"name": cn, "oad": f"{oi}0401"}) for oi, cn in _BASE_10_OIS],
+            ),
+            _table(
+                "restore",
+                "表 3：原态特征字恢复核对表",
+                [
+                    _col("param", "特征字OAD", "95px", True),
+                    _col("name", "名称", "130px"),
+                    _col("orig", "原态快照值", "130px", True),
+                    _col("after", "恢复回读", "130px", True),
+                    _col("eq", "一致性", ""),
+                ],
+                restore_rows,
             ),
         ],
     }
 
 
 def _bp_1_2() -> Dict[str, Any]:
-    ois = [
-        ("0000", "组合有功"), ("0010", "正向有功"), ("0020", "反向有功"),
-        ("0030", "组合无功1"), ("0040", "组合无功2"), ("0050", "一象限无功"),
-        ("0060", "二象限无功"), ("0070", "三象限无功"), ("0080", "四象限无功"),
-        ("0110", "正向基波有功"), ("0120", "反向基波有功"), ("0210", "正向谐波有功"), ("0220", "反向谐波有功"),
-    ]
     return {
         "kind": "1_2",
         "steps": [
             *_common_head(True, False),
-            _step("cur", "读取组合规则与双芯当前电量", "管理芯 + 计量芯", ["读取组合规则与双芯当前电量"]),
+            _step("cur", "读取组合规则与双芯当前电量", "管理芯 + 计量芯 13 类", ["读取组合规则与双芯当前电量"]),
             _step("cfg", "读取双芯分钟冻结配置", "50020300", ["读取双芯分钟冻结配置"]),
             _step("snapshot", "保存计量芯表钟", "原态快照", ["保存电表原态"]),
-            _step("freeze", "拨钟触发分钟冻结并等待记录", "采集双芯 50020200 全量数据", ["拨钟触发分钟冻结并等待记录"]),
+            _step("freeze", "拨钟触发分钟冻结并等待记录", "双芯 50020200 同刻对拍", ["拨钟触发分钟冻结并等待记录"]),
             *_common_tail(True, True),
         ],
         "tables": [
             _table(
                 "mirror",
-                "双芯当前电量镜像对照表",
-                [_col("name", "电类", "115px"), _col("oi", "OI", "70px", True), _col("manage", "管理芯 (4位)", "", True, "right"), _col("meter", "计量芯 (4位)", "", True, "right"), _col("meter6", "计量芯 (6位)", "", True, "right")],
-                [_row(oi, {"name": cn, "oi": oi}) for oi, cn in ois],
+                "表 1：13 类当前电量双芯对拍表",
+                [
+                    _col("name", "电类", "105px"),
+                    _col("oi", "OI", "56px", True),
+                    _col("manage4", "管理芯4位", "105px", True, "right"),
+                    _col("tail", "管理芯尾数", "84px", True, "right"),
+                    _col("manage6", "管理芯合成6位", "115px", True, "right"),
+                    _col("meter4", "计量芯4位", "105px", True, "right"),
+                    _col("meter6", "计量芯6位", "115px", True, "right"),
+                    _col("diff4", "4位差", "82px", True, "right"),
+                    _col("diff6", "6位差", "88px", True, "right"),
+                ],
+                [_row(oi, {"name": cn, "oi": oi}) for oi, cn in _ALL_13_OIS],
             ),
             _table(
                 "freeze_chips",
-                "双芯分钟冻结触发核对表",
-                [_col("chip", "芯片", "90px"), _col("seq", "冻结序号", "82px", True, "center"), _col("stamp", "冻结时标", "160px", True), _col("summary", "冻结数据摘要", "")],
+                "表 2：双芯分钟冻结配置与触发核对表",
+                [
+                    _col("chip", "芯片", "82px"),
+                    _col("cfg", "50020300 关联配置", "190px"),
+                    _col("seq", "冻结序号", "76px", True, "center"),
+                    _col("stamp", "冻结时标", "155px", True),
+                    _col("summary", "冻结数据摘要", ""),
+                ],
                 [_row("管理芯", {"chip": "管理芯"}), _row("计量芯", {"chip": "计量芯"})],
+            ),
+            _table(
+                "freeze_cmp",
+                "表 3：同刻分钟冻结双芯逐项对拍表 (50020200)",
+                [
+                    _col("name", "电类", "115px"),
+                    _col("oi", "OI", "64px", True),
+                    _col("manage", "管理芯冻结值", "145px", True, "right"),
+                    _col("meter", "计量芯冻结值", "145px", True, "right"),
+                    _col("diff", "双芯差值", "", True, "right"),
+                ],
+                [_row(oi, {"name": cn, "oi": oi}) for oi, cn in _BASE_10_OIS],
             ),
         ],
     }
@@ -157,11 +242,6 @@ def _bp_1_3() -> Dict[str, Any]:
         ("5000", "瞬时"), ("5002", "分钟"), ("5003", "小时"), ("5004", "日"),
         ("5005", "结算日"), ("5006", "月"), ("5008", "约定时区"), ("5009", "约定时段"),
         ("500A", "约定费率"), ("500B", "约定阶梯"), ("5011", "阶梯结算"),
-    ]
-    ois = [
-        ("0010", "正向有功"), ("0020", "反向有功"), ("0050", "一象限无功"), ("0060", "二象限无功"),
-        ("0070", "三象限无功"), ("0080", "四象限无功"), ("0110", "正向基波"), ("0120", "反向基波"),
-        ("0210", "正向谐波"), ("0220", "反向谐波"),
     ]
     return {
         "kind": "1_3",
@@ -176,14 +256,30 @@ def _bp_1_3() -> Dict[str, Any]:
         "tables": [
             _table(
                 "digits",
-                "双芯 6 位高精度电量对照表",
-                [_col("name", "电类", "110px"), _col("oi", "OI", "70px", True), _col("manage", "管理芯组合6位", "", True, "right"), _col("meter", "计量芯6位", "", True, "right"), _col("diff", "双芯差值", "120px", True, "right")],
-                [_row(oi, {"name": cn, "oi": oi}) for oi, cn in ois],
+                "表 1：10 类当前电量 2/4/尾数/6位换算校验表",
+                [
+                    _col("name", "电类", "105px"),
+                    _col("oi", "OI", "56px", True),
+                    _col("e2", "2位(02)", "95px", True, "right"),
+                    _col("e4", "4位(04)", "105px", True, "right"),
+                    _col("tail", "尾数(06)", "78px", True, "right"),
+                    _col("manage6", "管理芯合成6位", "120px", True, "right"),
+                    _col("meter6", "计量芯6位", "115px", True, "right"),
+                    _col("diff", "双芯差值", "96px", True, "right"),
+                ],
+                [_row(oi, {"name": cn, "oi": oi}) for oi, cn in _BASE_10_OIS],
+                "运行后自动填入有功/无功脉冲常数 (4109/410A)",
             ),
             _table(
                 "freezes",
-                "11 类管理芯冻结采集进度表",
-                [_col("name", "冻结类型", "84px"), _col("oad", "记录 OAD", "92px", True), _col("cfg", "关联配置 (项/深)", "185px"), _col("stamp", "冻结时标", "155px", True), _col("result", "实测冻结数据", "")],
+                "表 2：11 类管理芯冻结精度采集进度表",
+                [
+                    _col("name", "冻结类型", "84px"),
+                    _col("oad", "记录 OAD", "92px", True),
+                    _col("cfg", "关联配置 (项/深)", "180px"),
+                    _col("stamp", "冻结时标", "152px", True),
+                    _col("result", "实测冻结精度摘要", ""),
+                ],
                 [_row(code, {"name": cn, "oad": f"{code}0200"}) for code, cn in freezes],
             ),
         ],
@@ -202,16 +298,25 @@ def _bp_2_1() -> Dict[str, Any]:
         "tables": [
             _table(
                 "offsets",
-                "7 组时间偏移双芯校时同步对照表",
-                [_col("offset", "偏移量", "80px", True, "right"), _col("before", "校时前 (管理芯 / 计量芯)", "", True), _col("after", "校时后 (管理芯 / 计量芯)", "", True), _col("status", "状态", "90px")],
+                "7 组时间偏移双芯校时同步核对表",
+                [
+                    _col("offset", "偏移量", "68px", True, "right"),
+                    _col("align", "校前对齐钟", "150px", True),
+                    _col("target", "目标写入钟", "150px", True),
+                    _col("dar", "写DAR", "76px", True),
+                    _col("d0", "首轮偏差", "78px", True, "right"),
+                    _col("dn", "末轮偏差", "78px", True, "right"),
+                    _col("dmax", "最大|差|", "78px", True, "right"),
+                    _col("behavior", "同步行为判定", ""),
+                ],
                 [_row(off, {"offset": f"{off}s"}) for off in offsets],
+                "规范：±90s/±2s 应跟随至 |差|≤1s，0s/±1s 保持稳态不误拉（点击行看 10 轮采样表）",
             ),
         ],
     }
 
 
 def _bp_3_1() -> Dict[str, Any]:
-    slots = [("总槽", "00100401")] + [(f"T{i}", f"001004{i+1:02X}") for i in range(1, 13)]
     return {
         "kind": "3_1",
         "steps": [
@@ -223,24 +328,58 @@ def _bp_3_1() -> Dict[str, Any]:
         ],
         "tables": [
             _table(
+                "cfg",
+                "表 1：12 费率参数与切套配置核对表",
+                [
+                    _col("item", "配置项", "145px"),
+                    _col("oad", "OAD", "95px", True),
+                    _col("target", "目标值", "105px", True),
+                    _col("dar", "应答DAR", "88px", True),
+                    _col("rb", "回读核对", ""),
+                ],
+                [
+                    _row("400C0204", {"item": "费率数", "oad": "400C0204", "target": "12"}),
+                    _row("400C0203", {"item": "日时段数", "oad": "400C0203", "target": "12"}),
+                    _row("4017", {"item": "8张备用日时段表", "oad": "40170201~08", "target": "12段×2h"}),
+                    _row("40090200", {"item": "切套激活与回读", "oad": "40090200", "target": "4016==4017"}),
+                ],
+            ),
+            _table(
                 "slots",
-                "12 费率槽电量与增量采集表",
-                [_col("slot", "槽位", "68px", True, "center"), _col("oad", "OAD", "100px", True), _col("start", "起始电量 (kWh)", "", True, "right"), _col("end", "结束电量 (kWh)", "", True, "right"), _col("delta", "增量 (kWh)", "115px", True, "right"), _col("clock", "表钟", "160px", True)],
-                [_row(oad, {"slot": name, "oad": oad}) for name, oad in slots],
+                "表 2：T1～T12 逐时段计量归属核对表",
+                [
+                    _col("slot", "测试时段", "72px", True, "center"),
+                    _col("clock", "表钟窗口", "165px", True),
+                    _col("total_d", "总槽增量(kWh)", "115px", True, "right"),
+                    _col("target_d", "目标槽增量(kWh)", "120px", True, "right"),
+                    _col("other_max", "非目标11槽最大增量", "130px", True, "right"),
+                    _col("diff", "总-目标差(kWh)", "", True, "right"),
+                ],
+                [_row(f"T{i}", {"slot": f"T{i}"}) for i in range(1, 13)],
+                "规范：每时段仅总槽与目标槽增长且相等，其余 11 槽增量应为 0（点击行看全 13 槽）",
             ),
         ],
     }
 
 
 def _bp_3_2() -> Dict[str, Any]:
+    ro_rows = [_row("40140200", {"name": "当前年时区表", "oad": "40140200"})] + [
+        _row(f"401602{i:02X}", {"name": f"当前日时段表 {i}", "oad": f"401602{i:02X}"}) for i in range(1, 9)
+    ]
+    abn_rows = [
+        _row("15分钟间隔", {"scene": "15 分钟最小合法间隔", "expect": "DAR=0 且回读一致"}),
+        _row("14分钟间隔", {"scene": "14 分钟非法间隔", "expect": "拒写且原值不变"}),
+        _row("时段输入乱序", {"scene": "时段乱序输入", "expect": "拒写或自动重排"}),
+        _row("跨零点间隔14分钟", {"scene": "跨零点 14 分钟非法间隔", "expect": "拒写且原值不变"}),
+    ]
     stages = [
-        ("init_cfg", "初始配置与写保护探测", "读取当前/备用表及当前表写入响应"),
-        ("backup_cfg", "备用套配置与异常输入", "8张日表 + 8时区 + 4组异常输入"),
-        ("zone_switch", "年时区表独立切换", "设置切换时间并跨点生效"),
-        ("day_switch", "日时段表独立切换", "设置切换时间并跨点生效"),
-        ("day_tables", "8 张日时段表交界计量", "8×14 段分界前后窗口"),
-        ("zone_bounds", "8 个年时区边界计量", "1～8 月时区切换边界"),
-        ("special_days", "公共假日与周休日优先级", "单启用 / 重合 / 停用全场景"),
+        ("init_cfg", "初始配置与写保护探测", "9 张当前表只读拒写"),
+        ("backup_cfg", "备用套配置与异常输入", "8 日表×14段 + 8 时区 + 4 异常"),
+        ("zone_switch", "年时区表独立切换", "40080200 切套 + 5008 冻结"),
+        ("day_switch", "日时段表独立切换", "40090200 切套 + 5009 冻结"),
+        ("day_tables", "8 张日时段表交界计量", "224 窗口 (8×14×2)"),
+        ("zone_bounds", "8 个年时区边界计量", "24 窗口 (8×3)"),
+        ("special_days", "公共假日与周休日优先级", "46 窗口 (假日>周休>普通)"),
     ]
     return {
         "kind": "3_2",
@@ -257,9 +396,27 @@ def _bp_3_2() -> Dict[str, Any]:
         ],
         "tables": [
             _table(
+                "ro_protect",
+                "表 1：当前套只读写保护探测表 (9 张表)",
+                [_col("name", "当前套表", "130px"), _col("oad", "OAD", "95px", True), _col("dar", "尝试写应答DAR", "125px", True), _col("unchanged", "写前后内容不变", "")],
+                ro_rows,
+            ),
+            _table(
+                "abnormal",
+                "表 2：备用套合法/异常输入边界核对表 (40170201)",
+                [_col("scene", "边界场景", "175px"), _col("expect", "规范预期", "145px"), _col("dar", "写应答DAR", "110px", True), _col("rb", "回读结果", "")],
+                abn_rows,
+            ),
+            _table(
                 "phases",
-                "3-2 两套费率与特殊日场景进度表",
-                [_col("phase", "测试阶段", "185px"), _col("desc", "测试内容", ""), _col("clock", "最新表钟", "160px", True), _col("status", "阶段状态", "130px")],
+                "表 3：两套切换与 294 窗口分阶段计量汇总表",
+                [
+                    _col("phase", "场景阶段", "165px"),
+                    _col("desc", "验证内容", "165px"),
+                    _col("windows", "窗口(正确/总)", "105px", True, "right"),
+                    _col("clock", "最新表钟", "152px", True),
+                    _col("status", "阶段结论", ""),
+                ],
                 [_row(rid, {"phase": name, "desc": desc}) for rid, name, desc in stages],
             ),
         ],
@@ -267,34 +424,48 @@ def _bp_3_2() -> Dict[str, Any]:
 
 
 def _bp_4_1() -> Dict[str, Any]:
-    rows = [_row("before", {"stage": "触发前基线", "pos": "pos 1..4"})] + [
-        _row(f"t{i}", {"stage": f"第 {i} 次瞬时触发", "pos": "50000100"}) for i in range(1, 5)
-    ]
+    rows = [_row("before", {"stage": "触发前基线"})] + [_row(f"t{i}", {"stage": f"第 {i} 次瞬时触发"}) for i in range(1, 5)]
     return {
         "kind": "4_1",
         "steps": [
             *_common_head(True, False),
             _step("cfg", "读取瞬时冻结关联配置", "50000300", ["读取瞬时冻结关联配置"]),
             _step("before", "读取触发前表钟与历史瞬时冻结", "位置 1..4", ["读取触发前表钟与历史瞬时冻结"]),
-            _step("t1", "执行瞬时冻结触发 (1/4)", "50000100", ["执行瞬时冻结触发 (1/4)"]),
+            _step("t1", "执行瞬时冻结触发 (1/4)", "50000300 动作", ["执行瞬时冻结触发 (1/4)"]),
             _step("t2", "执行瞬时冻结触发 (2/4)", "间隔 ≥60s", ["执行瞬时冻结触发 (2/4)", "等待第 2/4 次触发间隔"]),
             _step("t3", "执行瞬时冻结触发 (3/4)", "间隔 ≥60s", ["执行瞬时冻结触发 (3/4)", "等待第 3/4 次触发间隔"]),
-            _step("t4", "执行瞬时冻结触发 (4/4)", "验证最近 3 条轮换", ["执行瞬时冻结触发 (4/4)", "等待第 4/4 次触发间隔"]),
+            _step("t4", "执行瞬时冻结触发 (4/4)", "验证 3 条轮换 + 位4空", ["执行瞬时冻结触发 (4/4)", "等待第 4/4 次触发间隔"]),
             *_common_tail(False, True),
         ],
         "tables": [
             _table(
                 "triggers",
-                "瞬时冻结 4 次触发记录表 (50000200)",
-                [_col("stage", "阶段", "130px"), _col("pos", "对象 / 位置", "95px", True), _col("dar", "触发应答", "95px", True), _col("seq", "最新序号", "78px", True, "center"), _col("stamp", "冻结时标", "158px", True), _col("summary", "冻结数据摘要", "")],
+                "瞬时冻结 4 次触发与 4 位置轮换矩阵表 (50000200)",
+                [
+                    _col("stage", "阶段", "112px"),
+                    _col("dar", "触发DAR", "82px", True),
+                    _col("p1", "位置 1 (最新)", "155px", True),
+                    _col("p2", "位置 2", "155px", True),
+                    _col("p3", "位置 3", "155px", True),
+                    _col("p4", "位置 4 (应空)", "110px", True),
+                    _col("cmp", "当前 vs 冻结比对", ""),
+                ],
                 rows,
+                "规范：保存最近 3 次，第 4 次触发后位置 1~3 应为第 4/3/2 次，位置 4 返回空",
             ),
         ],
     }
 
 
 def _bp_4_2() -> Dict[str, Any]:
-    periods = [("1", "1 分钟周期 (2次跨点)"), ("60", "60 分钟周期 (2次跨点)"), ("15", "15 分钟周期 (2次跨点)"), ("0", "异常边界 0 分钟"), ("61", "异常边界 61 分钟")]
+    periods = [("1", "1 分钟周期 (2次跨点)"), ("60", "60 分钟周期 (2次跨点)"), ("15", "15 分钟周期 (2次跨点)"), ("0", "异常边界 0 分钟 (应拒)"), ("61", "异常边界 61 分钟 (应拒)")]
+    items18 = [
+        ("00100401", "正向有功总"), ("00200401", "反向有功总"), ("00300401", "组合无功1总"), ("00400401", "组合无功2总"),
+        ("00500401", "一象限无功总"), ("00600401", "二象限无功总"), ("00700401", "三象限无功总"), ("00800401", "四象限无功总"),
+        ("01100401", "正向基波总"), ("01200401", "反向基波总"), ("02100401", "正向谐波总"), ("02200401", "反向谐波总"),
+        ("20000200", "A相电压"), ("20010200", "A相电流"), ("20010400", "零线电流"), ("20040200", "有功功率"),
+        ("20050200", "无功功率"), ("200A0200", "功率因数"),
+    ]
     return {
         "kind": "4_2",
         "steps": [
@@ -310,21 +481,35 @@ def _bp_4_2() -> Dict[str, Any]:
         "tables": [
             _table(
                 "periods",
-                "分钟冻结多周期与异常边界采集表 (50020200)",
-                [_col("period", "周期项", "165px"), _col("cfg", "配置应答", "110px", True), _col("stamp", "最新跨点时标", "160px", True), _col("detail", "冻结结果 / 说明", "", True)],
+                "表 1：分钟冻结多周期与异常边界核对表 (50020200)",
+                [
+                    _col("period", "周期项", "160px"),
+                    _col("cfg_dar", "写配置DAR", "95px", True),
+                    _col("rb_period", "回读周期", "90px", True),
+                    _col("c1", "跨点 1 (序号/时标)", "165px", True),
+                    _col("c2", "跨点 2 (序号/时标)", "165px", True),
+                    _col("gap", "时标间隔", "82px", True, "right"),
+                    _col("match", "18项一致/备注", ""),
+                ],
                 [_row(p, {"period": lbl}) for p, lbl in periods],
+            ),
+            _table(
+                "items18",
+                "表 2：最新一轮 18 项分钟冻结 vs 当前值逐项对照表",
+                [
+                    _col("name", "对象名称", "115px"),
+                    _col("oad", "OAD", "95px", True),
+                    _col("cur", "冻结时刻当前值", "130px", True, "right"),
+                    _col("frz", "冻结记录值", "130px", True, "right"),
+                    _col("diff", "差值 / 结论", "", True, "right"),
+                ],
+                [_row(oad, {"name": cn, "oad": oad}) for oad, cn in items18],
             ),
         ],
     }
 
 
 def _bp_4_3() -> Dict[str, Any]:
-    rows = [
-        _row("before", {"stage": "触发前基线", "target": "位置 1..3 + 254/255"}),
-        _row("h1", {"stage": "第 1 次整点冻结", "target": "下一整点"}),
-        _row("h2", {"stage": "第 2 次整点冻结", "target": "下二整点"}),
-        _row("cap", {"stage": "触发后容量边界探读", "target": "位置 254 / 255"}),
-    ]
     return {
         "kind": "4_3",
         "steps": [
@@ -339,9 +524,37 @@ def _bp_4_3() -> Dict[str, Any]:
         "tables": [
             _table(
                 "hours",
-                "小时冻结跨整点采集表 (50030200)",
-                [_col("stage", "采集阶段", "150px"), _col("target", "目标边界", "155px", True), _col("clock", "实际表钟", "160px", True), _col("detail", "冻结值 / 摘要", "", True)],
-                rows,
+                "表 1：小时冻结整点跨界与当前值对照表 (50030200)",
+                [
+                    _col("stage", "阶段", "110px"),
+                    _col("target", "目标整点", "152px", True),
+                    _col("seq", "冻结序号", "74px", True, "center"),
+                    _col("stamp", "实读时标", "152px", True),
+                    _col("fwd", "正向有功 (当前 / 冻结)", "", True),
+                    _col("rev", "反向有功 (当前 / 冻结)", "", True),
+                ],
+                [
+                    _row("before", {"stage": "触发前基线", "target": "位置 1"}),
+                    _row("h1", {"stage": "第 1 次整点", "target": "下一整点"}),
+                    _row("h2", {"stage": "第 2 次整点", "target": "下二整点"}),
+                ],
+            ),
+            _table(
+                "cap254",
+                "表 2：254 条容量边界探读表 (位置 254 vs 255)",
+                [
+                    _col("stage", "探读阶段", "120px"),
+                    _col("pos", "位置", "72px", True, "center"),
+                    _col("state", "返回状态", "130px"),
+                    _col("seq", "序号", "80px", True, "center"),
+                    _col("stamp", "冻结时标", "", True),
+                ],
+                [
+                    _row("before_254", {"stage": "触发前", "pos": "pos 254"}),
+                    _row("before_255", {"stage": "触发前", "pos": "pos 255"}),
+                    _row("after_254", {"stage": "触发后", "pos": "pos 254"}),
+                    _row("after_255", {"stage": "触发后", "pos": "pos 255"}),
+                ],
             ),
         ],
     }
@@ -349,7 +562,7 @@ def _bp_4_3() -> Dict[str, Any]:
 
 def _bp_4_4() -> Dict[str, Any]:
     targets = [
-        ("before", "触发前基线", "位置 1..3"),
+        ("before", "触发前基线", "位置 1"),
         ("普通跨日", "普通跨日", "2027-03-16 00:00:00"),
         ("跨月", "跨月零点", "2027-04-01 00:00:00"),
         ("跨年", "跨年零点", "2028-01-01 00:00:00"),
@@ -367,8 +580,15 @@ def _bp_4_4() -> Dict[str, Any]:
         "tables": [
             _table(
                 "days",
-                "日冻结跨零点采集表 (50040200)",
-                [_col("scene", "场景", "110px"), _col("target", "目标时标", "158px", True), _col("seq", "冻结序号", "78px", True, "center"), _col("stamp", "实读时标", "158px", True), _col("summary", "冻结数据摘要", "")],
+                "日冻结跨零点核对表 (50040200)",
+                [
+                    _col("scene", "场景", "96px"),
+                    _col("target", "目标零点", "152px", True),
+                    _col("seq", "实读序号", "74px", True, "center"),
+                    _col("stamp", "实读时标", "152px", True),
+                    _col("pos_cmp", "Pos1/Pos2 序号核对", "145px", True),
+                    _col("summary", "当前 vs 冻结摘要", ""),
+                ],
                 [_row(rid, {"scene": scn, "target": tgt}) for rid, scn, tgt in targets],
             ),
         ],
@@ -394,22 +614,24 @@ def _bp_4_5() -> Dict[str, Any]:
         "tables": [
             _table(
                 "switches",
-                "时区/时段切换冻结记录表 (50080200 / 50090200)",
-                [_col("kind", "冻结场景", "150px"), _col("oad", "记录 OAD", "100px", True), _col("seq", "冻结序号", "78px", True, "center"), _col("stamp", "冻结时标", "158px", True), _col("summary", "冻结数据摘要", "")],
+                "时区/时段切换冻结与 2 次容量轮换表 (50080200 / 50090200)",
+                [
+                    _col("kind", "轮次 / 场景", "135px"),
+                    _col("oad", "记录OAD", "88px", True),
+                    _col("dar", "切套DAR", "78px", True),
+                    _col("p1", "位置 1 (最新)", "155px", True),
+                    _col("p2", "位置 2", "155px", True),
+                    _col("p3", "位置 3 (应空)", "110px", True),
+                    _col("summary", "当前 vs 冻结摘要", ""),
+                ],
                 rows,
+                "规范：约定切换冻结保存最近 2 次，位置 3 应为空",
             ),
         ],
     }
 
 
 def _bp_4_6() -> Dict[str, Any]:
-    rows = [
-        _row("param_probe", {"stage": "结算日参数边界探测", "target": "1日 / 28日 / 29日"}),
-        _row("h1", {"stage": "结算跨界 1", "target": "2028-02-28 13:00:00"}),
-        _row("h2", {"stage": "结算跨界 2", "target": "2028-03-01 23:00:00"}),
-        _row("poweroff", {"stage": "断电前基线与等待", "target": "2031-01-01 ~ 2032-01-01"}),
-        _row("poweron", {"stage": "上电后 12 次补冻采集", "target": "最新 13 条记录"}),
-    ]
     return {
         "kind": "4_6",
         "steps": [
@@ -424,21 +646,52 @@ def _bp_4_6() -> Dict[str, Any]:
         ],
         "tables": [
             _table(
+                "param_probe",
+                "表 1：结算日参数边界探测表 (41160200)",
+                [
+                    _col("param", "测试参数", "120px"),
+                    _col("expect", "规范预期", "135px"),
+                    _col("dar", "写应答DAR", "105px", True),
+                    _col("rb", "回读值", ""),
+                ],
+                [
+                    _row("d1", {"param": "每月 1日 00时", "expect": "合法 · DAR=0"}),
+                    _row("d28", {"param": "每月 28日 00时", "expect": "合法 · DAR=0"}),
+                    _row("d29", {"param": "每月 29日 00时", "expect": "非法 · 应拒写"}),
+                ],
+            ),
+            _table(
                 "settlements",
-                "结算日冻结与断电补冻采集表 (50050200)",
-                [_col("stage", "测试阶段", "165px"), _col("target", "目标配置 / 时标", "175px", True), _col("seq", "最新序号", "78px", True, "center"), _col("stamp", "实读时标", "158px", True), _col("summary", "冻结结果摘要", "")],
-                rows,
+                "表 2：结算日跨界实测表 (50050200)",
+                [
+                    _col("stage", "跨界阶段", "130px"),
+                    _col("target", "目标时标", "152px", True),
+                    _col("seq", "冻结序号", "74px", True, "center"),
+                    _col("stamp", "实读时标", "152px", True),
+                    _col("summary", "当前 vs 冻结摘要", ""),
+                ],
+                [
+                    _row("h1", {"stage": "结算跨界 1 (28日13时)", "target": "2028-02-28 13:00:00"}),
+                    _row("h2", {"stage": "结算跨界 2 (1日23时)", "target": "2028-03-01 23:00:00"}),
+                ],
+            ),
+            _table(
+                "backfill",
+                "表 3：断电补冻 12 条结算记录与容量边界表 (位置 1..13)",
+                [
+                    _col("pos", "位置", "68px", True, "center"),
+                    _col("seq", "序号", "76px", True, "center"),
+                    _col("stamp", "冻结时标", "155px", True),
+                    _col("summary", "结算电量摘要", ""),
+                    _col("cap", "容量预期", "115px"),
+                ],
+                [_row(f"p{i}", {"pos": f"pos {i}", "cap": "应有效 (12条内)" if i <= 12 else "应空 (超12条)"}) for i in range(1, 14)],
             ),
         ],
     }
 
 
 def _bp_4_7() -> Dict[str, Any]:
-    rows = [
-        _row("base", {"mode": "测试前基线", "oad": "50110200"}),
-        _row("single", {"mode": "指定日期一次模式", "oad": "401A0200 -> 50110200"}),
-        _row("monthly", {"mode": "每月固定日期模式", "oad": "401A0200(99) -> 50110200"}),
-    ]
     return {
         "kind": "4_7",
         "steps": [
@@ -451,9 +704,33 @@ def _bp_4_7() -> Dict[str, Any]:
         "tables": [
             _table(
                 "ladder",
-                "阶梯结算冻结双模式采集表 (50110200)",
-                [_col("mode", "测试模式", "155px"), _col("oad", "相关对象", "165px", True), _col("target", "目标结算时刻", "160px", True), _col("detail", "参数/冻结结果", "", True)],
-                rows,
+                "表 1：阶梯结算冻结双模式触发核对表 (50110200)",
+                [
+                    _col("mode", "测试模式", "135px"),
+                    _col("dar", "401A写DAR", "88px", True),
+                    _col("target", "目标结算时刻", "150px", True),
+                    _col("e_before", "结前2032电量", "105px", True, "right"),
+                    _col("e_after", "结后2032电量", "105px", True, "right"),
+                    _col("latest", "最新冻结(序号/时标)", "165px", True),
+                    _col("frz_val", "冻结2032值", "", True, "right"),
+                ],
+                [
+                    _row("base", {"mode": "测试前基线"}),
+                    _row("single", {"mode": "指定日期一次模式"}),
+                    _row("monthly", {"mode": "每月固定日期模式"}),
+                ],
+            ),
+            _table(
+                "cap6",
+                "表 2：6 次存储容量边界探读表 (位置 1..7)",
+                [
+                    _col("pos", "位置", "68px", True, "center"),
+                    _col("seq", "序号", "76px", True, "center"),
+                    _col("stamp", "冻结时标", "155px", True),
+                    _col("val", "阶梯用电量 (20320200)", "155px", True, "right"),
+                    _col("cap", "容量预期", ""),
+                ],
+                [_row(f"p{i}", {"pos": f"pos {i}", "cap": "应有效 (6次内)" if i <= 6 else "应空 (超6次)"}) for i in range(1, 8)],
             ),
         ],
     }
@@ -461,7 +738,7 @@ def _bp_4_7() -> Dict[str, Any]:
 
 def _bp_4_8() -> Dict[str, Any]:
     rows = [
-        _row("base", {"round": "测试前基线", "target": "位置 1..3"}),
+        _row("base", {"round": "测试前基线", "target": "位置 1"}),
         _row("r1", {"round": "第 1 轮跨月", "target": "2028-04-01 00:00:00"}),
         _row("r2", {"round": "第 2 轮跨月", "target": "2028-05-01 00:00:00"}),
     ]
@@ -477,9 +754,16 @@ def _bp_4_8() -> Dict[str, Any]:
         "tables": [
             _table(
                 "months",
-                "月冻结跨月末采集表 (50060200)",
-                [_col("round", "轮次", "110px"), _col("target", "目标月末零点", "158px", True), _col("seq", "冻结序号", "78px", True, "center"), _col("stamp", "实读时标", "158px", True), _col("summary", "冻结数据摘要", "")],
+                "月冻结跨月末零点核对表 (50060200)",
+                [
+                    _col("round", "轮次", "95px"),
+                    _col("target", "目标月初零点", "152px", True),
+                    _col("by_stamp", "按时标实读 (序号/时标)", "185px", True),
+                    _col("pos1", "Pos 1 最新 (序号/时标)", "185px", True),
+                    _col("summary", "当前 vs 冻结摘要", ""),
+                ],
                 rows,
+                "按时标与 Pos 1 分列展示，防止漏冻时被旧记录覆盖伪装合格",
             ),
         ],
     }
@@ -490,21 +774,34 @@ def _bp_5_1() -> Dict[str, Any]:
         "kind": "5_1",
         "steps": [
             *_common_head(True, False),
-            _step("cfg", "读取过流事件配置与当前电流", "3005 配置 + 20010200", ["读取过流事件配置与当前电流"]),
-            _step("recs", "读取过流事件历史记录", "最近 10 条", ["读取过流事件历史记录"]),
+            _step("cfg", "读取过流事件配置与当前电流", "30050501/02 + 20010200", ["读取过流事件配置与当前电流"]),
+            _step("recs", "读取过流事件历史记录", "30050300 + 30050700 最近10条", ["读取过流事件历史记录"]),
             *_common_tail(False, True),
         ],
         "tables": [
             _table(
                 "overview",
-                "过流事件 (3005) 监测与历史概要表",
-                [_col("item", "采集项", "150px"), _col("oad", "OAD", "105px", True), _col("val", "采集结果", "", True), _col("extra", "耗时 / 备注", "140px", True)],
+                "表 1：过流事件 (3005 · Class 24) 阈值与实时状态表",
+                [_col("item", "监测项", "160px"), _col("oad", "OAD", "95px", True), _col("val", "实读值", "150px", True, "right"), _col("extra", "耗时 / 备注", "")],
                 [
-                    _row("cfg", {"item": "过流阈值与延时配置", "oad": "30050600"}),
-                    _row("cur", {"item": "当前相电流", "oad": "20010200"}),
-                    _row("cnt", {"item": "过流事件累计次数", "oad": "30050400"}),
-                    _row("recs", {"item": "过流历史记录 (最近10条)", "oad": "30050200"}),
+                    _row("30050501", {"item": "过流电流触发下限", "oad": "30050501"}),
+                    _row("30050502", {"item": "过流判定延时", "oad": "30050502"}),
+                    _row("20010200", {"item": "当前相电流", "oad": "20010200"}),
+                    _row("30050300", {"item": "过流累计总次数", "oad": "30050300"}),
                 ],
+            ),
+            _table(
+                "recs",
+                "表 2：过流最近 10 次历史记录表 (30050700)",
+                [
+                    _col("pos", "位", "52px", True, "center"),
+                    _col("seq", "序号", "68px", True, "center"),
+                    _col("start", "发生时刻", "152px", True),
+                    _col("end", "结束时刻", "152px", True),
+                    _col("e_start", "发生正向总", "115px", True, "right"),
+                    _col("e_end", "结束正向总", "", True, "right"),
+                ],
+                [_row(f"p{i}", {"pos": f"#{i}"}) for i in range(1, 11)],
             ),
         ],
     }
@@ -522,19 +819,46 @@ def _bp_5_9_10(is_off: bool) -> Dict[str, Any]:
         _step("after", f"{act_cn}后读取电压与事件", "核对电压与事件增量", [f"{act_cn}后读取A相电压", f"{act_cn}后读取"]),
         *_common_tail(False, True),
     ]
+    cmd_rows = []
+    if is_off:
+        cmd_rows.append(_row("unkeep", {"act": "解除保电", "omd": "80018000"}))
+    cmd_rows.append(_row("action", {"act": f"远程{act_cn}", "omd": act_oad}))
+    ev_rows = [
+        _row("301F", {"name": "跳闸事件 (预期+1)" if is_off else "跳闸事件 (应不变)", "oad": "301F0200"}),
+        _row("3020", {"name": "合闸事件 (应不变)" if is_off else "合闸事件 (预期+1)", "oad": "30200200"}),
+        _row("302B", {"name": "误动作事件 (应不变)", "oad": "302B0200"}),
+    ]
     return {
         "kind": "5_9" if is_off else "5_10",
         "steps": steps,
         "tables": [
             _table(
-                "relay",
-                f"{act_cn}前后状态与事件对照表 ({act_oad})",
-                [_col("stage", "阶段", "120px"), _col("volt", "A相电压", "110px", True, "right"), _col("e_off", "跳闸(301F)", "120px", True), _col("e_on", "合闸(3020)", "120px", True), _col("e_mal", "误动(302B)", "120px", True), _col("dar", "命令应答", "")],
+                "cmd",
+                f"表 1：{act_cn}控制命令与电压前置核对表 (门限 ≥165V)",
                 [
-                    _row("before", {"stage": f"{act_cn}前"}),
-                    _row("action", {"stage": f"发送{act_cn}命令"}),
-                    _row("after", {"stage": f"{act_cn}后"}),
+                    _col("act", "控制动作", "96px"),
+                    _col("omd", "OMD", "90px", True),
+                    _col("timetag", "时间标签", "152px", True),
+                    _col("v_before", "动作前A相电压", "115px", True, "right"),
+                    _col("dar", "命令应答DAR", "105px", True),
+                    _col("v_after", "动作后A相电压", "", True, "right"),
                 ],
+                cmd_rows,
+            ),
+            _table(
+                "events",
+                "表 2：三类关联事件前后增量对照表 (301F / 3020 / 302B)",
+                [
+                    _col("name", "事件类型", "145px"),
+                    _col("oad", "记录OAD", "88px", True),
+                    _col("c_before", "动作前次数", "85px", True, "right"),
+                    _col("c_after", "动作后次数", "85px", True, "right"),
+                    _col("delta", "增量Δ", "68px", True, "right"),
+                    _col("seq", "最新序号", "72px", True, "center"),
+                    _col("start", "最新发生时刻", "152px", True),
+                    _col("energy", "发生时电能", "", True, "right"),
+                ],
+                ev_rows,
             ),
         ],
     }
@@ -553,13 +877,34 @@ def _bp_5_11() -> Dict[str, Any]:
         "tables": [
             _table(
                 "mal",
-                "负荷开关误动作事件对照表 (302B)",
-                [_col("stage", "阶段", "130px"), _col("oad", "事件对象", "100px", True), _col("val", "次数与记录数", "", True), _col("extra", "耗时 / 等待", "130px", True)],
+                "表 1：负荷开关误动作前后统计对照表 (302B)",
                 [
-                    _row("before", {"stage": "误动作前", "oad": "302B0200"}),
-                    _row("wait", {"stage": "外部触发等待", "oad": "-"}),
-                    _row("after", {"stage": "误动作后", "oad": "302B0200"}),
+                    _col("stage", "阶段", "105px"),
+                    _col("cnt", "累计次数", "80px", True, "right"),
+                    _col("delta", "增量Δ", "68px", True, "right"),
+                    _col("seq", "最新序号", "72px", True, "center"),
+                    _col("start", "最新发生时刻", "152px", True),
+                    _col("end", "最新结束时刻", "152px", True),
+                    _col("relay", "开关状态(F2052201)", "", True),
                 ],
+                [
+                    _row("before", {"stage": "误动作前"}),
+                    _row("wait", {"stage": "外部触发等待"}),
+                    _row("after", {"stage": "误动作后"}),
+                ],
+            ),
+            _table(
+                "recs",
+                "表 2：最近 10 次误动作记录表 (302B0200)",
+                [
+                    _col("pos", "位", "52px", True, "center"),
+                    _col("seq", "序号", "68px", True, "center"),
+                    _col("start", "发生时刻", "152px", True),
+                    _col("end", "结束时刻", "152px", True),
+                    _col("relay", "开关状态", "95px", True),
+                    _col("energy", "关联正向总", "", True, "right"),
+                ],
+                [_row(f"p{i}", {"pos": f"#{i}"}) for i in range(1, 11)],
             ),
         ],
     }
@@ -570,20 +915,39 @@ def _bp_5_16() -> Dict[str, Any]:
         "kind": "5_16",
         "steps": [
             *_common_head(True, False),
-            _step("before", "异常电流前读取", "零线电流 + 3040 快照", ["异常电流前读取", "读取零线电流异常证据"]),
+            _step("before", "异常电流前读取", "零线/火线电流 + 3040 快照", ["异常电流前读取", "读取零线电流异常证据"]),
             _step("wait", "等待外部零线电流异常", "默认等待 30s", ["等待外部零线电流异常"]),
             _step("after", "异常电流后读取", "核对 3040 事件增量", ["异常电流后读取"]),
             *_common_tail(False, True),
         ],
         "tables": [
             _table(
-                "neutral",
-                "零线电流异常前后对照表 (2001 / 3040)",
-                [_col("stage", "阶段", "130px"), _col("cur", "零线电流监测", "160px", True), _col("ev", "3040 异常事件", "", True), _col("extra", "耗时 / 等待", "130px", True)],
+                "cfg_cur",
+                "表 1：零线电流异常阈值与相/零线电流对照表",
+                [_col("item", "参数 / 阶段", "155px"), _col("oad", "OAD", "95px", True), _col("val", "实读值", "160px", True, "right"), _col("note", "不平衡率 / 备注", "")],
                 [
-                    _row("before", {"stage": "异常电流前"}),
+                    _row("30400601", {"item": "电流触发下限", "oad": "30400601"}),
+                    _row("30400602", {"item": "不平衡率限值", "oad": "30400602"}),
+                    _row("30400603", {"item": "判定延时", "oad": "30400603"}),
+                    _row("before_cur", {"item": "触发前 (火线 / 零线)", "oad": "200102/24"}),
+                    _row("after_cur", {"item": "触发后 (火线 / 零线)", "oad": "200102/24"}),
+                ],
+            ),
+            _table(
+                "events",
+                "表 2：3040 事件前后增量与最新记录表",
+                [
+                    _col("stage", "阶段", "105px"),
+                    _col("cnt", "累计次数", "80px", True, "right"),
+                    _col("delta", "增量Δ", "68px", True, "right"),
+                    _col("seq", "最新序号", "72px", True, "center"),
+                    _col("times", "发生 / 结束时刻", "235px", True),
+                    _col("cur", "记录零线电流", "", True, "right"),
+                ],
+                [
+                    _row("before", {"stage": "异常前"}),
                     _row("wait", {"stage": "外部触发等待"}),
-                    _row("after", {"stage": "异常电流后"}),
+                    _row("after", {"stage": "异常后"}),
                 ],
             ),
         ],
@@ -602,13 +966,35 @@ def _bp_6_1() -> Dict[str, Any]:
         ],
         "tables": [
             _table(
-                "clear",
-                "电表清零前后证据对照表 (43000300)",
-                [_col("stage", "阶段", "130px"), _col("energy", "电量项", "130px", True), _col("events", "事件项", "130px", True), _col("freezes", "冻结项", "130px", True), _col("result", "命令应答 / 备注", "", True)],
+                "cmd",
+                "表 1：电表清零命令与重进厂内核对表",
+                [_col("step", "执行步骤", "140px"), _col("cmd", "命令 / 动作", "125px", True), _col("dar", "应答 / 结果", "145px", True), _col("elapsed", "耗时", "", True, "right")],
                 [
-                    _row("before", {"stage": "清零前基线"}),
-                    _row("cmd", {"stage": "698 清零命令"}),
-                    _row("after", {"stage": "清零后复读"}),
+                    _row("clear", {"step": "发送 698 清零命令", "cmd": "43000300 ACTION"}),
+                    _row("reenter", {"step": "清零后重进厂内", "cmd": "645-1F"}),
+                ],
+            ),
+            _table(
+                "energy",
+                "表 2：10 类双芯电量清零前后对照表",
+                [
+                    _col("name", "电类", "110px"),
+                    _col("oi", "OI", "60px", True),
+                    _col("manage", "管理芯 (清前 → 清后)", "185px", True),
+                    _col("meter", "计量芯 (清前 → 清后)", "185px", True),
+                    _col("zeroed", "双芯归零核对", ""),
+                ],
+                [_row(oi, {"name": cn, "oi": oi}) for oi, cn in _BASE_10_OIS],
+            ),
+            _table(
+                "check",
+                "表 3：冻结 / 需量 / 事件清零核对表",
+                [_col("cat", "核对类别", "150px"), _col("before", "清前状态", "165px"), _col("after", "清后状态", "165px"), _col("expect", "规范预期", "")],
+                [
+                    _row("freezes", {"cat": "8 类冻结记录", "expect": "全部清空"}),
+                    _row("demand", {"cat": "6 类最大需量", "expect": "全部归零"}),
+                    _row("events", {"cat": "普通事件记录", "expect": "按分区清空"}),
+                    _row("e3013", {"cat": "电表清零永久记录 (3013)", "expect": "保留原有并 +1"}),
                 ],
             ),
         ],
@@ -616,24 +1002,39 @@ def _bp_6_1() -> Dict[str, Any]:
 
 
 def _bp_6_2() -> Dict[str, Any]:
+    rows = [
+        _row("base", {"scene": "清零前全量基线", "guard": "厂内", "omd": "44类事件"}),
+        _row("厂外未认证总清", {"scene": "1. 厂外未认证总清", "guard": "厂外 / 有标签", "omd": "43000500"}),
+        _row("厂外未认证分项清零", {"scene": "2. 厂外未认证分项清零", "guard": "厂外 / 有标签", "omd": "30xx0100"}),
+        _row("厂内缺少时间标签分项清零", {"scene": "3. 厂内缺时间标签分项", "guard": "厂内 / 无标签", "omd": "30xx0100"}),
+        _row("电表清零记录分项清零", {"scene": "4. 保护项 3013 分项清", "guard": "厂内 / 禁清", "omd": "30130100"}),
+        _row("事件清零记录分项清零", {"scene": "5. 保护项 3015 分项清", "guard": "厂内 / 禁清", "omd": "30150100"}),
+        _row("普通事件分项清零", {"scene": "6. 普通事件分项清零", "guard": "厂内 / 有标签", "omd": "30xx0100"}),
+        _row("事件总清", {"scene": "7. 事件总清", "guard": "厂内 / 有标签", "omd": "43000500"}),
+    ]
     return {
         "kind": "6_2",
         "steps": [
             *_common_head(True, False),
-            _step("base", "读取清零前全量事件快照", "全量事件次数与记录", ["读取清零前全量事件快照"]),
+            _step("base", "读取清零前全量事件快照", "44 类事件次数与记录", ["读取清零前全量事件快照"]),
             _step("exec", "执行事件清零场景", "按 --mode (read/single/total/suite)", ["执行事件清零场景:", "只读采集完成"]),
             *_common_tail(False, True),
         ],
         "tables": [
             _table(
                 "stages",
-                "事件清零各场景应答表",
-                [_col("scene", "清零场景", "185px"), _col("target", "目标事件", "110px", True), _col("dar", "清零应答", "110px", True), _col("detail", "前后变化 / 备注", "", True)],
+                "事件清零 7 场景权限防护与保护项核对表",
                 [
-                    _row("base", {"scene": "清零前基线快照", "target": "全量事件"}),
-                    _row("s1", {"scene": "普通事件分项清零", "target": "0x05(默认)"}),
-                    _row("s2", {"scene": "事件总清", "target": "43000500"}),
+                    _col("scene", "清零场景", "160px"),
+                    _col("guard", "门禁 / 标签", "102px"),
+                    _col("omd", "目标OMD", "86px", True),
+                    _col("dar", "应答DAR", "88px", True),
+                    _col("target_chg", "目标次数(前→后)", "112px", True),
+                    _col("c3015", "3015 变化", "90px", True),
+                    _col("changed", "变更事件数", "82px", True, "right"),
+                    _col("ctrl_ok", "电量/冻结未变", ""),
                 ],
+                rows,
             ),
         ],
     }
@@ -645,8 +1046,8 @@ def _bp_7_1() -> Dict[str, Any]:
         ("F20B0600", "蓝牙工作参数"), ("F20B0700", "蓝牙锁具列表"), ("40010200", "电表通信地址"), ("40000200", "控制串口表钟"),
     ]
     ble_rows = [
-        ("scan", "BLE 广播扫描"), ("first_connection", "BLE 首次通信"),
-        ("reconnection", "BLE 重连通信"), ("idle", "BLE 空闲断开观察"),
+        ("scan", "BLE 广播扫描"), ("first_connection", "BLE 首次连接与 698"),
+        ("reconnection", "BLE 断线重连与 698"), ("idle", "BLE 空闲断开观察"),
         ("disable", "关闭蓝牙验证 (F20B0300)"), ("enable", "开启蓝牙验证 (F20B0300)"),
         ("pulse", "蓝牙检定脉冲 (F20B8000)"),
     ]
@@ -655,25 +1056,38 @@ def _bp_7_1() -> Dict[str, Any]:
         "steps": [
             *_common_head(True, False),
             _step("read_state", "读取蓝牙控制口全量状态", "F20B02/04/05/06/07 + 地址/表钟", ["读取蓝牙状态", "阶段1: 读取控制串口蓝牙对象"]),
+            _step("cfg_ble", "配置蓝牙参数并回读核对", "F20B04/06/07", ["配置蓝牙参数", "配置蓝牙"]),
             _step("ble_scan", "BLE 广播扫描与目标匹配", "按表号匹配广播地址", ["蓝牙广播扫描", "阶段2: BLE 扫描与链路通信"]),
             _step("ble_first", "BLE 首次连接与 698 通信", "验证 GATT 与 698 透传", ["BLE 首次连接"]),
-            _step("ble_reconn", "BLE 重连通信验证", "断开重连与读钟", ["BLE 重连"]),
+            _step("ble_reconn", "BLE 断线重连与 698 通信", "断开重连与读钟", ["BLE 断线重连", "BLE 重连"]),
             _step("ble_idle", "BLE 空闲断开观察", "观察空闲超时机制", ["BLE 空闲"]),
-            _step("ble_switch", "蓝牙开关控制验证", "F20B0300 关/开与广播核对", ["蓝牙开关控制", "阶段3: 蓝牙授权开关"]),
+            _step("ble_switch", "蓝牙开关控制验证", "F20B0300 关/开与广播核对", ["蓝牙启停", "蓝牙开关控制", "阶段3: 蓝牙授权开关"]),
             _step("ble_pulse", "蓝牙检定脉冲验证", "F20B8000 启动与退出", ["蓝牙检定脉冲", "阶段4: 蓝牙检定脉冲"]),
-            *_common_tail(False, True),
+            *_common_tail(True, True),
         ],
         "tables": [
             _table(
                 "ctrl",
-                "表 1：控制串口蓝牙对象状态 (F20B)",
-                [_col("oad", "OAD", "100px", True), _col("name", "对象名称", "130px"), _col("val", "读回值 / DAR 状态", ""), _col("extra", "耗时", "80px", True, "right")],
+                "表 1：控制串口蓝牙对象原态、配置与恢复对照表 (F20B)",
+                [
+                    _col("oad", "OAD", "88px", True),
+                    _col("name", "对象名称", "112px"),
+                    _col("init", "初始读回", ""),
+                    _col("cfg", "写配置 DAR / 回读", "150px"),
+                    _col("restore", "收尾恢复一致", "115px"),
+                ],
                 [_row(oad, {"oad": oad, "name": cn}) for oad, cn in ctrl_rows],
             ),
             _table(
                 "ble",
-                "表 2：BLE 空中链路与控制功能验证",
-                [_col("stage", "验证阶段", "175px"), _col("val", "观测结果", "", True), _col("extra", "MTU / 详情", "155px", True)],
+                "表 2：BLE 空中链路与控制功能验证表",
+                [
+                    _col("stage", "验证阶段", "155px"),
+                    _col("radio", "广播 / MAC / RSSI", "165px", True),
+                    _col("link", "连接 / MTU", "105px", True),
+                    _col("pass_rate", "698 抄读通过率", "105px", True, "right"),
+                    _col("obs", "关键观测 (表钟/空闲/启停/脉冲)", ""),
+                ],
                 [_row(rid, {"stage": cn}) for rid, cn in ble_rows],
             ),
         ],
@@ -685,14 +1099,21 @@ def _bp_7_2() -> Dict[str, Any]:
         "kind": "7_2",
         "steps": [
             *_common_head(False, False),
-            _step("poll", "轮询载波端口与 698 通信", "F2090200 / F2090201 / 表钟 / 电量", ["轮询载波端口与 698 通信"]),
+            _step("poll", "轮询载波端口与 698 通信", "F2090200 / F20902xx / 表钟 / 电量", ["轮询载波端口与 698 通信"]),
             *_common_tail(False, False),
         ],
         "tables": [
             _table(
                 "rounds",
-                "载波端口与 698 轮询应答表 (F209)",
-                [_col("round", "轮次", "72px", True, "center"), _col("ports", "端口列表 (F2090200)", ""), _col("cfg", "端口配置 (F2090201)", ""), _col("clock", "表钟 (40000200)", "155px", True), _col("energy", "正向有功 (00100400)", "130px", True, "right")],
+                "载波端口与 698 多轮抄读应答表 (F209)",
+                [
+                    _col("round", "轮次", "62px", True, "center"),
+                    _col("ts", "时刻", "78px", True),
+                    _col("ports", "端口列表 (F2090200)", ""),
+                    _col("cfg", "端口参数 (波特率/校验)", "165px", True),
+                    _col("clock", "表钟 (40000200)", "152px", True),
+                    _col("energy", "正向有功总 (00100400)", "135px", True, "right"),
+                ],
                 [_row(f"r{i}", {"round": f"第 {i} 轮"}) for i in range(1, 4)],
             ),
         ],
@@ -700,7 +1121,11 @@ def _bp_7_2() -> Dict[str, Any]:
 
 
 def _bp_7_3() -> Dict[str, Any]:
-    bauds = [("base", "当前基准速率"), ("1200", "1200 bps"), ("2400", "2400 bps"), ("4800", "4800 bps"), ("9600", "9600 bps"), ("19200", "19200 bps"), ("reverse", "反接通信采集")]
+    bauds = [
+        ("base", "当前基准速率"), ("1200", "1200 bps"), ("2400", "2400 bps"),
+        ("4800", "4800 bps"), ("9600", "9600 bps"), ("19200", "19200 bps"),
+        ("restore", "恢复原波特率"), ("reverse", "A/B 反接通信"),
+    ]
     return {
         "kind": "7_3",
         "steps": [
@@ -715,8 +1140,16 @@ def _bp_7_3() -> Dict[str, Any]:
         "tables": [
             _table(
                 "bauds",
-                "RS485 五档速率与正反接采集表 (F201)",
-                [_col("rate", "测试档位", "125px", True), _col("cfg", "配置应答", "105px", True), _col("clock", "表钟读回", "160px", True), _col("detail", "电流 / 电量摘要", "", True)],
+                "RS485 五档速率、恢复与正反接核对表 (F201)",
+                [
+                    _col("rate", "测试档位", "105px", True),
+                    _col("dar", "写速率DAR", "88px", True),
+                    _col("dcb", "回读 COMDCB", "145px", True),
+                    _col("pass_rate", "抄读通过", "78px", True, "right"),
+                    _col("clock", "最新表钟", "152px", True),
+                    _col("cur", "相电流", "96px", True, "right"),
+                    _col("energy", "正向有功总", "", True, "right"),
+                ],
                 [_row(rid, {"rate": lbl}) for rid, lbl in bauds],
             ),
         ],
@@ -737,13 +1170,33 @@ def _bp_7_4() -> Dict[str, Any]:
         "tables": [
             _table(
                 "mods",
-                "模组逻辑地址清单与权限采集表 (4031 / 4300 / 4400)",
-                [_col("logic", "逻辑地址", "110px", True), _col("list", "模组列表 (40310200)", "", True), _col("ver", "版本信息 (403103/430003)", "", True), _col("perm", "对象权限 (44000200)", "155px", True)],
+                "表 1：多逻辑地址模组与路由核对表 (4031 / 4300 / 4400)",
+                [
+                    _col("logic", "逻辑地址", "105px", True),
+                    _col("list", "模组列表 (403102)", "155px"),
+                    _col("ver_list", "版本列表 (403103)", "155px"),
+                    _col("self_ver", "自身版本 (430003)", "155px"),
+                    _col("perm", "对象权限 (440002)", "115px"),
+                    _col("routing", "路由表钟/电量", "165px", True),
+                    _col("rounds", "轮次通过", "76px", True, "right"),
+                ],
                 [
                     _row("logic_0", {"logic": "逻辑 0 (管理芯)"}),
                     _row("logic_1", {"logic": "逻辑 1 (计量芯)"}),
-                    _row("reports", {"logic": "主动上报观察"}),
                 ],
+            ),
+            _table(
+                "reports",
+                "表 2：模组主动上报监听记录表",
+                [
+                    _col("ts", "时刻", "78px", True),
+                    _col("src", "源逻辑地址", "110px", True),
+                    _col("piid", "PIID", "62px", True, "center"),
+                    _col("ev", "变更事件 (3030)", "150px"),
+                    _col("ack", "回执 ACK", "95px", True),
+                    _col("reload", "重读模组变化", ""),
+                ],
+                [_row("watch", {"ts": "-", "src": "监听窗口", "ev": "等待主动上报"})],
             ),
         ],
     }
@@ -799,7 +1252,6 @@ def _extract_ast_steps(path: Optional[Path]) -> List[str]:
 
 
 def build_plan_blueprint(plan_name: str, path: Optional[Path] = None) -> Dict[str, Any]:
-    """根据方案文件名生成预定义步骤蓝图与格式化预留表；未注册方案走自动兜底。"""
     builder = _BUILDERS.get(plan_name)
     if builder is not None:
         return builder()
@@ -820,7 +1272,7 @@ def build_plan_blueprint(plan_name: str, path: Optional[Path] = None) -> Dict[st
             _table(
                 "generic",
                 "实时采集数据表（通用模板）",
-                [_col("clock", "时刻", "80px", True), _col("chip", "芯片/端", "72px"), _col("oad", "OAD / 项", "105px", True), _col("label", "含义", "140px"), _col("val", "数值 / 结果", "", True), _col("extra", "原始 / 耗时", "150px", True)],
+                [_col("clock", "时刻", "78px", True), _col("chip", "芯片/端", "72px"), _col("oad", "OAD / 项", "100px", True), _col("label", "含义", "140px"), _col("val", "数值 / 结果", ""), _col("extra", "原始 / 耗时", "145px", True)],
                 [],
                 "该方案使用通用格式表，运行后实时填入每条业务数据",
             ),
@@ -845,14 +1297,7 @@ def enrich_table_stats(tbl: Dict[str, Any]) -> Dict[str, Any]:
     filled = sum(1 for r in rows if r.get("status") in ("ok", "warn", "fail"))
     issues = sum(1 for r in rows if r.get("status") in ("warn", "fail"))
     out = dict(tbl)
-    out.update(
-        total_rows=total,
-        applicable_rows=applicable,
-        filled_rows=filled,
-        unsupported_rows=unsupported,
-        na_rows=na,
-        issue_rows=issues,
-    )
+    out.update(total_rows=total, applicable_rows=applicable, filled_rows=filled, unsupported_rows=unsupported, na_rows=na, issue_rows=issues)
     return out
 
 
@@ -867,13 +1312,7 @@ def _build_freeze_config_table(code: str, info: Dict[str, Any]) -> Dict[str, Any
     else:
         rows = []
         for i, e in enumerate(entries, 1):
-            r = _row(f"cfg_{i}", {
-                "idx": f"#{i}",
-                "oad": e.get("oad", "-"),
-                "period": str(e.get("period", "-")),
-                "depth": str(e.get("depth", "-")),
-                "note": "实表已配置",
-            })
+            r = _row(f"cfg_{i}", {"idx": f"#{i}", "oad": e.get("oad", "-"), "period": str(e.get("period", "-")), "depth": str(e.get("depth", "-")), "note": "实表已配置"})
             r["status"] = "ok"
             rows.append(r)
     return _table(
@@ -886,7 +1325,6 @@ def _build_freeze_config_table(code: str, info: Dict[str, Any]) -> Dict[str, Any
 
 
 def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """将实时探明的表能力画像叠加到蓝图预留表，标注不支持与未配置项。"""
     bp = deepcopy(blueprint)
     if not capabilities or not isinstance(capabilities, dict):
         bp["tables"] = [enrich_table_stats(t) for t in (bp.get("tables") or [])]
@@ -910,16 +1348,14 @@ def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Opt
         t_ctrl = tbl_by_id("ctrl")
         if t_ctrl:
             for r in t_ctrl["rows"]:
-                oad = r["id"]
-                info = ble_cap.get(oad)
+                info = ble_cap.get(r["id"])
                 if info is None:
                     continue
                 if not info.get("supported"):
                     r["status"] = "unsupported"
-                    r["cells"]["val"] = f"表端不支持 ({_dar_text(info.get('dar'))})"
-                    r["cells"]["extra"] = "探明跳过"
+                    r["cells"]["init"] = f"表端不支持 ({_dar_text(info.get('dar'))})"
                 elif info.get("summary"):
-                    r["cells"]["extra"] = f"探明可用 · {info['summary']}"
+                    r["cells"]["init"] = f"探明可用 · {info['summary']}"
     elif kind == "1_3":
         t_frz = tbl_by_id("freezes")
         if t_frz:
@@ -964,13 +1400,11 @@ def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Opt
             if not info.get("supported"):
                 for r in tables[0]["rows"]:
                     r["status"] = "unsupported"
-                    last_k = tables[0]["columns"][-1]["key"]
-                    r["cells"][last_k] = f"表端不支持 {code} ({_dar_text(info.get('dar'))})"
+                    r["cells"][tables[0]["columns"][-1]["key"]] = f"表端不支持 {code} ({_dar_text(info.get('dar'))})"
             elif info.get("count", 0) == 0:
                 for r in tables[0]["rows"]:
                     r["status"] = "na"
-                    last_k = tables[0]["columns"][-1]["key"]
-                    r["cells"][last_k] = f"{code}0300 未配置任何关联对象"
+                    r["cells"][tables[0]["columns"][-1]["key"]] = f"{code}0300 未配置任何关联对象"
             else:
                 tables[0]["subtitle"] = f"实表探明 {code}0300 已配 {info['count']} 项 · 最大深度 {info.get('max_depth') or '-'}"
             tables.append(_build_freeze_config_table(code, info))
@@ -994,29 +1428,24 @@ def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Opt
         if isinstance(rc, int) and tables:
             tables[0]["subtitle"] = f"实表当前启用 {rc} 费率（运行 3-1 将临时扩展至 12 费率并自动恢复）"
     elif kind == "3_2":
-        parts = []
-        for k, cn in (("zone_count", "时区"), ("day_table_count", "日表"), ("day_period_count", "时段"), ("rate_count", "费率"), ("holiday_count", "假日")):
-            v = (rates_cap.get(k) or {}).get("value")
-            if v is not None:
-                parts.append(f"{cn}={v}")
+        parts = [f"{cn}={v}" for k, cn in (("zone_count", "时区"), ("day_table_count", "日表"), ("day_period_count", "时段"), ("rate_count", "费率"), ("holiday_count", "假日")) if (v := (rates_cap.get(k) or {}).get("value")) is not None]
         if parts and tables:
-            tables[0]["subtitle"] = "实表当前费率参数：" + " · ".join(parts)
-    elif kind in ("1_2", "2_1"):
-        if not meter_ok and tables:
-            if kind == "1_2":
-                t_frz = tbl_by_id("freeze_chips")
-                if t_frz:
-                    for r in t_frz["rows"]:
-                        if r["id"] == "计量芯":
-                            r["status"] = "unsupported"
-                            r["cells"]["summary"] = "计量芯表钟探明不可达"
-            tables[0]["subtitle"] = "探明提示：计量芯 40000200 未应答，计量芯相关项可能不可达"
+            tables[-1]["subtitle"] = "实表当前费率参数：" + " · ".join(parts)
+    elif kind in ("1_2", "2_1") and not meter_ok and tables:
+        if kind == "1_2":
+            t_frz = tbl_by_id("freeze_chips")
+            if t_frz:
+                for r in t_frz["rows"]:
+                    if r["id"] == "计量芯":
+                        r["status"] = "unsupported"
+                        r["cells"]["summary"] = "计量芯表钟探明不可达"
+        tables[0]["subtitle"] = "探明提示：计量芯 40000200 未应答，计量芯相关项可能不可达"
     elif kind == "5_1":
         ev = events_cap.get("3005")
         if ev and tables:
             if not ev.get("supported"):
                 for r in tables[0]["rows"]:
-                    if r["id"] != "cur":
+                    if r["id"] != "20010200":
                         r["status"] = "unsupported"
                         r["cells"]["val"] = f"表端不支持 3005 ({_dar_text(ev.get('dar'))})"
             else:
@@ -1032,19 +1461,19 @@ def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Opt
                 for r in tables[0]["rows"]:
                     if r["id"] in ("before", "after"):
                         r["status"] = "unsupported"
-                        r["cells"]["val"] = f"表端不支持 302B ({_dar_text(ev.get('dar'))})"
+                        r["cells"]["cnt"] = f"不支持 ({_dar_text(ev.get('dar'))})"
             else:
                 tables[0]["subtitle"] = f"实表探明 302B 已支持 · 当前累计次数={ev.get('count')}"
     elif kind == "5_16":
         ev = events_cap.get("3040")
         if ev and tables:
             if not ev.get("supported"):
-                for r in tables[0]["rows"]:
+                for r in tables[1]["rows"]:
                     if r["id"] in ("before", "after"):
                         r["status"] = "unsupported"
-                        r["cells"]["ev"] = f"表端不支持 3040 ({_dar_text(ev.get('dar'))})"
+                        r["cells"]["cnt"] = f"不支持 ({_dar_text(ev.get('dar'))})"
             else:
-                tables[0]["subtitle"] = f"实表探明 3040 已支持 · 当前累计次数={ev.get('count')}"
+                tables[1]["subtitle"] = f"实表探明 3040 已支持 · 当前累计次数={ev.get('count')}"
     elif kind == "7_2":
         p_info = ports_cap.get("plc")
         if p_info and tables:
@@ -1060,25 +1489,24 @@ def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Opt
             if not p_info.get("supported"):
                 for r in tables[0]["rows"]:
                     r["status"] = "unsupported"
-                    r["cells"]["cfg"] = f"表端不支持 F201 ({_dar_text(p_info.get('dar'))})"
+                    r["cells"]["dcb"] = f"表端不支持 F201 ({_dar_text(p_info.get('dar'))})"
             else:
                 tables[0]["subtitle"] = f"实表探明 F201 RS485 口共 {p_info.get('count', 0)} 个"
-    elif kind == "7_4":
-        if mods_cap and tables:
-            if mods_cap.get("supported"):
-                tables[0]["subtitle"] = f"实表探明 4031 模组 {mods_cap.get('count', 0)} 个 · 逻辑地址 {mods_cap.get('logics') or []}"
-                existing = {r["id"] for r in tables[0]["rows"]}
-                for item in mods_cap.get("items") or []:
-                    lg = item.get("logic")
-                    if lg is None or lg in (0, 1):
-                        continue
-                    rid = f"logic_{lg}"
-                    if rid not in existing:
-                        tables[0]["rows"].insert(len(tables[0]["rows"]) - 1, _row(rid, {"logic": f"逻辑 {lg} ({item.get('description') or '扩展模组'})"}))
-                        existing.add(rid)
-            else:
-                tables[0]["subtitle"] = f"4031 模组列表探明返回 {_dar_text(mods_cap.get('dar'))}"
-    elif kind in ("1_1",) and dir_ois:
+    elif kind == "7_4" and mods_cap and tables:
+        if mods_cap.get("supported"):
+            tables[0]["subtitle"] = f"实表探明 4031 模组 {mods_cap.get('count', 0)} 个 · 逻辑地址 {mods_cap.get('logics') or []}"
+            existing = {r["id"] for r in tables[0]["rows"]}
+            for item in mods_cap.get("items") or []:
+                lg = item.get("logic")
+                if lg is None or lg in (0, 1):
+                    continue
+                rid = f"logic_{lg}"
+                if rid not in existing:
+                    tables[0]["rows"].append(_row(rid, {"logic": f"逻辑 {lg} ({item.get('description') or '扩展模组'})"}))
+                    existing.add(rid)
+        else:
+            tables[0]["subtitle"] = f"4031 模组列表探明返回 {_dar_text(mods_cap.get('dar'))}"
+    elif kind == "1_1" and dir_ois:
         t_base = tbl_by_id("base")
         if t_base:
             for r in t_base["rows"]:
@@ -1091,19 +1519,16 @@ def apply_capabilities_to_blueprint(blueprint: Dict[str, Any], capabilities: Opt
 
 
 class SheetTracker:
-    """将实时遥测事件原地填入蓝图预留表格并追踪步骤匹配。"""
-
     def __init__(self, blueprint: Dict[str, Any], capabilities: Optional[Dict[str, Any]] = None):
         bp = apply_capabilities_to_blueprint(blueprint, capabilities)
         self.kind: str = str(bp.get("kind") or "generic")
         self.planned_steps: List[Dict[str, Any]] = list(bp.get("steps") or [])
         self.tables: List[Dict[str, Any]] = list(bp.get("tables") or [])
-        self._stage_hint: str = "before"  # 供 5-9/5-10/5-11/5-16/6-1/4-x 区分前后阶段
+        self._stage_hint: str = "before"
         self._round_idx: int = 0
-        self._combo_seen: Dict[str, int] = {}
-        self._offset_idx: int = 0
-        self._baud_hint: str = "base"
         self._read50_count: int = 0
+        self._baud_hint: str = "base"
+        self._mem: Dict[str, Any] = {}  # 各方案运行时跨事件对拍缓存
 
     def match_planned_key(self, raw_key: str, title: str) -> Optional[str]:
         for st in self.planned_steps:
@@ -1136,8 +1561,12 @@ class SheetTracker:
         cur = target.get("detail")
         if not isinstance(cur, dict) or "sections" not in cur:
             cur = {"sections": {}}
+        if "sections" in detail and isinstance(detail["sections"], dict):
+            cur["sections"].update(detail["sections"])
+            target["detail"] = cur
+            return
         kind = str(detail.get("kind") or "data")
-        sec_key = "config" if kind == "freeze_config" else ("record" if kind == "freeze_record" else kind)
+        sec_key = "config" if kind == "freeze_config" else ("record" if kind == "freeze_record" else f"{kind}:{detail.get('oad') or 'd'}")
         title_map = {"freeze_config": f"关联配置 ({detail.get('oad') or ''})", "freeze_record": f"实测冻结明细 ({detail.get('oad') or ''})"}
         sec = dict(detail)
         sec.setdefault("title", title_map.get(kind, f"详细数据 ({detail.get('oad') or 'DATA'})"))
@@ -1155,10 +1584,13 @@ class SheetTracker:
         create_if_missing: bool = False,
         detail: Optional[Dict[str, Any]] = None,
         preserve_status: bool = False,
+        subtitle: Optional[str] = None,
     ) -> None:
         tbl = self._find_table(tid)
         if tbl is None:
             return
+        if subtitle is not None:
+            tbl["subtitle"] = subtitle
         target = None
         for r in tbl["rows"]:
             if r["id"] == row_id:
@@ -1177,6 +1609,21 @@ class SheetTracker:
         self._merge_detail(target, detail)
         target["updated_seq"] = seq
 
+    def on_sheet_event(self, evt: Dict[str, Any], seq: int) -> None:
+        tid = str(evt.get("table") or "")
+        rid = str(evt.get("row_id") or "")
+        cells = evt.get("cells") if isinstance(evt.get("cells"), dict) else {}
+        if not tid or not rid:
+            return
+        self._update_row(
+            tid, rid, cells, seq,
+            status=str(evt.get("status") or "ok"),
+            create_if_missing=bool(evt.get("create")),
+            detail=evt.get("detail") if isinstance(evt.get("detail"), dict) else None,
+            preserve_status=bool(evt.get("preserve_status")),
+            subtitle=evt.get("subtitle"),
+        )
+
     def on_step(self, title: str, detail: str, status: str, seq: int) -> None:
         st = "fail" if status == "fail" else ("running" if status == "running" else "ok")
         if "后" in title and any(k in title for k in ("拉闸", "合闸", "误动作", "异常电流", "清零")):
@@ -1186,7 +1633,23 @@ class SheetTracker:
         elif "发送" in title and any(k in title for k in ("拉闸", "合闸", "清零")):
             self._stage_hint = "action"
 
-        if self.kind == "3_2":
+        if self.kind == "1_1":
+            if "组合有功" in title:
+                self._stage_hint = "0000"
+            elif "组合无功1" in title:
+                self._stage_hint = "0030"
+            elif "组合无功2" in title:
+                self._stage_hint = "0040"
+        elif self.kind == "1_3" and "冻结精度采集:" in title:
+            name = title.split(":", 1)[1].strip()
+            for r in self._find_table("freezes")["rows"]:
+                if r["cells"].get("name") == name:
+                    if st == "running":
+                        self._update_row("freezes", r["id"], {"result": detail or "采集中"}, seq, "running")
+                    elif not r["cells"].get("result"):
+                        self._update_row("freezes", r["id"], {"result": detail or "完成"}, seq, st)
+                    break
+        elif self.kind == "3_2":
             mapping = {
                 "读取初始费率配置与写保护探测": "init_cfg",
                 "配置备用套并测试异常输入": "backup_cfg",
@@ -1204,111 +1667,108 @@ class SheetTracker:
             if m:
                 self._round_idx = int(m.group(1))
                 self._stage_hint = f"t{self._round_idx}"
-                if detail:
-                    self._update_row("triggers", self._stage_hint, {"dar": detail}, seq, st)
             elif "触发前" in title:
                 self._stage_hint = "before"
         elif self.kind == "4_2":
             m = re.search(r"(\d+)min", title)
             if m:
                 self._stage_hint = m.group(1)
-                self._update_row("periods", m.group(1), {"detail": detail or ("完成" if st == "ok" else "采集中")}, seq, st)
+                self._mem["4_2_restoring"] = False
+                if st == "running":
+                    self._update_row("periods", m.group(1), {"match": detail or "采集中"}, seq, "running")
         elif self.kind == "4_3":
             m = re.search(r"\((\d+)/2\)", title)
             if m:
                 self._stage_hint = f"h{m.group(1)}"
-                self._update_row("hours", self._stage_hint, {"target": detail if "20" in detail else None, "detail": detail or ("完成" if st == "ok" else "采集中")}, seq, st)
+                if "20" in detail:
+                    self._update_row("hours", self._stage_hint, {"target": detail}, seq, "running")
             elif "容量边界" in title and "后" in title:
-                self._stage_hint = "cap"
-                self._update_row("hours", "cap", {"detail": detail or ("完成" if st == "ok" else "探读中")}, seq, st)
+                self._stage_hint = "cap_after"
             elif "触发前" in title:
                 self._stage_hint = "before"
-                self._update_row("hours", "before", {"detail": detail or ("完成" if st == "ok" else "读取中")}, seq, st)
         elif self.kind == "4_4":
             for scn in ("普通跨日", "跨月", "跨年"):
                 if scn in title:
                     self._stage_hint = scn
-                    self._update_row("days", scn, {"summary": "跨界完成" if st == "ok" else (detail or "进行中")}, seq, st)
+                    if st == "running":
+                        self._update_row("days", scn, {"summary": detail or "跨界中"}, seq, "running")
         elif self.kind == "4_5":
-            m = re.search(r"第\s*(\d+)/", title)
+            m = re.search(r"第\s*(\d+)/", f"{title} {detail}")
             if m:
                 self._round_idx = int(m.group(1))
             if "年时区切换冻结" in title:
                 rid = f"zone_r{max(1, self._round_idx)}"
                 self._stage_hint = rid
-                self._update_row("switches", rid, {"kind": f"第 {max(1, self._round_idx)} 轮年时区切换", "oad": "50080200", "stamp": detail if "20" in detail else None}, seq, st, create_if_missing=True)
+                self._update_row("switches", rid, {"kind": f"第 {max(1, self._round_idx)} 轮年时区切换", "oad": "50080200"}, seq, st, create_if_missing=True, preserve_status=st != "running")
             elif "日时段切换冻结" in title:
                 rid = f"period_r{max(1, self._round_idx)}"
                 self._stage_hint = rid
-                self._update_row("switches", rid, {"kind": f"第 {max(1, self._round_idx)} 轮日时段切换", "oad": "50090200", "stamp": detail if "20" in detail else None}, seq, st, create_if_missing=True)
+                self._update_row("switches", rid, {"kind": f"第 {max(1, self._round_idx)} 轮日时段切换", "oad": "50090200"}, seq, st, create_if_missing=True, preserve_status=st != "running")
         elif self.kind == "4_6":
             if "参数探测" in title:
                 self._stage_hint = "param_probe"
-                self._update_row("settlements", "param_probe", {"summary": detail or "完成"}, seq, st)
             elif "28日13时" in title:
                 self._stage_hint = "h1"
-                self._update_row("settlements", "h1", {"summary": detail or "采集中"}, seq, st)
             elif "1日23时" in title:
                 self._stage_hint = "h2"
-                self._update_row("settlements", "h2", {"summary": detail or "采集中"}, seq, st)
             elif "断电" in title:
                 self._stage_hint = "poweroff"
-                self._update_row("settlements", "poweroff", {"summary": detail or "等待断电"}, seq, st)
             elif "补冻" in title:
                 self._stage_hint = "poweron"
-                self._update_row("settlements", "poweron", {"summary": detail or "采集中"}, seq, st)
         elif self.kind == "4_7":
             if "指定日期一次" in title:
                 self._stage_hint = "single"
-                self._update_row("ladder", "single", {"target": detail.replace("目标 ", "") if "目标 " in detail else None, "detail": detail or "采集中"}, seq, st)
+                self._mem["4_7_restoring"] = False
+                if "目标 " in detail:
+                    self._update_row("ladder", "single", {"target": detail.replace("目标 ", "")}, seq, "running")
             elif "每月固定日期" in title:
                 self._stage_hint = "monthly"
-                self._update_row("ladder", "monthly", {"target": detail.replace("目标 ", "") if "目标 " in detail else None, "detail": detail or "采集中"}, seq, st)
+                self._mem["4_7_restoring"] = False
+                if "目标 " in detail:
+                    self._update_row("ladder", "monthly", {"target": detail.replace("目标 ", "")}, seq, "running")
             elif "基准" in title:
                 self._stage_hint = "base"
-                self._update_row("ladder", "base", {"detail": detail or "读取中"}, seq, st)
         elif self.kind == "4_8":
-            m = re.search(r"\((\d+)/", title)
+            m = re.search(r"\((\d+)/", f"{title} {detail}")
             if m:
                 idx = int(m.group(1))
                 rid = f"r{idx}"
                 self._stage_hint = rid
-                self._update_row("months", rid, {"round": f"第 {idx} 轮跨月", "target": detail if "20" in detail else None}, seq, st, create_if_missing=True)
+                self._update_row("months", rid, {"round": f"第 {idx} 轮跨月", "target": detail if "20" in detail else None}, seq, st, create_if_missing=True, preserve_status=st != "running")
             elif "基线" in title or "历史记录" in title:
                 self._stage_hint = "base"
         elif self.kind == "5_11" and "等待" in title:
-            self._update_row("mal", "wait", {"val": "等待外部触发", "extra": detail or "30s"}, seq, st)
+            self._update_row("mal", "wait", {"relay": f"等待外部触发 ({detail or '30s'})"}, seq, st)
         elif self.kind == "5_16" and "等待" in title:
-            self._update_row("neutral", "wait", {"cur": "等待外部触发", "extra": detail or "30s"}, seq, st)
+            self._update_row("events", "wait", {"times": f"等待外部触发 ({detail or '30s'})"}, seq, st)
         elif self.kind == "6_2" and "执行事件清零场景:" in title:
             scn = title.split(":", 1)[1].strip()
-            rid = "s1" if "普通事件" in scn else ("s2" if "总清" in scn and "厂外" not in scn else scn)
-            self._update_row("stages", rid, {"scene": scn, "dar": detail if "DAR" in detail else None, "detail": detail if "DAR" not in detail else "已完成"}, seq, st, create_if_missing=True)
+            self._stage_hint = scn
+            self._update_row("stages", scn, {"scene": scn, "dar": detail if "DAR" in detail else None}, seq, st, create_if_missing=True)
         elif self.kind == "7_2":
-            m = re.search(r"第\s*(\d+)/", title)
+            m = re.search(r"第\s*(\d+)/", f"{title} {detail}")  # 同时搜索 title 与 detail
             if m:
                 self._round_idx = int(m.group(1))
                 rid = f"r{self._round_idx}"
-                self._update_row("rounds", rid, {"round": f"第 {self._round_idx} 轮"}, seq, st, create_if_missing=True)
+                self._update_row("rounds", rid, {"round": f"第 {self._round_idx} 轮"}, seq, "running", create_if_missing=True, preserve_status=st != "running")
         elif self.kind == "7_3":
-            m = re.search(r"(\d{4,5})bps", detail or title)
-            if m:
-                self._baud_hint = m.group(1)
-                self._update_row("bauds", self._baud_hint, {"cfg": "切换中" if st == "running" else "已完成"}, seq, st)
+            if "恢复 RS485" in title:  # 先判恢复，避免被 9600bps 正则误抢
+                self._baud_hint = "restore"
+                self._update_row("bauds", "restore", {"dcb": detail or "恢复中"}, seq, st)
             elif "反接通信" in title:
                 self._baud_hint = "reverse"
-                self._update_row("bauds", "reverse", {"cfg": "反接采集"}, seq, st)
+                self._update_row("bauds", "reverse", {"dcb": "反接采集中"}, seq, st)
             elif "基准" in title:
                 self._baud_hint = "base"
-                self._update_row("bauds", "base", {"cfg": detail or "基准采集"}, seq, st)
-        elif self.kind == "7_4" and "主动上报" in title:
-            self._update_row("mods", "reports", {"list": detail or "监听中"}, seq, st)
-        elif self.kind == "1_3" and "冻结精度采集:" in title:
-            name = title.split(":", 1)[1].strip()
-            for r in self._find_table("freezes")["rows"]:
-                if r["cells"].get("name") == name:
-                    self._update_row("freezes", r["id"], {"result": detail or ("采集中" if st == "running" else "完成")}, seq, st)
-                    break
+            else:
+                m = re.search(r"(\d{4,5})bps", f"{detail} {title}")
+                if m:
+                    self._baud_hint = m.group(1)
+                    if st == "running":
+                        self._update_row("bauds", self._baud_hint, {"dcb": "切换中"}, seq, "running")
+        elif self.kind == "7_4":
+            if "主动上报" in title:
+                self._update_row("reports", "watch", {"ev": detail or ("监听完成" if st == "ok" else "监听中")}, seq, st)
 
     def on_data_row(self, row: Any, seq: int) -> None:
         oad = str(getattr(row, "oad", "") or "").upper()
@@ -1319,277 +1779,670 @@ class SheetTracker:
         clock = str(getattr(row, "clock", "") or "")
         style = str(getattr(row, "style", "") or "")
         detail = getattr(row, "detail", None)
+        meta = getattr(row, "meta", None) or {}
         st = "fail" if "red" in style else ("warn" if "yellow" in style else "ok")
         oad_base = oad.split("#", 1)[0]
         attr_hex = oad_base[4:6] if len(oad_base) >= 6 else ""
+        svc = str(meta.get("service") or "")
+        op = str(meta.get("op") or "")
 
         if self.kind == "generic":
-            self._update_row(
-                "generic",
-                f"g{seq}_{len(self._find_table('generic')['rows'])}",
-                {"clock": clock, "chip": chip, "oad": oad, "label": label, "val": val, "extra": extra},
-                seq,
-                st,
-                create_if_missing=True,
-                detail=detail,
-            )
+            self._update_row("generic", f"g{seq}_{len(self._find_table('generic')['rows'])}", {"clock": clock, "chip": chip, "oad": oad, "label": label, "val": val, "extra": extra}, seq, st, create_if_missing=True, detail=detail)
             return
 
         if self.kind == "read_energy_50" and oad.startswith("0010"):
             self._read50_count += 1
-            rid = f"r{self._read50_count}"
-            self._update_row("samples", rid, {"idx": f"第 {self._read50_count} 次", "clock": clock, "oad": oad, "val": val, "extra": extra}, seq, st, create_if_missing=True, detail=detail)
+            self._update_row("samples", f"r{self._read50_count}", {"idx": f"#{self._read50_count}", "clock": clock, "chip": chip, "oad": oad, "val": val, "extra": extra}, seq, st, create_if_missing=True, detail=detail)
             return
 
         if self.kind == "1_1":
-            oi = oad[:4]
-            if oi in ("0000", "0030", "0040"):
-                cnt = self._combo_seen.get(oi, 0) + 1
-                self._combo_seen[oi] = cnt
-                col = "val1" if cnt <= 2 else "val2"
-                self._update_row("combo", oi, {col: val}, seq, st, detail=detail)
-            elif oad in ("41120200", "41130200", "41140200"):
-                mp = {"41120200": "0000", "41130200": "0030", "41140200": "0040"}
-                self._update_row("combo", mp[oad], {"status": val}, seq, st, detail=detail)
-            elif self._find_row("base", oi) is not None:
-                self._update_row("base", oi, {"val": val, "raw": extra}, seq, st, detail=detail)
+            self._route_1_1(oad_base, attr_hex, val, extra, style, st, svc, op, meta, detail, seq)
             return
-
         if self.kind == "1_2":
-            oi = oad[:4]
-            if self._find_row("mirror", oi) is not None:
-                if "计量" in chip:
-                    col = "meter6" if attr_hex in ("08", "28") else "meter"
-                else:
-                    col = "manage"
-                self._update_row("mirror", oi, {col: val}, seq, st, detail=detail)
-            elif oad.startswith("5002") and "#" in oad:
-                seq_s = oad.split("#", 1)[1]
-                self._update_row("freeze_chips", "计量芯" if "计量" in chip else "管理芯", {"seq": seq_s, "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, detail=detail)
+            self._route_1_2(oad, oad_base, attr_hex, chip, label, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "1_3":
-            oi = oad[:4]
-            if self._find_row("digits", oi) is not None and "管=" in val:
-                parts = val.split("/")
-                m1 = parts[0].replace("管=", "").strip() if parts else val
-                m2 = parts[1].replace("计=", "").strip() if len(parts) > 1 else ""
-                self._update_row("digits", oi, {"manage": m1, "meter": m2, "diff": extra.replace("差=", "")}, seq, st, detail=detail)
-            elif oad.startswith("50") and len(oad_base) >= 6:
-                code = oad_base[:4]
-                if self._find_row("freezes", code) is not None:
-                    if attr_hex == "03":  # 50xx0300 只填关联配置列，不提前判定合格
-                        self._update_row("freezes", code, {"cfg": val}, seq, st, detail=detail, preserve_status=True)
-                    elif attr_hex == "02" or "#" in oad:
-                        stamp_s = label.replace("时标 ", "") if "时标 " in label else None
-                        self._update_row("freezes", code, {"stamp": stamp_s, "result": val}, seq, st, detail=detail)
+            self._route_1_3(oad, oad_base, attr_hex, label, val, extra, st, svc, meta, detail, seq)
             return
-
-        if self.kind == "2_1" and oad == "40000200":
-            tbl = self._find_table("offsets")
-            if tbl and "校时前" in label:
-                if self._offset_idx < len(tbl["rows"]):
-                    rid = tbl["rows"][self._offset_idx]["id"]
-                    self._update_row("offsets", rid, {"before": val, "status": "校时中"}, seq, "running", detail=detail)
-            elif tbl and "校时后" in label:
-                if self._offset_idx < len(tbl["rows"]):
-                    rid = tbl["rows"][self._offset_idx]["id"]
-                    self._update_row("offsets", rid, {"after": val, "status": "已采集"}, seq, st, detail=detail)
-                    self._offset_idx += 1
-            return
-
-        if self.kind == "3_1" and oad.startswith("001004"):
-            r = self._find_row("slots", oad)
-            if r is not None:
-                if not r["cells"].get("start"):
-                    self._update_row("slots", oad, {"start": val, "clock": clock}, seq, "running", detail=detail)
+        if self.kind == "2_1":
+            if svc == "collect_clock_change":
+                off = meta.get("offset")
+                rid = f"{off:+d}" if isinstance(off, int) else str(off)
+                diffs = meta.get("diffs") or []
+                if isinstance(off, int) and abs(off) <= 1:
+                    beh = "保持稳态 (≤1s)" if diffs and max(abs(x) for x in diffs) <= 1.5 else "异常漂移"
                 else:
-                    self._update_row("slots", oad, {"end": val, "clock": clock}, seq, st, detail=detail)
+                    beh = "已跟随收敛 (≤1s)" if meta.get("ok") else "未收敛 (>1s)"
+                self._update_row("offsets", rid, {
+                    "align": str(meta.get("align_clock") or "-"),
+                    "target": str(meta.get("target") or "-"),
+                    "dar": f"DAR={meta['dar']}" if meta.get("dar") is not None else "OK",
+                    "d0": str(meta.get("first_diff") or "-"),
+                    "dn": str(meta.get("last_diff") or "-"),
+                    "dmax": str(meta.get("max_abs_diff") or "-"),
+                    "behavior": beh,
+                }, seq, st, detail=detail)
             return
-
-        if self.kind == "3_2" and oad == "40000200":
-            tbl = self._find_table("phases")
-            if tbl:
-                for r in tbl["rows"]:
-                    if r["status"] == "running":
-                        self._update_row("phases", r["id"], {"clock": val}, seq, "running", detail=detail)
-                        break
+        if self.kind == "3_1":
+            if oad_base in ("400C0204", "400C0203"):
+                if op == "write":
+                    self._update_row("cfg", oad_base, {"dar": val}, seq, st, detail=detail)
+                else:
+                    self._update_row("cfg", oad_base, {"rb": val}, seq, st, detail=detail)
+            elif oad_base.startswith("4017"):
+                self._update_row("cfg", "4017", {"dar": val if op == "write" else None, "rb": val if op != "write" else None}, seq, st, detail=detail)
+            elif svc == "activate_day_tables" or oad_base == "40090200":
+                self._update_row("cfg", "40090200", {"dar": f"DAR={meta.get('dar')}" if meta.get("dar") is not None else "OK", "rb": val}, seq, st, detail=detail)
             return
-
+        if self.kind == "3_2":
+            if oad_base == "40000200":
+                tbl = self._find_table("phases")
+                if tbl:
+                    for r in tbl["rows"]:
+                        if r["status"] == "running":
+                            self._update_row("phases", r["id"], {"clock": val}, seq, "running")
+                            break
+            elif oad_base == "40140200" or oad_base.startswith("401602"):
+                if op == "write":
+                    self._update_row("ro_protect", oad_base, {"dar": val, "unchanged": "待回读"}, seq, "ok" if meta.get("dar") not in (0, None) else "fail", detail=detail)
+            return
         if self.kind == "4_1":
-            rid = self._stage_hint if self._find_row("triggers", self._stage_hint) else "before"
-            if oad.startswith("5000") and "#" in oad:
-                self._update_row("triggers", rid, {"seq": oad.split("#", 1)[1], "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, detail=detail)
-            elif oad_base == "50000100" or ("5000" in oad and "动作" in label):
-                self._update_row("triggers", rid, {"dar": val}, seq, st, detail=detail)
+            self._route_4_1(oad, oad_base, label, val, st, svc, op, meta, detail, seq)
             return
-
         if self.kind == "4_2":
-            if self._find_row("periods", self._stage_hint):
-                if oad_base.startswith("500203"):
-                    is_boundary = self._stage_hint in ("0", "61")
-                    self._update_row("periods", self._stage_hint, {"cfg": val}, seq, st if is_boundary else "running", detail=detail, preserve_status=not is_boundary and self._find_row("periods", self._stage_hint)["status"] == "ok")
-                elif oad.startswith("5002") and "#" in oad:
-                    self._update_row("periods", self._stage_hint, {"stamp": label.replace("时标 ", "") if "时标 " in label else None, "detail": val}, seq, st, detail=detail)
-                elif "跨点" in label:
-                    self._update_row("periods", self._stage_hint, {"stamp": label.replace("跨点 ", ""), "detail": val}, seq, st, detail=detail)
+            self._route_4_2(oad, oad_base, label, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "4_3":
-            if self._find_row("hours", self._stage_hint):
-                if "跨点" in label:
-                    self._update_row("hours", self._stage_hint, {"target": label.replace("跨点 ", ""), "clock": val}, seq, st, detail=detail)
-                elif oad.startswith("5003") and (attr_hex == "02" or "#" in oad):
-                    self._update_row("hours", self._stage_hint, {"detail": val}, seq, st, detail=detail)
+            self._route_4_3(oad, oad_base, label, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "4_4":
-            rid = self._stage_hint if self._find_row("days", self._stage_hint) else "before"
-            if oad.startswith("5004") and "#" in oad:
-                self._update_row("days", rid, {"seq": oad.split("#", 1)[1], "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, detail=detail)
+            self._route_4_4(oad, oad_base, label, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "4_5":
-            if oad.startswith("5008") and "#" in oad:
-                rid = self._stage_hint if self._stage_hint.startswith("zone_") else "zone_base"
-                self._update_row("switches", rid, {"seq": oad.split("#", 1)[1], "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, create_if_missing=True, detail=detail)
-            elif oad.startswith("5009") and "#" in oad:
-                rid = self._stage_hint if self._stage_hint.startswith("period_") else "period_base"
-                self._update_row("switches", rid, {"seq": oad.split("#", 1)[1], "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, create_if_missing=True, detail=detail)
+            self._route_4_5(oad, oad_base, label, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "4_6":
-            rid = self._stage_hint if self._find_row("settlements", self._stage_hint) else "param_probe"
-            if oad.startswith("5005") and "#" in oad:
-                self._update_row("settlements", rid, {"seq": oad.split("#", 1)[1], "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, detail=detail)
-            elif oad == "41160200":
-                self._update_row("settlements", rid, {"summary": f"结算日 {val}"}, seq, st, detail=detail)
+            self._route_4_6(oad, oad_base, label, val, st, svc, op, meta, detail, seq)
             return
-
         if self.kind == "4_7":
-            rid = self._stage_hint if self._find_row("ladder", self._stage_hint) else "base"
-            if oad_base.startswith("501103"):
-                self._update_row("ladder", "base", {"detail": f"关联配置: {val}"}, seq, st, detail=detail, preserve_status=True)
-            elif oad_base.startswith("401A") or (oad.startswith("5011") and (attr_hex == "02" or "#" in oad)) or "跨点" in label:
-                self._update_row("ladder", rid, {"detail": f"{label}: {val}"}, seq, st, detail=detail)
+            self._route_4_7(oad, oad_base, label, val, st, svc, op, meta, detail, seq)
             return
-
         if self.kind == "4_8":
-            rid = self._stage_hint if self._find_row("months", self._stage_hint) else "base"
-            if oad.startswith("5006") and "#" in oad:
-                self._update_row("months", rid, {"seq": oad.split("#", 1)[1], "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, detail=detail)
+            self._route_4_8(oad, oad_base, label, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "5_1":
-            if oad.startswith("2001"):
-                self._update_row("overview", "cur", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif oad == "30050400" or "次数" in label:
-                self._update_row("overview", "cnt", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif oad.startswith("300506") or "配置" in label:
-                self._update_row("overview", "cfg", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif oad_base.startswith("300502") or "#" in oad:
-                self._update_row("overview", "recs", {"val": val, "extra": extra}, seq, st, detail=detail)
+            self._route_5_1(oad_base, val, extra, st, svc, meta, detail, seq)
             return
-
         if self.kind in ("5_9", "5_10"):
-            rid = self._stage_hint if self._stage_hint in ("before", "action", "after") else "before"
-            if oad.startswith("2000"):
-                self._update_row("relay", rid, {"volt": val}, seq, st, detail=detail)
-            elif oad.startswith("301F"):
-                self._update_row("relay", rid, {"e_off": val}, seq, st, detail=detail)
-            elif oad.startswith("3020"):
-                self._update_row("relay", rid, {"e_on": val}, seq, st, detail=detail)
-            elif oad.startswith("302B"):
-                self._update_row("relay", rid, {"e_mal": val}, seq, st, detail=detail)
-            elif oad.startswith("8000"):
-                self._update_row("relay", "action", {"dar": val}, seq, st, detail=detail)
+            self._route_5_9_10(oad_base, val, st, svc, op, meta, detail, seq)
             return
-
-        if self.kind == "5_11" and oad.startswith("302B"):
-            rid = "after" if self._stage_hint == "after" else "before"
-            self._update_row("mal", rid, {"val": val, "extra": extra}, seq, st, detail=detail)
+        if self.kind == "5_11":
+            self._route_5_11(oad_base, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "5_16":
-            rid = "after" if self._stage_hint == "after" else "before"
-            if oad.startswith("2001"):
-                self._update_row("neutral", rid, {"cur": val, "extra": extra}, seq, st, detail=detail)
-            elif oad.startswith("3040"):
-                self._update_row("neutral", rid, {"ev": val, "extra": extra}, seq, st, detail=detail)
+            self._route_5_16(oad_base, val, st, svc, meta, detail, seq)
             return
-
         if self.kind == "6_1":
-            rid = "after" if self._stage_hint == "after" else ("cmd" if self._stage_hint == "action" else "before")
-            if oad == "ENERGY":
-                self._update_row("clear", rid, {"energy": val}, seq, st, detail=detail)
-            elif oad == "EVENTS":
-                self._update_row("clear", rid, {"events": val}, seq, st, detail=detail)
-            elif oad == "FREEZES":
-                self._update_row("clear", rid, {"freezes": val}, seq, st, detail=detail)
-            elif oad == "43000300":
-                self._update_row("clear", "cmd", {"result": val}, seq, st, detail=detail)
+            self._route_6_1(oad_base, val, extra, st, svc, op, meta, detail, seq)
             return
-
+        if self.kind == "6_2":
+            if svc == "event_snapshot":
+                self._mem["6_2_snap_cnt"] = self._mem.get("6_2_snap_cnt", 0) + 1
+                self._update_row("stages", "base", {"target_chg": f"已采 {self._mem['6_2_snap_cnt']} 类事件"}, seq, "ok", detail=detail)
+            return
         if self.kind == "7_1":
-            if self._find_row("ctrl", oad) is not None:
-                self._update_row("ctrl", oad, {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif label == "蓝牙广播扫描":
-                self._update_row("ble", "scan", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif label == "BLE首次通信":
-                self._update_row("ble", "first_connection", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif label == "BLE重连通信":
-                self._update_row("ble", "reconnection", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif label == "BLE空闲观察":
-                self._update_row("ble", "idle", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif label == "关闭蓝牙验证":
-                self._update_row("ble", "disable", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif label == "开启蓝牙验证":
-                self._update_row("ble", "enable", {"val": val, "extra": extra}, seq, st, detail=detail)
-            elif label == "蓝牙检定脉冲":
-                self._update_row("ble", "pulse", {"val": val, "extra": extra}, seq, st, detail=detail)
+            self._route_7_1(oad_base, chip, label, val, extra, st, svc, meta, detail, seq)
             return
-
         if self.kind == "7_2":
             rid = f"r{max(1, self._round_idx)}"
-            if oad == "F2090200":
-                self._update_row("rounds", rid, {"ports": val}, seq, st, create_if_missing=True, detail=detail)
-            elif oad.startswith("F209"):
-                self._update_row("rounds", rid, {"cfg": val}, seq, st, create_if_missing=True, detail=detail)
-            elif oad == "40000200":
-                self._update_row("rounds", rid, {"clock": val}, seq, st, create_if_missing=True, detail=detail)
-            elif oad.startswith("0010"):
-                self._update_row("rounds", rid, {"energy": val}, seq, st, create_if_missing=True, detail=detail)
+            if oad_base == "F2090200":
+                self._update_row("rounds", rid, {"ts": clock, "ports": val}, seq, st, create_if_missing=True, detail=detail)
+            elif oad_base.startswith("F20902"):
+                self._update_row("rounds", rid, {"ts": clock, "cfg": val}, seq, st, create_if_missing=True, detail=detail)
+            elif oad_base == "40000200":
+                self._update_row("rounds", rid, {"ts": clock, "clock": val}, seq, st, create_if_missing=True, detail=detail)
+            elif oad_base.startswith("0010"):
+                self._update_row("rounds", rid, {"ts": clock, "energy": val}, seq, st, create_if_missing=True, detail=detail)
             return
-
         if self.kind == "7_3":
-            rid = self._baud_hint if self._find_row("bauds", self._baud_hint) else "base"
-            if oad.startswith("F201"):
-                self._update_row("bauds", rid, {"cfg": val}, seq, st, detail=detail)
-            elif oad == "40000200":
-                self._update_row("bauds", rid, {"clock": val}, seq, st, detail=detail)
-            elif oad.startswith(("2001", "0010")):
-                self._update_row("bauds", rid, {"detail": f"{label}={val}"}, seq, st, detail=detail)
+            self._route_7_3(oad_base, val, st, op, meta, detail, seq)
+            return
+        if self.kind == "7_4":
+            self._route_7_4(oad_base, chip, val, st, op, meta, detail, seq)
             return
 
-        if self.kind == "7_4":
-            rid = "logic_1" if "计量" in chip else "logic_0"
-            if oad == "40310200":
-                self._update_row("mods", rid, {"list": val}, seq, st, detail=detail)
-            elif oad in ("40310300", "43000300"):
-                self._update_row("mods", rid, {"ver": val}, seq, st, detail=detail)
-            elif oad == "44000200":
-                self._update_row("mods", rid, {"perm": val}, seq, st, detail=detail)
+    def _route_1_1(self, oad: str, attr: str, val: str, extra: str, style: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        oi = oad[:4]
+        if svc == "snapshot" and oad in ("41120200", "41130200", "41140200"):
+            self._update_row("restore", oad, {"orig": val}, seq, "running", preserve_status=True)
             return
+        if svc == "restore_state":
+            for it in meta.get("items") or []:
+                if isinstance(it, dict) and str(it.get("oad") or "") in ("41120200", "41130200", "41140200"):
+                    ro = str(it["oad"])
+                    eq = it.get("readback_equal")
+                    self._update_row("restore", ro, {"after": str(it.get("readback") or "已回读"), "eq": "一致" if eq is True else "不一致"}, seq, "ok" if eq is True else "fail", detail=detail)
+            return
+        if oad in ("41120200", "41130200", "41140200"):
+            mp = {"41120200": "0000", "41130200": "0030", "41140200": "0040"}
+            c_oi = mp[oad]
+            if op == "write":
+                cnt = self._mem.get(f"1_1_w_{c_oi}", 0) + 1
+                self._mem[f"1_1_w_{c_oi}"] = cnt
+                rid = f"{c_oi}_m{1 if cnt == 1 else 2}"
+                self._mem[f"1_1_cur_{c_oi}"] = rid
+                self._update_row("combo", rid, {"dar": val}, seq, "running" if st == "ok" else "fail", detail=detail)
+            elif op == "read":
+                rid = self._mem.get(f"1_1_cur_{c_oi}", f"{c_oi}_m1")
+                self._update_row("combo", rid, {"rb": val}, seq, "running", detail=detail, preserve_status=True)
+            return
+        if svc == "read_values":
+            if attr == "04" and oi in ("0000", "0030", "0040"):
+                rid = self._mem.get(f"1_1_cur_{oi}", f"{oi}_m1")
+                src_map = self._mem.setdefault("1_1_src", {})
+                theory = self._calc_1_1_theory(rid, src_map)
+                act_d = _to_dec(meta.get("value"))
+                diff_s = f"{(act_d - theory):+.4f}" if (act_d is not None and theory is not None) else "-"
+                ok_d = (act_d is not None and theory is not None and abs(act_d - theory) <= Decimal("0.0002")) or theory is None
+                src_keys = ("0010", "0020") if oi == "0000" else ("0050", "0060", "0070", "0080")
+                src_txt = " · ".join(f"{k}={src_map[k]}" for k in src_keys if k in src_map)
+                self._update_row("combo", rid, {
+                    "sources": src_txt or "-",
+                    "theory": f"{theory:.4f}" if theory is not None else "-",
+                    "actual": val,
+                    "diff": diff_s,
+                }, seq, "ok" if ok_d else "fail", detail=detail)
+            elif self._find_row("base", oi) is not None:
+                if attr == "04":
+                    d_v = _to_dec(meta.get("value"))
+                    if d_v is not None:
+                        self._mem.setdefault("1_1_src", {})[oi] = d_v
+                    self._update_row("base", oi, {"val": val, "raw": extra}, seq, st, detail=detail)
+                elif attr == "06":
+                    self._update_row("base", oi, {"tail": val}, seq, st, detail=detail, preserve_status=True)
+
+    @staticmethod
+    def _calc_1_1_theory(rid: str, src: Dict[str, Decimal]) -> Optional[Decimal]:
+        if rid == "0000_m1" and "0010" in src and "0020" in src:
+            return src["0010"] + src["0020"]
+        if rid == "0000_m2" and "0010" in src and "0020" in src:
+            return src["0010"] - src["0020"]
+        if rid in ("0030_m1", "0040_m1") and all(k in src for k in ("0050", "0060", "0070", "0080")):
+            return src["0050"] + src["0060"] + src["0070"] + src["0080"]
+        if rid in ("0030_m2", "0040_m2") and all(k in src for k in ("0050", "0060", "0070", "0080")):
+            return src["0050"] - src["0060"] + src["0070"] - src["0080"]
+        return None
+
+    def _route_1_2(self, oad: str, oad_base: str, attr: str, chip: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        oi = oad_base[:4]
+        is_meter = "计量" in chip or meta.get("logic") == 1
+        if self._find_row("mirror", oi) is not None and svc == "read_values":
+            rec = self._mem.setdefault("1_2_en", {}).setdefault(oi, {})
+            d_v = _to_dec(meta.get("value"))
+            updates: Dict[str, Any] = {}
+            if is_meter:
+                if attr in ("08", "28"):
+                    updates["meter6"] = val
+                    rec["meter6"] = d_v
+                elif attr == "04":
+                    updates["meter4"] = val
+                    rec["meter4"] = d_v
+            else:
+                if attr == "04":
+                    updates["manage4"] = val
+                    rec["manage4"] = d_v
+                elif attr == "06":
+                    updates["tail"] = val
+                    rec["tail"] = d_v
+            if rec.get("manage4") is not None and rec.get("tail") is not None:
+                c6 = rec["manage4"] + rec["tail"]
+                rec["manage6"] = c6
+                updates["manage6"] = f"{c6:.6f}"
+            if rec.get("manage4") is not None and rec.get("meter4") is not None:
+                updates["diff4"] = f"{(rec['manage4'] - rec['meter4']):+.4f}"
+            if rec.get("manage6") is not None and rec.get("meter6") is not None:
+                d6 = rec["manage6"] - rec["meter6"]
+                updates["diff6"] = f"{d6:+.6f}"
+                st = "ok" if abs(d6) <= Decimal("0.000010") else "warn"
+            self._update_row("mirror", oi, updates, seq, st, detail=detail)
+        elif oad_base == "50020300":
+            self._update_row("freeze_chips", "计量芯" if is_meter else "管理芯", {"cfg": val}, seq, "running", detail=detail, preserve_status=True)
+        elif oad.startswith("5002") and "#" in oad:
+            c_key = "计量芯" if is_meter else "管理芯"
+            self._update_row("freeze_chips", c_key, {"seq": oad.split("#", 1)[1], "stamp": label.replace("时标 ", ""), "summary": val}, seq, st, detail=detail)
+            vals = meta.get("values") if isinstance(meta.get("values"), dict) else {}
+            for k, v in vals.items():
+                k_oi = str(k)[:4]
+                if self._find_row("freeze_cmp", k_oi) is None:
+                    continue
+                vv = v.get("value") if isinstance(v, dict) else v
+                f_rec = self._mem.setdefault("1_2_frz", {}).setdefault(k_oi, {})
+                f_rec[c_key] = _to_dec(vv)
+                upd = {"meter" if is_meter else "manage": str(vv)}
+                r_st = "running"
+                if f_rec.get("管理芯") is not None and f_rec.get("计量芯") is not None:
+                    df = f_rec["管理芯"] - f_rec["计量芯"]
+                    upd["diff"] = f"{df:+.4f}"
+                    r_st = "ok" if abs(df) <= Decimal("0.0002") else "warn"
+                self._update_row("freeze_cmp", k_oi, upd, seq, r_st, detail=detail)
+
+    def _route_1_3(self, oad: str, oad_base: str, attr: str, label: str, val: str, extra: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if oad_base in ("41090200", "410A0200"):
+            self._mem[oad_base] = val
+            p_act = self._mem.get("41090200", "-")
+            p_rea = self._mem.get("410A0200", "-")
+            tbl = self._find_table("digits")
+            if tbl:
+                tbl["subtitle"] = f"有功脉冲常数(4109)={p_act} · 无功脉冲常数(410A)={p_rea}"
+            return
+        if svc == "read_energy_comparison":
+            slot = meta.get("slot")
+            oi = oad_base[:4]
+            if slot in (0, 1, None) and self._find_row("digits", oi) is not None:
+                self._update_row("digits", oi, {
+                    "e2": str(meta.get("energy_2") if meta.get("energy_2") is not None else "-"),
+                    "e4": str(meta.get("energy_4") if meta.get("energy_4") is not None else "-"),
+                    "tail": str(meta.get("tail_raw") if meta.get("tail_raw") is not None else "-"),
+                    "manage6": str(meta.get("composed_6") if meta.get("composed_6") is not None else "-"),
+                    "meter6": str(meta.get("meter_6") if meta.get("meter_6") is not None else "-"),
+                    "diff": str(meta.get("difference") if meta.get("difference") is not None else "-"),
+                }, seq, st, detail=detail)
+            return
+        if oad_base.startswith("50") and len(oad_base) >= 6:
+            code = oad_base[:4]
+            if self._find_row("freezes", code) is not None:
+                if attr == "03":
+                    self._update_row("freezes", code, {"cfg": val}, seq, st, detail=detail, preserve_status=True)
+                elif attr == "02" or "#" in oad:
+                    stamp_s = label.replace("时标 ", "") if "时标 " in label else None
+                    self._update_row("freezes", code, {"stamp": stamp_s, "result": val}, seq, st, detail=detail)
+
+    def _route_4_1(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        rid = self._stage_hint if self._find_row("triggers", self._stage_hint) else "before"
+        if op == "action" and oad_base.startswith("5000"):
+            self._update_row("triggers", rid, {"dar": val}, seq, "running" if st == "ok" else "fail", detail=detail)
+            return
+        if oad.startswith("5000") and "#" in oad:
+            pos = meta.get("position")
+            if pos is None:
+                c_key = f"4_1_p_{rid}"
+                pos = self._mem.get(c_key, 0) + 1
+                self._mem[c_key] = pos
+            if pos in (1, 2, 3, 4):
+                cell_v = "(空)" if meta.get("empty") else f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
+                upd = {f"p{pos}": cell_v}
+                if pos == 1 and not meta.get("empty"):
+                    upd["cmp"] = val
+                r_st = "ok" if (pos == 4 and meta.get("empty")) or (pos < 4 and not meta.get("empty")) else ("warn" if pos == 4 and not meta.get("empty") else st)
+                self._update_row("triggers", rid, upd, seq, r_st if pos == 4 else "running", detail=detail if pos == 1 else None, preserve_status=pos < 4 and self._find_row("triggers", rid)["status"] == "ok")
+
+    def _route_4_2(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if not self._find_row("periods", self._stage_hint):
+            return
+        is_abn = self._stage_hint in ("0", "61")
+        if svc in ("write_config", "set_minute_period"):
+            if is_abn and self._mem.get("4_2_restoring"):  # 不让异常探测后的恢复 15min 覆盖拒写 DAR
+                return
+            dar_v = meta.get("dar")
+            if is_abn:
+                self._mem["4_2_restoring"] = True
+                ok_abn = dar_v not in (0, None)
+                self._update_row("periods", self._stage_hint, {"cfg_dar": f"DAR={dar_v}" if dar_v is not None else "OK", "rb_period": str(meta.get("readback_text") or "-"), "match": "已拒写(合规)" if ok_abn else "异常受理!"}, seq, "ok" if ok_abn else "fail", detail=detail)
+            else:
+                self._update_row("periods", self._stage_hint, {"cfg_dar": f"DAR={dar_v}" if dar_v is not None else "OK", "rb_period": f"{self._stage_hint}min"}, seq, "running" if st == "ok" else "fail", detail=detail)
+        elif svc == "read_record_values" and oad.startswith("5002"):
+            c_key = f"4_2_c_{self._stage_hint}"
+            idx = self._mem.get(c_key, 0) + 1
+            self._mem[c_key] = idx
+            tag = f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
+            col = "c1" if idx == 1 else "c2"
+            upd = {col: tag}
+            if idx >= 2:
+                upd["gap"] = f"{self._stage_hint}min"
+            self._update_row("periods", self._stage_hint, upd, seq, "ok" if idx >= 2 else "running", detail=detail)
+            vals = meta.get("values") if isinstance(meta.get("values"), dict) else {}
+            cur_cache = self._mem.get("4_2_cur") or {}
+            for k, v in vals.items():
+                if self._find_row("items18", str(k)) is not None:
+                    fv = v.get("value") if isinstance(v, dict) else v
+                    cv = cur_cache.get(str(k))
+                    df_s = "-"
+                    ist = "ok"
+                    if _to_dec(fv) is not None and _to_dec(cv) is not None:
+                        df = _to_dec(fv) - _to_dec(cv)
+                        df_s = f"{df:+.4f}"
+                        ist = "ok" if abs(df) <= Decimal("0.01") else "warn"
+                    self._update_row("items18", str(k), {"cur": str(cv) if cv is not None else None, "frz": str(fv), "diff": df_s}, seq, ist)
+        elif svc == "read_values" and self._find_row("items18", oad_base) is not None:
+            self._mem.setdefault("4_2_cur", {})[oad_base] = meta.get("value")
+            self._update_row("items18", oad_base, {"cur": val}, seq, "running", preserve_status=True)
+
+    def _route_4_3(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if svc == "cross_time" and self._stage_hint in ("h1", "h2"):
+            self._update_row("hours", self._stage_hint, {"target": str(meta.get("boundary") or "-")}, seq, "running", detail=detail)
+        elif svc == "read_values" and oad_base in ("00100401", "00200401"):
+            self._mem.setdefault("4_3_cur", {})[oad_base] = val
+        elif svc in ("read_record_values", "read_record") and oad.startswith("5003"):
+            if self._stage_hint in ("before", "cap_after") and not meta.get("values"):
+                prefix = "before" if self._stage_hint == "before" else "after"
+                c_key = f"4_3_cap_{prefix}"
+                idx = self._mem.get(c_key, 0) + 1
+                self._mem[c_key] = idx
+                pos_k = "254" if idx == 1 else "255"
+                is_empty = bool(meta.get("empty"))
+                self._update_row("cap254", f"{prefix}_{pos_k}", {
+                    "state": "空记录" if is_empty else (f"DAR={meta['dar']}" if meta.get("dar") not in (0, None) else "有效记录"),
+                    "seq": "-" if is_empty else str(meta.get("seq", "-")),
+                    "stamp": "-" if is_empty else str(meta.get("stamp", "-")),
+                }, seq, "ok", detail=detail)
+            elif self._find_row("hours", self._stage_hint):
+                cur = self._mem.get("4_3_cur") or {}
+                vals = meta.get("values") if isinstance(meta.get("values"), dict) else {}
+                f_fwd = (vals.get("00100401") or {}).get("value") if isinstance(vals.get("00100401"), dict) else vals.get("00100401")
+                f_rev = (vals.get("00200401") or {}).get("value") if isinstance(vals.get("00200401"), dict) else vals.get("00200401")
+                self._update_row("hours", self._stage_hint, {
+                    "seq": str(meta.get("seq", "-")),
+                    "stamp": str(meta.get("stamp", "-")),
+                    "fwd": f"{cur.get('00100401', '-')} / {f_fwd if f_fwd is not None else '-'}",
+                    "rev": f"{cur.get('00200401', '-')} / {f_rev if f_rev is not None else '-'}",
+                }, seq, st, detail=detail)
+
+    def _route_4_4(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        rid = self._stage_hint if self._find_row("days", self._stage_hint) else "before"
+        if oad.startswith("5004") and "#" in oad:
+            q_stamp = meta.get("query_stamp")
+            pos = meta.get("position")
+            if q_stamp or (rid == "before" and pos == 1):  # 按时标实读为主记录，绝不被 pos2 覆盖
+                self._update_row("days", rid, {"seq": str(meta.get("seq", "-")), "stamp": str(meta.get("stamp", "-")), "summary": val}, seq, st, detail=detail)
+            elif pos == 1:
+                self._mem[f"4_4_p1_{rid}"] = meta.get("seq")
+                self._update_row("days", rid, {"pos_cmp": f"P1=#{meta.get('seq', '-')}"}, seq, st, preserve_status=True)
+            elif pos == 2:
+                p1 = self._mem.get(f"4_4_p1_{rid}")
+                p2 = meta.get("seq")
+                diff_s = f" (Δ={p1 - p2})" if isinstance(p1, int) and isinstance(p2, int) else ""
+                self._update_row("days", rid, {"pos_cmp": f"P1=#{p1} / P2=#{p2}{diff_s}"}, seq, st, preserve_status=True)
+
+    def _route_4_5(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if svc in ("activate_zone_table", "activate_day_tables"):
+            rid = self._stage_hint
+            if self._find_row("switches", rid):
+                self._update_row("switches", rid, {"dar": f"DAR={meta.get('dar')}" if meta.get("dar") is not None else "OK"}, seq, "running", detail=detail)
+            return
+        if oad.startswith(("5008", "5009")) and "#" in oad:
+            is_zone = oad.startswith("5008")
+            rid = self._stage_hint if (self._stage_hint.startswith("zone_") if is_zone else self._stage_hint.startswith("period_")) else ("zone_base" if is_zone else "period_base")
+            pos = meta.get("position")
+            if meta.get("query_stamp"):
+                self._update_row("switches", rid, {"summary": val}, seq, st, create_if_missing=True, detail=detail)
+            elif pos in (1, 2, 3):
+                cell_v = "(空)" if meta.get("empty") else f"#{meta.get('seq', '-')} {str(meta.get('stamp') or '-')[-8:]}"
+                upd = {f"p{pos}": cell_v}
+                if pos == 1 and not meta.get("empty"):
+                    upd["summary"] = val
+                r_st = "ok" if (pos == 3 and meta.get("empty")) or (pos < 3 and not meta.get("empty")) else "warn"
+                self._update_row("switches", rid, upd, seq, r_st if pos == 3 else "running", create_if_missing=True, detail=detail if pos == 1 else None, preserve_status=pos < 3 and (self._find_row("switches", rid) or {}).get("status") == "ok")
+
+    def _route_4_6(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if oad_base == "41160200" and self._stage_hint == "param_probe":
+            order = ("d1", "d28", "d29")
+            if op == "write":
+                idx = self._mem.get("4_6_pidx", 0)
+                if idx < len(order):
+                    prid = order[idx]
+                    self._mem["4_6_cur_p"] = prid
+                    self._mem["4_6_pidx"] = idx + 1
+                    ok_p = (meta.get("dar") not in (0, None)) if prid == "d29" else (meta.get("dar") in (0, None))
+                    self._update_row("param_probe", prid, {"dar": val}, seq, "ok" if ok_p else "fail", detail=detail)
+            elif op == "read":
+                prid = self._mem.get("4_6_cur_p")
+                if prid:
+                    self._update_row("param_probe", prid, {"rb": val}, seq, st, preserve_status=True, detail=detail)
+            return
+        if oad.startswith("5005") and "#" in oad:
+            pos = meta.get("position")
+            if self._stage_hint in ("h1", "h2"):
+                if meta.get("query_stamp") or pos == 1:
+                    self._update_row("settlements", self._stage_hint, {"seq": str(meta.get("seq", "-")), "stamp": str(meta.get("stamp", "-")), "summary": val}, seq, st, detail=detail)
+            elif self._stage_hint == "poweron" and isinstance(pos, int) and 1 <= pos <= 13:
+                is_empty = bool(meta.get("empty"))
+                ok_p = (not is_empty) if pos <= 12 else is_empty
+                self._update_row("backfill", f"p{pos}", {"seq": "-" if is_empty else str(meta.get("seq", "-")), "stamp": "-" if is_empty else str(meta.get("stamp", "-")), "summary": "(空)" if is_empty else val}, seq, "ok" if ok_p else "warn", detail=detail)
+
+    def _route_4_7(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        rid = self._stage_hint if self._find_row("ladder", self._stage_hint) else "base"
+        if oad_base == "401A0200" and op == "write":
+            if not self._mem.get(f"4_7_w_{rid}"):
+                self._mem[f"4_7_w_{rid}"] = True
+                self._update_row("ladder", rid, {"dar": val}, seq, "running" if st == "ok" else "fail", detail=detail)
+            return
+        if oad_base == "20320200":
+            r = self._find_row("ladder", rid)
+            col = "e_after" if (r and r["cells"].get("e_before")) else "e_before"
+            self._update_row("ladder", rid, {col: val}, seq, "running", preserve_status=True, detail=detail)
+            return
+        if oad.startswith("5011") and "#" in oad:
+            c_key = f"4_7_p_{rid}"
+            pos = self._mem.get(c_key, 0) + 1
+            self._mem[c_key] = pos
+            is_empty = bool(meta.get("empty"))
+            if pos == 1:
+                vals = meta.get("values") if isinstance(meta.get("values"), dict) else {}
+                v2032 = vals.get("20320200")
+                self._update_row("ladder", rid, {
+                    "latest": "(空)" if is_empty else f"#{meta.get('seq', '-')} {meta.get('stamp', '-')}",
+                    "frz_val": str(v2032) if v2032 is not None else val,
+                }, seq, "ok" if not is_empty else "warn", detail=detail)
+            if 1 <= pos <= 7:
+                ok_p = (not is_empty) if pos <= 6 else is_empty
+                self._update_row("cap6", f"p{pos}", {"seq": "-" if is_empty else str(meta.get("seq", "-")), "stamp": "-" if is_empty else str(meta.get("stamp", "-")), "val": "(空)" if is_empty else val}, seq, "ok" if ok_p else "warn", detail=detail)
+
+    def _route_4_8(self, oad: str, oad_base: str, label: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        rid = self._stage_hint if self._find_row("months", self._stage_hint) else "base"
+        if oad.startswith("5006") and "#" in oad:
+            tag = "(空)" if meta.get("empty") else f"#{meta.get('seq', '-')} {meta.get('stamp', '-')}"
+            if meta.get("query_stamp"):
+                self._update_row("months", rid, {"by_stamp": tag, "summary": val}, seq, "ok" if not meta.get("empty") else "fail", detail=detail)
+            elif meta.get("position") == 1:
+                upd = {"pos1": tag}
+                if rid == "base":
+                    upd["summary"] = val
+                self._update_row("months", rid, upd, seq, st, detail=detail, preserve_status=rid != "base" and self._find_row("months", rid)["status"] == "fail")
+
+    def _route_5_1(self, oad: str, val: str, extra: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if oad in ("30050501", "30050502", "20010200", "30050300"):
+            self._update_row("overview", oad, {"val": val, "extra": extra}, seq, st, detail=detail)
+        elif svc == "read_event_records":
+            recs = meta.get("records") or []
+            for idx, r in enumerate(recs[:10], 1):
+                self._update_row("recs", f"p{idx}", {"seq": r.get("seq"), "start": r.get("start"), "end": r.get("end"), "e_start": r.get("e_start"), "e_end": r.get("e_end")}, seq, "ok")
+
+    def _route_5_9_10(self, oad: str, val: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if oad == "80018000" and op == "action":
+            self._update_row("cmd", "unkeep", {"dar": val}, seq, st, detail=detail)
+            return
+        if oad in ("80008100", "80008200") and op == "action":
+            self._mem["5_9_acted"] = True
+            self._update_row("cmd", "action", {"dar": val}, seq, st, detail=detail)
+            return
+        if oad == "40000200":
+            target_r = "unkeep" if (self.kind == "5_9" and not self._mem.get("5_9_v_before")) else "action"
+            self._update_row("cmd", target_r, {"timetag": val}, seq, "running", preserve_status=True)
+            return
+        if oad.startswith("2000"):
+            is_after = bool(self._mem.get("5_9_acted"))
+            if not is_after:
+                self._mem["5_9_v_before"] = val
+            col = "v_after" if is_after else "v_before"
+            self._update_row("cmd", "action", {col: val}, seq, st, preserve_status=not is_after, detail=detail)
+            return
+        if svc == "event_snapshot":
+            oi = str(meta.get("oi") or oad[:4])
+            if self._find_row("events", oi) is None:
+                return
+            is_after = bool(self._mem.get("5_9_acted"))
+            cnt = meta.get("count")
+            lat = meta.get("latest") or {}
+            if not is_after:
+                self._mem[f"5_9_cb_{oi}"] = cnt
+                self._update_row("events", oi, {"c_before": str(cnt if cnt is not None else "-"), "seq": lat.get("seq"), "start": lat.get("start"), "energy": lat.get("energy")}, seq, "running", detail=detail)
+            else:
+                cb = self._mem.get(f"5_9_cb_{oi}")
+                delta = (cnt - cb) if isinstance(cnt, int) and isinstance(cb, int) else None
+                want_inc = (oi == "301F" and self.kind == "5_9") or (oi == "3020" and self.kind == "5_10")
+                ok_d = (delta == 1) if want_inc else (delta == 0)
+                self._update_row("events", oi, {
+                    "c_after": str(cnt if cnt is not None else "-"),
+                    "delta": f"{delta:+d}" if delta is not None else "-",
+                    "seq": lat.get("seq"), "start": lat.get("start"), "energy": lat.get("energy"),
+                }, seq, "ok" if (delta is None or ok_d) else "warn", detail=detail)
+
+    def _route_5_11(self, oad: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if svc != "event_snapshot":
+            return
+        seen = self._mem.get("5_11_seen", 0) + 1
+        self._mem["5_11_seen"] = seen
+        rid = "before" if seen == 1 else "after"
+        cnt = meta.get("count")
+        lat = meta.get("latest") or {}
+        if seen == 1:
+            self._mem["5_11_cb"] = cnt
+            delta_s = "-"
+        else:
+            cb = self._mem.get("5_11_cb")
+            delta_s = f"{cnt - cb:+d}" if isinstance(cnt, int) and isinstance(cb, int) else "-"
+        self._update_row("mal", rid, {"cnt": str(cnt if cnt is not None else "-"), "delta": delta_s, "seq": lat.get("seq"), "start": lat.get("start"), "end": lat.get("end"), "relay": lat.get("relay")}, seq, st, detail=detail)
+        for idx, r in enumerate((meta.get("records") or [])[:10], 1):
+            self._update_row("recs", f"p{idx}", {"seq": r.get("seq"), "start": r.get("start"), "end": r.get("end"), "relay": r.get("relay"), "energy": r.get("energy")}, seq, "ok")
+
+    def _route_5_16(self, oad: str, val: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if svc == "neutral_evidence":
+            fld = str(meta.get("field") or "")
+            if fld.startswith("cfg:") and self._find_row("cfg_cur", oad):
+                self._update_row("cfg_cur", oad, {"val": val}, seq, st, detail=detail)
+            elif fld in ("neutral", "phase"):
+                is_after = self._mem.get("5_16_ev_seen", 0) >= 1
+                crid = "after_cur" if is_after else "before_cur"
+                pair = self._mem.setdefault(f"5_16_{crid}", {})
+                pair[fld] = val
+                self._update_row("cfg_cur", crid, {"val": f"L={pair.get('phase', '-')} / N={pair.get('neutral', '-')}"}, seq, st, detail=detail)
+        elif svc == "event_snapshot":
+            seen = self._mem.get("5_16_ev_seen", 0) + 1
+            self._mem["5_16_ev_seen"] = seen
+            rid = "before" if seen == 1 else "after"
+            cnt = meta.get("count")
+            lat = meta.get("latest") or {}
+            cb = self._mem.get("5_16_cb")
+            if seen == 1:
+                self._mem["5_16_cb"] = cnt
+                delta_s = "-"
+            else:
+                delta_s = f"{cnt - cb:+d}" if isinstance(cnt, int) and isinstance(cb, int) else "-"
+            self._update_row("events", rid, {"cnt": str(cnt if cnt is not None else "-"), "delta": delta_s, "seq": lat.get("seq"), "times": f"{lat.get('start', '-')} / {lat.get('end', '-')}", "cur": lat.get("energy")}, seq, st, detail=detail)
+
+    def _route_6_1(self, oad: str, val: str, extra: str, st: str, svc: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if oad == "43000300" and op == "action":
+            self._mem["6_1_cleared"] = True
+            self._update_row("cmd", "clear", {"dar": val, "elapsed": extra}, seq, st, detail=detail)
+            return
+        if op == "enter_factory" and self._mem.get("6_1_cleared"):
+            self._update_row("cmd", "reenter", {"dar": val, "elapsed": extra}, seq, st, detail=detail)
+            return
+        if svc == "collect_clear_evidence":
+            col = "after" if self._mem.get("6_1_cleared") else "before"
+            self._update_row("check", "freezes", {col: f"非空 {meta.get('non_empty_frz', '-')}/{meta.get('total_frz', '-')} 类"}, seq, "ok" if col == "after" and meta.get("non_empty_frz") == 0 else ("running" if col == "before" else "warn"), detail=detail)
+            self._update_row("check", "events", {col: f"普通事件非0: {meta.get('nonzero_ev', '-')} 项"}, seq, "ok" if col == "after" and meta.get("nonzero_ev") == 0 else ("running" if col == "before" else "warn"))
+            c3013 = meta.get("c3013")
+            if col == "before":
+                self._mem["6_1_3013_b"] = c3013
+                self._update_row("check", "e3013", {"before": f"次数={c3013}"}, seq, "running")
+            else:
+                b = self._mem.get("6_1_3013_b")
+                ok3 = isinstance(b, int) and isinstance(c3013, int) and c3013 == b + 1
+                self._update_row("check", "e3013", {"after": f"次数={c3013}"}, seq, "ok" if ok3 else "fail")
+
+    def _route_7_1(self, oad: str, chip: str, label: str, val: str, extra: str, st: str, svc: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        if svc == "configure_bluetooth":
+            if self._find_row("ctrl", oad):
+                self._update_row("ctrl", oad, {"cfg": val}, seq, st, detail=detail)
+            return
+        if svc == "restore_bluetooth":
+            if self._find_row("ctrl", oad):
+                self._update_row("ctrl", oad, {"restore": val}, seq, st, detail=detail)
+            return
+        if chip != "BLE" and self._find_row("ctrl", oad):
+            self._update_row("ctrl", oad, {"init": val}, seq, st, detail=detail)
+            return
+        if svc == "ble_scan":
+            self._update_row("ble", "scan", {"radio": f"{meta.get('mac', '-')} · RSSI={meta.get('rssi', '-')}dBm", "obs": val}, seq, st, detail=detail)
+        elif svc == "ble_phase":
+            ph = str(meta.get("phase") or "")
+            tot = int(meta.get("total_reads") or 0)
+            ok_n = int(meta.get("ok_reads") or 0)
+            self._update_row("ble", ph, {
+                "link": f"{'已连' if meta.get('connected') else '未连'} · MTU={meta.get('mtu') or '-'}",
+                "pass_rate": f"{ok_n}/{tot}" if tot else "-",
+                "obs": f"{val} · {extra}",
+            }, seq, st, detail=detail)
+        elif svc == "ble_switch":
+            ph = str(meta.get("phase") or "")
+            self._update_row("ble", ph, {"radio": f"广播可见={meta.get('visible')}", "obs": f"{val} ({extra})"}, seq, st, detail=detail)
+        elif svc == "ble_pulse":
+            self._update_row("ble", "pulse", {"obs": f"{val} · {extra}"}, seq, st, detail=detail)
+
+    def _route_7_3(self, oad: str, val: str, st: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        rid = self._baud_hint if self._find_row("bauds", self._baud_hint) else "base"
+        if oad == "F2017F00" or (oad.startswith("F201") and op == "write"):
+            self._update_row("bauds", rid, {"dar": val}, seq, "running" if st == "ok" else "fail", detail=detail)
+        elif oad.startswith("F20102"):
+            self._update_row("bauds", rid, {"dcb": val}, seq, st, detail=detail)
+        elif oad == "40000200":
+            c = self._mem.setdefault("7_3_cnt", {}).setdefault(rid, [0, 0])
+            c[1] += 1
+            if st == "ok":
+                c[0] += 1
+            self._update_row("bauds", rid, {"clock": val, "pass_rate": f"{c[0]}/{c[1]}"}, seq, st, detail=detail)
+        elif oad.startswith("2001"):
+            self._update_row("bauds", rid, {"cur": val}, seq, st, detail=detail)
+        elif oad.startswith("0010"):
+            self._update_row("bauds", rid, {"energy": val}, seq, st, detail=detail)
+
+    def _route_7_4(self, oad: str, chip: str, val: str, st: str, op: str, meta: Dict[str, Any], detail: Any, seq: int) -> None:
+        lg = meta.get("logic")
+        if lg is None:
+            lg = 1 if "计量" in chip else 0
+        rid = f"logic_{lg}"
+        lbl_lg = "逻辑 0 (管理芯)" if lg == 0 else ("逻辑 1 (计量芯)" if lg == 1 else f"逻辑 {lg} (扩展模组)")
+        upd: Dict[str, Any] = {"logic": lbl_lg}
+        if oad == "40310200":
+            upd["list"] = val
+        elif oad == "40310300":
+            upd["ver_list"] = val
+        elif oad == "43000300" and op != "action":
+            upd["self_ver"] = val
+        elif oad == "44000200":
+            upd["perm"] = val
+        elif oad in ("40000200", "00100400") and lg == 1:
+            r_pair = self._mem.setdefault("7_4_rt", {})
+            r_pair["clk" if oad == "40000200" else "en"] = val
+            upd["routing"] = f"{r_pair.get('clk', '-')} | {r_pair.get('en', '-')}"
+        else:
+            return
+        c = self._mem.setdefault("7_4_cnt", {}).setdefault(rid, [0, 0])
+        c[1] += 1
+        if st == "ok":
+            c[0] += 1
+        upd["rounds"] = f"{c[0]}/{c[1]}"
+        self._update_row("mods", rid, upd, seq, st, create_if_missing=True, detail=detail)
 
     def tables_dict(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for t in self.tables:
-            item = enrich_table_stats({
+            out.append(enrich_table_stats({
                 "id": t["id"],
                 "title": t["title"],
                 "subtitle": t.get("subtitle") or "",
                 "columns": t["columns"],
                 "rows": [deepcopy(r) for r in t["rows"]],
-            })
-            out.append(item)
+            }))
         return out

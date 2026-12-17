@@ -102,14 +102,41 @@ def main():
                         before = capture(meter)
                         wait_measurement()
                         after = capture(meter)
+                        slot_rows = []
+                        slot_deltas = {}
                         for name, key in zip(SLOT_NAMES, SLOT_KEYS):
                             first, last = before['values'].get(key), after['values'].get(key)
-                            row = [f'T{rate}', name, key, first, last, difference(first, last),
+                            delta = difference(first, last)
+                            slot_deltas[name] = delta
+                            slot_rows.append({'slot': name, 'oad': key, 'start': str(first), 'end': str(last), 'delta': str(delta)})
+                            row = [f'T{rate}', name, key, first, last, delta,
                                 before['manage_clock'], after['manage_clock'],
                                 before['meter_clock'], after['meter_clock'],
                                 before['requested'], after['requested']]
                             writer.writerow(row)
                             runlog.emit("text", '槽位数据：', row, flush=True, channel='B')
+                        tot_d = slot_deltas.get('总槽')
+                        tgt_d = slot_deltas.get(f'T{rate}')
+                        other_ds = [abs(v) for k, v in slot_deltas.items() if k not in ('总槽', f'T{rate}') and isinstance(v, Decimal)]
+                        other_max = max(other_ds) if other_ds else Decimal('0')
+                        diff_tt = (tot_d - tgt_d) if isinstance(tot_d, Decimal) and isinstance(tgt_d, Decimal) else None
+                        ok_slot = isinstance(tgt_d, Decimal) and other_max == Decimal('0') and (diff_tt is None or abs(diff_tt) <= Decimal('0.0002'))
+                        runlog.sheet('slots', f'T{rate}', {
+                            'clock': f"{str(before['manage_clock'])[5:16]} → {str(after['manage_clock'])[11:19]}",
+                            'total_d': f'{tot_d:.4f}' if isinstance(tot_d, Decimal) else '-',
+                            'target_d': f'{tgt_d:.4f}' if isinstance(tgt_d, Decimal) else '-',
+                            'other_max': f'{other_max:.4f}',
+                            'diff': f'{diff_tt:+.4f}' if diff_tt is not None else '-',
+                        }, status='ok' if ok_slot else 'warn', detail={
+                            'kind': 'table', 'oad': f'T{rate}', 'title': f'T{rate} 时段全 13 槽增量明细',
+                            'columns': [
+                                {'key': 'slot', 'label': '槽位', 'align': 'center', 'mono': True},
+                                {'key': 'oad', 'label': 'OAD', 'align': 'left', 'mono': True},
+                                {'key': 'start', 'label': '起始(kWh)', 'align': 'right', 'mono': True},
+                                {'key': 'end', 'label': '结束(kWh)', 'align': 'right', 'mono': True},
+                                {'key': 'delta', 'label': '增量(kWh)', 'align': 'right', 'mono': True},
+                            ], 'rows': slot_rows,
+                        })
                         file.flush()
                     runlog.step('逐费率槽采集电量增量', 'T1～T12 全部采集完成', status='ok')
                 finally:

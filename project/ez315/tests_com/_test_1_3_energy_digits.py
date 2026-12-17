@@ -161,6 +161,14 @@ def collect_freezes(meter):
             steps.extend(local)
             results.append(item)
             ok_item = item['error'] is None and not (item['collection'] and item['collection'].get('stopped'))
+            col_d = (item['collection'] or {}).get('data') if isinstance(item['collection'], dict) else {}
+            rec_obj = col_d.get('record') if isinstance(col_d, dict) else None
+            st_str = (rec_obj.get('stamp') if isinstance(rec_obj, dict) else None) or item.get('target') or '-'
+            res_str = item['error']['message'] if item['error'] else (
+                (item['collection'] or {}).get('reason') if (item['collection'] and item['collection'].get('stopped'))
+                else (f"序号 #{rec_obj.get('sequence', '-')} · 共 {len(rec_obj.get('values') or {})} 项" if isinstance(rec_obj, dict) else '采集完成')
+            )
+            runlog.sheet('freezes', f'50{subclass:02X}', {'stamp': str(st_str), 'result': str(res_str)}, status='ok' if ok_item else 'fail')
             runlog.step(f'冻结精度采集: {name}', item['error']['message'] if item['error'] else '完成', status='ok' if ok_item else 'fail')
             runlog.emit("text", '冻结采集证据：', item, flush=True, channel='B')
     return app_ops.collection(results, steps)

@@ -106,11 +106,13 @@ OAD_LABELS = {
 }
 
 OAD_EXACT_LABELS = {
-    "43000300": "电表清零动作",
-    "43000400": "事件清零动作",
+    "43000300": "设备版本信息",
+    "43000500": "事件总清动作",
     "80008100": "远程跳闸动作",
     "80008200": "远程合闸动作",
+    "80018000": "解除保电动作",
     "F2010200": "RS485端口配置",
+    "F2017F00": "RS485波特率配置",
     "F2090200": "载波端口列表",
     "F2090400": "载波通信参数",
     "F2098200": "载波波特率协商",
@@ -429,6 +431,7 @@ class DataRow:
     extra: str
     style: str = "white"
     detail: Optional[Dict[str, Any]] = None
+    meta: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -517,6 +520,52 @@ def _unwrap_axdr(val: Any) -> Any:
     return val
 
 
+_BAUD_CODES = {0: 300, 1: 600, 2: 1200, 3: 2400, 4: 4800, 5: 7200, 6: 9600, 7: 19200, 8: 38400, 9: 57600, 10: 115200}
+_PARITY_CODES = {0: "N", 1: "O", 2: "E"}
+
+
+def _chip_logic_and_name(raw_chip: Any) -> Tuple[Optional[int], str]:
+    if isinstance(raw_chip, dict) and "hex" in raw_chip:
+        hx = str(raw_chip["hex"]).replace(" ", "")
+        if len(hx) >= 2:
+            try:
+                b0 = int(hx[:2], 16)
+                logic = (b0 >> 4) & 0x03
+                if logic == 0:
+                    return 0, "管理芯(逻辑0)"
+                if logic == 1:
+                    return 1, "计量芯(逻辑1)"
+                if len(hx) >= 4:
+                    ext = int(hx[2:4], 16)
+                    return ext, f"模组(逻辑{ext})"
+                return logic, f"模组(逻辑{logic})"
+            except Exception:
+                pass
+        return None, f"0x{hx}"
+    s = str(raw_chip or "").strip()
+    if not s:
+        return None, ""
+    if "计量" in s:
+        return 1, s
+    if "管理" in s:
+        return 0, s
+    return None, s
+
+
+def _fmt_comdcb(dcb: Any) -> str:
+    if isinstance(dcb, dict):
+        b = dcb.get("baudrate") or _BAUD_CODES.get(dcb.get("baud"), dcb.get("baud", "-"))
+        p = _PARITY_CODES.get(dcb.get("parity"), dcb.get("parity", "-"))
+        d = dcb.get("data_bits", dcb.get("databits", 8))
+        s = dcb.get("stop_bits", dcb.get("stopbits", 1))
+        return f"{b}bps {d}{p}{s}"
+    if isinstance(dcb, (list, tuple)) and len(dcb) >= 4:
+        b = _BAUD_CODES.get(dcb[0], dcb[0])
+        p = _PARITY_CODES.get(dcb[1], dcb[1])
+        return f"{b}bps {dcb[2]}{p}{dcb[3]}"
+    return str(dcb)
+
+
 def _atom_str(val: Any) -> str:
     v = _unwrap_axdr(val)
     if v is None:
@@ -529,10 +578,22 @@ def _atom_str(val: Any) -> str:
         if "value" in v:
             u = UNIT_LABELS.get(v.get("unit"), "")
             return f"{v['value']} {u}".strip()
-        if "description" in v:
-            return str(v["description"])
+        if "comdcb" in v:  # F201/F209 通信端口对象
+            desc = str(v.get("description") or "").strip()
+            dcb_s = _fmt_comdcb(v["comdcb"])
+            fn = v.get("function")
+            return f"{desc + ' ' if desc else ''}{dcb_s}" + (f" fn={fn}" if fn is not None else "")
+        if "logic" in v and ("category" in v or "description" in v or "software" in v):  # 40310200 / 40310300 模组项
+            lg = v.get("logic")
+            if "software" in v:
+                return f"L{lg} {v.get('manufacturer', '')} SW={v.get('software', '-')} HW={v.get('hardware', '-')}".strip()
+            return f"L{lg} {v.get('description') or '-'} (cat={v.get('category', '-')})"
+        if "manufacturer" in v and "software" in v:  # 43000300 自身版本
+            return f"{v.get('manufacturer', '-')} SW={v.get('software', '-')} ({v.get('software_date', '-')})"
         if "oad" in v:
             return str(v["oad"])
+        if "description" in v:
+            return str(v["description"])
         parts = [f"{k}={_atom_str(vv)}" for k, vv in list(v.items())[:3] if not isinstance(vv, (list, dict))]
         return " · ".join(parts) if parts else f"{len(v)} 字段"
     if isinstance(v, (list, tuple)):
@@ -639,6 +700,21 @@ def format_oad_value(oad: str, val: Any, limit: int = 56) -> Tuple[str, Optional
             return _clip_text(summary, limit), {
                 "kind": "table", "oad": code, "summary": summary,
                 "columns": [{"key": "idx", "label": "#", "align": "center", "mono": True}, {"key": "date", "label": "起始月日", "align": "left", "mono": True}, {"key": "table", "label": "日时段表", "align": "left"}],
+                "rows": rows, "raw": val,
+            }
+
+    if code.startswith(("00", "01", "02")) and len(code) >= 8 and code[6:8] == "00" and isinstance(v, list) and v:  # 00100400 全费率数组
+        nums = [_unwrap_axdr(x) for x in v]
+        if all(isinstance(x, (int, float)) for x in nums):
+            scale = 1e-2 if code[4:6] == "02" else (1e-4 if code[4:6] == "04" else (1e-6 if code[4:6] in ("08", "28") else 1.0))
+            unit = "kWh" if code[:2] in ("00", "01", "02") and code[2:4] not in ("30", "40", "50", "60", "70", "80") else "kvarh"
+            fmt = f"{{:.{2 if scale == 1e-2 else (4 if scale == 1e-4 else 6)}f}}" if scale < 1 else "{}"
+            vals = [fmt.format(x * scale) for x in nums]
+            summary = f"总={vals[0]} {unit}" + (f" (共{len(vals)}槽)" if len(vals) > 1 else "")
+            rows = [{"slot": "总槽" if i == 0 else f"T{i}", "val": f"{vals[i]} {unit}", "raw": str(nums[i])} for i in range(len(vals))]
+            return _clip_text(summary, limit), {
+                "kind": "table", "oad": code, "summary": summary,
+                "columns": [{"key": "slot", "label": "槽位", "align": "center", "mono": True}, {"key": "val", "label": "电能值", "align": "right", "mono": True}, {"key": "raw", "label": "原始整数", "align": "right", "mono": True}],
                 "rows": rows, "raw": val,
             }
 
@@ -1242,6 +1318,8 @@ class LiveRunSession:
                     f"{evt.get('title')} — {evt.get('detail') or ''}".strip(" —"),
                     "green" if st_s == "ok" else ("bold red" if st_s == "fail" else "bright_cyan"),
                 )
+            elif kind == "sheet":
+                self.sheet.on_sheet_event(evt, self.seq + 1)
             elif kind.startswith("ble."):
                 self._handle_ble_locked(clk, kind[4:], evt)
             elif kind == "exception":
@@ -1363,7 +1441,8 @@ class LiveRunSession:
             return
         short_name = name.split(".")[-1] if name else "op"
         op = str(res.get("operation") or short_name)
-        chip = str(res.get("chip") or "")
+        raw_chip = res.get("chip")
+        chip_logic, chip = _chip_logic_and_name(raw_chip)
         el = res.get("elapsed")
         el_s = f"{float(el):.2f}s" if isinstance(el, (int, float)) else "-"
         dar = res.get("dar")
@@ -1373,7 +1452,7 @@ class LiveRunSession:
             ok = res.get("decoded") is True and not err
             self.in_factory = True if ok else self.in_factory
             self._step_locked("enter_factory", "进入厂内模式", "已确认进入" if ok else f"失败({err or dar})", "ok" if ok else "fail", el)
-            self._append_data_locked(DataRow(clk, chip or "管理芯", "645-1F", "进入厂内模式", "成功" if ok else "失败", el_s, "bold green" if ok else "bold red"))
+            self._append_data_locked(DataRow(clk, chip or "管理芯", "645-1F", "进入厂内模式", "成功" if ok else "失败", el_s, "bold green" if ok else "bold red", meta={"op": "enter_factory", "ok": ok, "dar": dar}))
             return
 
         if short_name == "exit_factory" or op == "exit_factory":
@@ -1381,7 +1460,7 @@ class LiveRunSession:
             if ok:
                 self.in_factory = False
             self._step_locked("exit_factory", "退出厂内模式", "已安全退出" if ok else f"失败({err or dar})", "ok" if ok else "fail", el)
-            self._append_data_locked(DataRow(clk, chip or "管理芯", "645-1F", "退出厂内模式", "成功" if ok else "失败", el_s, "green" if ok else "bold red"))
+            self._append_data_locked(DataRow(clk, chip or "管理芯", "645-1F", "退出厂内模式", "成功" if ok else "失败", el_s, "green" if ok else "bold red", meta={"op": "exit_factory", "ok": ok, "dar": dar}))
             return
 
         data = res.get("data")
@@ -1397,21 +1476,31 @@ class LiveRunSession:
         if isinstance(data, dict):
             if isinstance(data.get("items"), dict) and data["items"]:
                 items = data["items"]
-                st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list else "管理芯")
+                st_logic, st_chip = _chip_logic_and_name(raw_chip or (steps_list[0].get("chip") if steps_list and isinstance(steps_list[0], dict) else "管理芯"))
+                st_chip = st_chip or "管理芯"
                 self._step_locked(f"read_vals:{st_chip}", f"读取工程量数据 ({st_chip})", f"共 {len(items)} 项", "ok", sum_el)
                 for oad, info in items.items():
                     if not isinstance(info, dict):
                         continue
                     unit = UNIT_LABELS.get(info.get("unit"), "")
-                    val_str = f"{info.get('value', '-')}" + (f" {unit}" if unit else "")
+                    raw_val = info.get("value")
+                    val_str = f"{raw_val if raw_val is not None else '-'}" + (f" {unit}" if unit and raw_val is not None else "")
                     raw_v = info.get("raw")
                     sc = info.get("scale")
                     extra = f"raw={raw_v[1] if isinstance(raw_v, list) and len(raw_v) == 2 else raw_v}" + (f" (1e{sc})" if sc is not None else "")
-                    self._append_data_locked(DataRow(clk, st_chip, str(oad), oad_label(str(oad)), val_str, extra, "bright_white"))
+                    if sum_el is not None:
+                        extra = f"{extra} · {sum_el:.2f}s"
+                    ok_i = raw_val is not None and not info.get("error")
+                    self._append_data_locked(DataRow(
+                        clk, st_chip, str(oad), oad_label(str(oad)), val_str, extra,
+                        "bright_white" if ok_i else "bold red",
+                        meta={"service": "read_values", "value": raw_val, "unit": unit, "scale": sc, "raw": raw_v, "logic": st_logic},
+                    ))
                 return
 
             if isinstance(data.get("records"), list) and "subclass" in data:
-                self._emit_freeze_records_locked(clk, chip or (steps_list[0].get("chip", "管理芯") if steps_list else "管理芯"), data, sum_el)
+                _, st_chip = _chip_logic_and_name(raw_chip or (steps_list[0].get("chip") if steps_list and isinstance(steps_list[0], dict) else "管理芯"))
+                self._emit_freeze_records_locked(clk, st_chip or "管理芯", data, sum_el)
                 return
 
             if "clocks" in data and "parameters" in data:
@@ -1421,68 +1510,130 @@ class LiveRunSession:
                 for c_chip, c_val in (data.get("clocks") or {}).items():
                     if isinstance(c_val, str):
                         self.meter_clock = c_val
-                    self._append_data_locked(DataRow(clk, str(c_chip), "40000200", "原态表钟", short_val(c_val), "原态快照", "cyan"))
+                    self._append_data_locked(DataRow(clk, str(c_chip), "40000200", "原态表钟", short_val(c_val), "原态快照", "cyan", meta={"service": "snapshot"}))
                 for p in (data.get("parameters") or [])[:12]:
                     if isinstance(p, dict):
                         p_oad = str(p.get("oad") or "-")
                         p_val, p_det = format_oad_value(p_oad, p.get("value"))
-                        self._append_data_locked(DataRow(clk, str(p.get("chip") or "管理芯"), p_oad, oad_label(p_oad), p_val, "原态快照", "cyan", p_det))
+                        self._append_data_locked(DataRow(clk, str(p.get("chip") or "管理芯"), p_oad, oad_label(p_oad), p_val, "原态快照", "cyan", p_det, meta={"service": "snapshot", "raw": p.get("value")}))
                 return
 
             if short_name == "read_raw_values" and data:
-                st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list else "管理芯")
+                st_logic, st_chip = _chip_logic_and_name(raw_chip or (steps_list[0].get("chip") if steps_list and isinstance(steps_list[0], dict) else "管理芯"))
+                st_chip = st_chip or "管理芯"
                 self._step_locked(f"read_vals:{st_chip}", f"读取电表数据 ({st_chip})", f"原始 {len(data)} 项", "ok", sum_el)
-                for oad, val in list(data.items())[:15]:
+                for oad, val in list(data.items())[:20]:
                     v_str, v_det = format_oad_value(str(oad), val)
-                    self._append_data_locked(DataRow(clk, st_chip, str(oad), oad_label(str(oad)), v_str, "原始值", "white", v_det))
+                    self._append_data_locked(DataRow(clk, st_chip, str(oad), oad_label(str(oad)), v_str, "原始值", "white", v_det, meta={"service": "read_raw_values", "raw": val, "logic": st_logic}))
                 return
 
             if short_name in ("read_event_snapshot", "read_event_snapshots"):
-                snaps = data.values() if short_name == "read_event_snapshots" else [data]
+                snaps = list(data.values()) if short_name == "read_event_snapshots" else [data]
                 for item in snaps:
-                    if not isinstance(item, dict) or "oi" not in item:
-                        continue
-                    oi = str(item.get("oi") or "-")
-                    cnt = (item.get("count") or {}).get("decoded") if isinstance(item.get("count"), dict) else None
-                    recs = (item.get("records") or {}).get("decoded") if isinstance(item.get("records"), dict) else None
-                    n_rec = len(recs) if isinstance(recs, list) else 0
-                    self._append_data_locked(DataRow(clk, chip or "管理芯", f"{oi}0200", oad_label(oi), f"次数={cnt if cnt is not None else '-'} · 记录={n_rec}条", f"{sum_el:.2f}s" if sum_el is not None else "-", "bright_cyan"))
+                    self._emit_event_snapshot_locked(clk, chip or "管理芯", item, sum_el)
                 return
 
-            if short_name in ("read_energy_comparison",):
-                rows = data.get("rows") if isinstance(data.get("rows"), list) else []
-                for row in rows[:20]:
-                    if isinstance(row, dict):
-                        oi = str(row.get("oi") or "-")
-                        self._append_data_locked(DataRow(clk, "双芯", oi, oad_label(oi), f"管={row.get('manage')} / 计={row.get('meter')}", f"差={row.get('difference')}", "bright_green" if row.get("difference") in (0, "0", None) else "bold yellow"))
-                if rows:
-                    return
+            if short_name in ("write_config", "set_minute_period") and "requested" in data:
+                st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list and isinstance(steps_list[0], dict) else "管理芯")
+                w_steps = [s for s in steps_list if isinstance(s, dict) and s.get("operation") in ("write", "action")]
+                w_dar = w_steps[-1].get("dar") if w_steps else dar
+                w_addr = str(w_steps[-1].get("address") if w_steps else (steps_list[0].get("address") if steps_list and isinstance(steps_list[0], dict) else "50020300"))
+                rb = data.get("readback") if isinstance(data.get("readback"), dict) else {}
+                rb_dec = rb.get("decoded")
+                rb_txt, rb_det = format_oad_value(w_addr, rb_dec) if rb_dec is not None else ("-", None)
+                eq = data.get("readback_equal")
+                ok = not res.get("stopped") and w_dar in (0, None)
+                val_s = f"{fmt_dar(w_dar) if w_dar is not None else 'OK'} · 回读{'一致' if eq is True else ('不一致' if eq is False else '-')}"
+                self._append_data_locked(DataRow(
+                    clk, st_chip, w_addr, f"写冻结配置 {w_addr}", val_s, el_s,
+                    "green" if ok else "bold red", rb_det,
+                    meta={"service": short_name, "dar": w_dar, "readback": rb_dec, "readback_text": rb_txt, "readback_equal": eq, "unchanged": data.get("unchanged")},
+                ))
+                return
+
+        if isinstance(data, list) and short_name == "read_energy_comparison":  # application/energy.py 返回 list
+            for row in data[:60]:
+                if not isinstance(row, dict):
+                    continue
+                oi = str(row.get("oi") or "-")
+                slot = row.get("slot")
+                e2 = row.get("energy_2")
+                e4 = row.get("energy_4")
+                tail = row.get("tail_raw")
+                comp6 = row.get("energy_6_composed")
+                m6 = row.get("metering_energy_6")
+                diff = row.get("difference")
+                ok = diff in (0, "0", "0.000000", None)
+                val_txt = f"管={comp6 if comp6 is not None else e4} / 计={m6 if m6 is not None else '-'}"
+                det = {"kind": "kv", "oad": oi, "items": [
+                    {"k": "电类/槽位", "v": f"{oad_label(oi)} (槽{slot})"},
+                    {"k": "2位电量", "v": str(e2)},
+                    {"k": "4位电量", "v": str(e4)},
+                    {"k": "尾数原始值", "v": str(tail)},
+                    {"k": "管理芯合成6位", "v": str(comp6)},
+                    {"k": "计量芯6位", "v": str(m6)},
+                    {"k": "双芯差值", "v": str(diff)},
+                ], "raw": row}
+                self._append_data_locked(DataRow(
+                    clk, "双芯", oi, f"{oad_label(oi)} 槽{slot}" if slot is not None else oad_label(oi),
+                    val_txt, f"差={diff}" if diff is not None else "-",
+                    "bright_green" if ok else "bold yellow", det,
+                    meta={"service": "read_energy_comparison", "slot": slot, "energy_2": e2, "energy_4": e4, "tail_raw": tail, "composed_6": comp6, "meter_6": m6, "difference": diff},
+                ))
+            if data:
+                return
+
+        if isinstance(data, list) and short_name == "read_record_values":  # freezes.read_record_values
+            st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list and isinstance(steps_list[0], dict) else "管理芯")
+            rec_addr = str(steps_list[0].get("address") if steps_list and isinstance(steps_list[0], dict) else "50000200")
+            self._emit_freeze_record_rows_locked(clk, st_chip, rec_addr, data, sum_el, is_values=True, dar=steps_list[0].get("dar") if steps_list and isinstance(steps_list[0], dict) else dar)
+            return
+
+        if isinstance(data, list) and short_name == "read_event_records":  # events.read_event_records
+            rec_addr = str(steps_list[0].get("address") if steps_list and isinstance(steps_list[0], dict) else "30000200")
+            self._emit_event_records_list_locked(clk, chip or "管理芯", rec_addr, data, sum_el)
+            return
 
         if isinstance(data, list) and short_name in ("read_energy_digits", "read_slots"):
-            st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list else "管理芯")
-            for row in data[:20]:
+            st_chip = chip or (steps_list[0].get("chip", "管理芯") if steps_list and isinstance(steps_list[0], dict) else "管理芯")
+            for row in data[:40]:
                 if isinstance(row, dict):
                     oi = str(row.get("oi") or row.get("oad") or "-")
                     slot = row.get("slot")
                     val = row.get("energy_6_composed") if "energy_6_composed" in row else row.get("value")
-                    self._append_data_locked(DataRow(clk, st_chip, oi, f"{oad_label(oi)}{f' 槽{slot}' if slot is not None else ''}", short_val(val), f"差={row.get('difference')}" if row.get("difference") is not None else "-", "bright_white"))
+                    self._append_data_locked(DataRow(
+                        clk, st_chip, oi, f"{oad_label(oi)}{f' 槽{slot}' if slot is not None else ''}",
+                        short_val(val), f"差={row.get('difference')}" if row.get("difference") is not None else "-",
+                        "bright_white", meta={"service": short_name, "row": row},
+                    ))
             if data:
                 return
 
         addr = str(res.get("address") or "-")
+        if op == "read_record" and addr != "-":  # freezes.read_record 直接返回单步结果
+            st_chip = chip or "管理芯"
+            dec_rows = res.get("decoded")
+            if isinstance(dec_rows, list):
+                self._emit_freeze_record_rows_locked(clk, st_chip, addr, dec_rows, el, is_values=False, dar=dar, err=err)
+            else:
+                val_s = fmt_dar(dar) if dar not in (None, 0) else (_clip_text(err, 56) if err else "(无记录)")
+                self._append_data_locked(DataRow(clk, st_chip, f"{addr}#-", oad_label(addr), val_s, el_s, "bold red" if (err or dar not in (None, 0)) else "dim", meta={"service": "read_record", "empty": not err and dar in (None, 0), "dar": dar}))
+            return
         if op == "write":
             ok = dar in (0, None) and not err
             self._step_locked(f"write:{addr[:4]}", f"写入参数 {addr}", f"DAR={dar if dar is not None else 'OK'}", "ok" if ok else "fail", el)
-            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"写 {oad_label(addr)}", fmt_dar(dar) if dar is not None else "OK", el_s, "green" if ok else "bold red"))
+            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"写 {oad_label(addr)}", fmt_dar(dar) if dar is not None else "OK", el_s, "green" if ok else "bold red", meta={"op": "write", "dar": dar, "ok": ok, "logic": chip_logic}))
         elif op == "action":
             ok = dar in (0, None) and not err
+            act_lbl = "电表清零动作" if addr == "43000300" else oad_label(addr)
             self._step_locked(f"action:{addr[:4]}", f"执行动作 {addr}", f"DAR={dar if dar is not None else 'OK'}", "ok" if ok else "fail", el)
-            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"动作 {oad_label(addr)}", fmt_dar(dar) if dar is not None else "OK", el_s, "bright_yellow" if ok else "bold red"))
+            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"动作 {act_lbl}", fmt_dar(dar) if dar is not None else "OK", el_s, "bright_yellow" if ok else "bold red", meta={"op": "action", "dar": dar, "ok": ok, "logic": chip_logic}))
         elif op == "read" and addr == "40000200":
             val = short_val(res.get("decoded"))
-            self.meter_clock = val
+            if not chip_logic:
+                self.meter_clock = val
             self._step_locked("read_clock", f"读取表钟 ({chip or '管理芯'})", val, "ok", el)
-            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, "表钟", val, el_s, "bright_white"))
+            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, "表钟", val, el_s, "bright_white", meta={"op": "read", "logic": chip_logic, "dar": dar}))
         elif op == "read" and addr != "-":
             ok = not err and dar in (None, 0)
             if dar not in (None, 0):
@@ -1492,15 +1643,149 @@ class LiveRunSession:
             else:
                 val_s, det = format_oad_value(addr, res.get("decoded"))
             self._step_locked(f"read:{addr[:4]}", f"读取对象 {addr}", oad_label(addr), "ok" if ok else "fail", el)
-            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, oad_label(addr), val_s, el_s, "white" if ok else "bold red", det))
+            self._append_data_locked(DataRow(clk, chip or "管理芯", addr, oad_label(addr), val_s, el_s, "white" if ok else "bold red", det, meta={"op": "read", "dar": dar, "ok": ok, "decoded": res.get("decoded"), "logic": chip_logic}))
         elif isinstance(data, list) and "restore" in name:
             self._step_locked("restore", "恢复电表原态", f"已恢复 {len(data)} 项", "ok")
         elif steps_list:
             self._emit_steps_fallback_locked(clk, steps_list)
 
+    def _emit_event_snapshot_locked(self, clk: str, st_chip: str, item: Any, sum_el: Optional[float]) -> None:
+        if not isinstance(item, dict):
+            return
+        d = item.get("data") if isinstance(item.get("data"), dict) and "record_oad" in item["data"] else item
+        rec_oad = str(d.get("record_oad") or "")
+        if not rec_oad and "oi" in d:
+            rec_oad = f"{d['oi']}0200"
+        if not rec_oad:
+            return
+        cnt_blk = d.get("count") if isinstance(d.get("count"), dict) else {}
+        cnt = cnt_blk.get("decoded")
+        if isinstance(cnt, (list, tuple)) and len(cnt) == 2:
+            cnt = cnt[1]
+        recs_blk = d.get("records")
+        recs_list = recs_blk.get("data") if isinstance(recs_blk, dict) and isinstance(recs_blk.get("data"), list) else (recs_blk if isinstance(recs_blk, list) else [])
+        parsed_recs: List[Dict[str, Any]] = []
+        for idx, r in enumerate(recs_list, 1):
+            if not isinstance(r, dict):
+                continue
+            vals = r.get("values") if isinstance(r.get("values"), dict) else (r.get("rows")[0] if isinstance(r.get("rows"), list) and r["rows"] else {})
+            if not vals and isinstance(r.get("operation"), dict):
+                op_dec = r["operation"].get("decoded")
+                if isinstance(op_dec, list) and op_dec and isinstance(op_dec[0], dict):
+                    vals = op_dec[0]
+                elif isinstance(op_dec, dict):
+                    vals = op_dec
+            if not vals:
+                continue
+            parsed_recs.append({
+                "pos": r.get("position", idx),
+                "seq": _atom_str(vals.get("20220200")),
+                "start": _atom_str(vals.get("201E0200")),
+                "end": _atom_str(vals.get("20200200")),
+                "relay": _atom_str(vals.get("F2052201")) if "F2052201" in vals else "-",
+                "energy": _atom_str(vals.get("00102201") or vals.get("00102200") or vals.get("20012400")),
+            })
+        latest = parsed_recs[0] if parsed_recs else {}
+        name_cn = str(d.get("name") or oad_label(rec_oad))
+        el_s = f"{sum_el:.2f}s" if sum_el is not None else "-"
+        val_txt = f"次数={cnt if cnt is not None else '-'} · 有效={len(parsed_recs)}条" + (f" · #{latest['seq']} {latest['start']}" if latest.get("seq") not in (None, "-") else "")
+        det = {
+            "kind": "table",
+            "oad": rec_oad,
+            "title": f"{name_cn} ({rec_oad}) 最近记录",
+            "meta": [{"k": "累计次数", "v": str(cnt)}, {"k": "有效条数", "v": str(len(parsed_recs))}],
+            "columns": [
+                {"key": "pos", "label": "位", "align": "center", "mono": True},
+                {"key": "seq", "label": "序号", "align": "center", "mono": True},
+                {"key": "start", "label": "发生时刻", "align": "left", "mono": True},
+                {"key": "end", "label": "结束时刻", "align": "left", "mono": True},
+                {"key": "energy", "label": "关联量", "align": "right", "mono": True},
+            ],
+            "rows": parsed_recs,
+            "raw": d,
+        }
+        self._append_data_locked(DataRow(
+            clk, st_chip, rec_oad, name_cn, _clip_text(val_txt, 60), el_s, "bright_cyan", det,
+            meta={"service": "event_snapshot", "code": d.get("code"), "oi": rec_oad[:4], "count": cnt, "records": parsed_recs, "latest": latest},
+        ))
+
+    def _emit_event_records_list_locked(self, clk: str, st_chip: str, rec_oad: str, recs: List[Any], sum_el: Optional[float]) -> None:
+        parsed_recs: List[Dict[str, Any]] = []
+        for idx, r in enumerate(recs, 1):
+            if not isinstance(r, dict):
+                continue
+            vals = r.get("values") if isinstance(r.get("values"), dict) else (r.get("items") if isinstance(r.get("items"), dict) else {})
+            if not vals:
+                continue
+            parsed_recs.append({
+                "pos": r.get("position", idx),
+                "seq": _atom_str(vals.get("20220200")),
+                "start": _atom_str(vals.get("201E0200")),
+                "end": _atom_str(vals.get("20200200")),
+                "e_start": _atom_str(vals.get("00102201")),
+                "e_end": _atom_str(vals.get("00108201")),
+            })
+        el_s = f"{sum_el:.2f}s" if sum_el is not None else "-"
+        self._append_data_locked(DataRow(
+            clk, st_chip, rec_oad, f"{oad_label(rec_oad)} 记录", f"有效 {len(parsed_recs)}/{len(recs)} 条", el_s, "bright_cyan",
+            {"kind": "table", "oad": rec_oad, "title": f"{oad_label(rec_oad)} ({rec_oad})", "columns": [
+                {"key": "pos", "label": "位", "align": "center", "mono": True},
+                {"key": "seq", "label": "序号", "align": "center", "mono": True},
+                {"key": "start", "label": "发生时刻", "align": "left", "mono": True},
+                {"key": "end", "label": "结束时刻", "align": "left", "mono": True},
+                {"key": "e_start", "label": "发生正向总", "align": "right", "mono": True},
+                {"key": "e_end", "label": "结束正向总", "align": "right", "mono": True},
+            ], "rows": parsed_recs, "raw": recs},
+            meta={"service": "read_event_records", "records": parsed_recs},
+        ))
+
+    def _emit_freeze_record_rows_locked(
+        self, clk: str, st_chip: str, rec_oad: str, rows: List[Any], sum_el: Optional[float],
+        *, is_values: bool = False, dar: Any = None, err: Any = None,
+    ) -> None:
+        el_s = f"{sum_el:.2f}s" if sum_el is not None else "-"
+        if not rows:
+            val_s = fmt_dar(dar) if dar not in (None, 0) else (_clip_text(err, 56) if err else "(无记录)")
+            self._append_data_locked(DataRow(
+                clk, st_chip, f"{rec_oad}#-", f"时标 -", val_s, el_s,
+                "bold red" if (err or dar not in (None, 0)) else "dim",
+                meta={"service": "read_record_values" if is_values else "read_record", "empty": not err and dar in (None, 0), "dar": dar},
+            ))
+            return
+        for rec in rows:
+            if not isinstance(rec, dict):
+                continue
+            seq_v = rec.get("seq", rec.get("sequence", "-"))
+            stamp_v = str(rec.get("stamp") or "-")
+            vals = rec.get("items") if is_values and isinstance(rec.get("items"), dict) else (rec.get("values") or {})
+            pairs, det_rows = [], []
+            for k, v in vals.items():
+                if isinstance(v, dict) and "value" in v:
+                    u = UNIT_LABELS.get(v.get("unit"), "")
+                    vv = f"{v.get('value', '-')} {u}".strip()
+                else:
+                    vv = _atom_str(v)
+                det_rows.append({"oad": str(k), "name": oad_label(str(k)), "value": vv})
+                if len(pairs) < 3:
+                    pairs.append(f"{oad_label(str(k))}={vv}")
+            more = f" +{len(vals)-3}项" if len(vals) > 3 else ""
+            val_txt = (" · ".join(pairs) + more) or f"共 {len(vals)} 项"
+            det = {
+                "kind": "freeze_record", "oad": rec_oad,
+                "meta": [{"k": "记录 OAD", "v": rec_oad}, {"k": "冻结序号", "v": str(seq_v)}, {"k": "冻结时标", "v": stamp_v}],
+                "columns": [{"key": "oad", "label": "关联 OAD", "align": "left", "mono": True}, {"key": "name", "label": "对象名称", "align": "left"}, {"key": "value", "label": "冻结值", "align": "right", "mono": True}],
+                "rows": det_rows, "raw": rec,
+            }
+            self._append_data_locked(DataRow(
+                clk, st_chip, f"{rec_oad}#{seq_v}", f"时标 {stamp_v}", val_txt, el_s, "bright_green", det,
+                meta={"service": "read_record_values" if is_values else "read_record", "seq": seq_v, "stamp": stamp_v, "values": vals, "empty": False},
+            ))
+
     def _emit_freeze_records_locked(self, clk: str, st_chip: str, data: Dict[str, Any], sum_el: Optional[float]) -> None:
         recs = data.get("records") or []
         rec_oad = str(data.get("record_oad") or f"50{int(data.get('subclass', 0)):02X}0200")
+        q_pos = data.get("position")
+        q_stamp = data.get("stamp")
         self._step_locked(f"freeze_all:{st_chip}", f"采集全量冻结数据 ({st_chip})", f"{rec_oad} · {len(recs)} 条", "ok", sum_el)
         for rec in recs:
             if not isinstance(rec, dict):
@@ -1519,15 +1804,18 @@ class LiveRunSession:
                 if len(pairs) < 3:
                     pairs.append(f"{oad_label(str(k))}={vv}")
             more = f" +{len(vals)-3}项" if len(vals) > 3 else ""
-            if rec.get("empty") is True:
+            is_empty = rec.get("empty") is True
+            if is_empty:
                 val_txt, st = "(无记录)", "dim"
             else:
                 val_txt, st = (" · ".join(pairs) + more) or f"共 {len(vals)} 项", "bright_green"
+            pos_v = rec.get("position", q_pos)
             detail = {
                 "kind": "freeze_record",
                 "oad": rec_oad,
                 "meta": [
                     {"k": "记录 OAD", "v": rec_oad},
+                    {"k": "查询方式", "v": f"按时标 {q_stamp}" if q_stamp else (f"位置 {pos_v}" if pos_v is not None else "-")},
                     {"k": "冻结序号", "v": str(rec.get("sequence", "-"))},
                     {"k": "冻结时标", "v": str(rec.get("stamp", "-"))},
                     {"k": "通道/项数", "v": f"ch={rec.get('channel', 0)} · {len(vals)} 项"},
@@ -1544,9 +1832,10 @@ class LiveRunSession:
                 clk, st_chip, f"{rec_oad}#{rec.get('sequence', '-')}",
                 f"时标 {rec.get('stamp', '-')}",
                 val_txt,
-                f"ch={rec.get('channel', 0)}",
+                f"pos={pos_v}" if pos_v is not None else (f"stamp" if q_stamp else f"ch={rec.get('channel', 0)}"),
                 st,
                 detail,
+                meta={"service": "read_freeze_all_data", "position": pos_v, "query_stamp": q_stamp, "seq": rec.get("sequence"), "stamp": rec.get("stamp"), "empty": is_empty, "values": vals},
             ))
 
     def _emit_steps_fallback_locked(self, clk: str, steps_list: List[Any], limit: int = 20) -> None:
@@ -1583,41 +1872,147 @@ class LiveRunSession:
         reason = str(res.get("reason") or "")
         el_s = f"{sum_el:.2f}s" if sum_el is not None else "-"
         if short_name == "cross_time" and isinstance(data, dict):
-            clocks_d = data.get("clocks") or {}
-            clk_txt = " / ".join(f"{k}={v}" for k, v in clocks_d.items()) if clocks_d else (reason or "-")
-            for v in clocks_d.values():
+            after_d = data.get("after") if isinstance(data.get("after"), dict) else {}
+            before_d = data.get("before") if isinstance(data.get("before"), dict) else {}
+            clocks_out: Dict[str, str] = {}
+            for c_k, c_info in after_d.items():
+                cv = c_info.get("clock") if isinstance(c_info, dict) else c_info
+                if isinstance(cv, str):
+                    clocks_out[str(c_k)] = cv
+            if not clocks_out and isinstance(data.get("clock"), str):
+                clocks_out["表钟"] = data["clock"]
+            clk_txt = " / ".join(f"{k}={v}" for k, v in clocks_out.items()) if clocks_out else (reason or "-")
+            for v in clocks_out.values():
                 if isinstance(v, str) and len(v) >= 19:
                     self.meter_clock = v
-            self._append_data_locked(DataRow(clk, "双芯", "40000200", f"跨点 {data.get('boundary', '-')}", short_val(clk_txt, 54), el_s, "bold red" if stopped else "bright_green"))
+            det = {"kind": "kv", "oad": "40000200", "title": f"跨点 {data.get('boundary', '-')}", "items": [
+                {"k": "目标边界", "v": str(data.get("boundary", "-"))},
+                {"k": "起拨时刻", "v": str(data.get("start", "-"))},
+                *[{"k": f"跨前 {k}", "v": str(v.get("clock") if isinstance(v, dict) else v)} for k, v in before_d.items()],
+                *[{"k": f"跨后 {k}", "v": str(v)} for k, v in clocks_out.items()],
+            ], "raw": data}
+            self._append_data_locked(DataRow(
+                clk, "双芯", "40000200", f"跨点 {data.get('boundary', '-')}", _clip_text(clk_txt, 54), el_s,
+                "bold red" if stopped else "bright_green", det,
+                meta={"service": "cross_time", "boundary": data.get("boundary"), "before": before_d, "after": after_d, "clocks": clocks_out, "stopped": stopped},
+            ))
             return True
         if short_name == "collect_clock_change" and isinstance(data, dict):
-            for tag, key in (("校时前", "before"), ("校时后", "after")):
-                blk = data.get(key)
-                if isinstance(blk, dict):
-                    txt = " / ".join(f"{c}={v.get('decoded') if isinstance(v, dict) else v}" for c, v in blk.items())
-                    self._append_data_locked(DataRow(clk, "双芯", "40000200", f"{tag}表钟", short_val(txt, 54), el_s, "cyan" if tag == "校时前" else "bright_green"))
+            off = data.get("offset")
+            align_list = data.get("alignment") if isinstance(data.get("alignment"), list) else []
+            last_al = align_list[-1] if align_list and isinstance(align_list[-1], dict) else {}
+            align_clk = str(last_al.get("manage") or last_al.get("metering") or "-")
+            target_s = str(data.get("target") or "-")
+            set_steps = [s for s in steps_list if isinstance(s, dict) and s.get("operation") == "write"]
+            set_dar = set_steps[-1].get("dar") if set_steps else None
+            samples = data.get("samples") if isinstance(data.get("samples"), list) else []
+            s_rows = []
+            diffs: List[float] = []
+            for idx, sm in enumerate(samples, 1):
+                if not isinstance(sm, dict):
+                    continue
+                df = sm.get("difference")
+                if isinstance(df, (int, float)):
+                    diffs.append(float(df))
+                s_rows.append({
+                    "round": f"#{idx}",
+                    "manage": str(sm.get("manage") or "-"),
+                    "meter": str(sm.get("metering") or sm.get("meter") or "-"),
+                    "diff": f"{df:+.1f}s" if isinstance(df, (int, float)) else str(df or "-"),
+                })
+            d0 = f"{diffs[0]:+.1f}s" if diffs else "-"
+            dn = f"{diffs[-1]:+.1f}s" if diffs else "-"
+            dmax = f"{max(abs(x) for x in diffs):.1f}s" if diffs else "-"
+            ok_sync = (not stopped) and (bool(diffs) and abs(diffs[-1]) <= 1.0)
+            det = {
+                "kind": "table", "oad": "40000200", "title": f"偏移 {off:+}s · 10 轮双芯采样" if isinstance(off, int) else "双芯采样",
+                "meta": [{"k": "偏移量", "v": f"{off}s"}, {"k": "校前对齐", "v": align_clk}, {"k": "目标写入", "v": target_s}, {"k": "写DAR", "v": fmt_dar(set_dar)}],
+                "columns": [
+                    {"key": "round", "label": "轮", "align": "center", "mono": True},
+                    {"key": "manage", "label": "管理芯表钟", "align": "left", "mono": True},
+                    {"key": "meter", "label": "计量芯表钟", "align": "left", "mono": True},
+                    {"key": "diff", "label": "差值", "align": "right", "mono": True},
+                ],
+                "rows": s_rows, "raw": data,
+            }
+            self._append_data_locked(DataRow(
+                clk, "双芯", "40000200", f"校时偏移 {off:+}s" if isinstance(off, int) else f"校时偏移 {off}s",
+                f"首={d0} → 末={dn} (最大|差|={dmax})", el_s,
+                "bold red" if stopped else ("bright_green" if ok_sync else "bold yellow"), det,
+                meta={"service": "collect_clock_change", "offset": off, "align_clock": align_clk, "target": target_s, "dar": set_dar, "first_diff": d0, "last_diff": dn, "max_abs_diff": dmax, "diffs": diffs, "ok": ok_sync},
+            ))
             return True
         if short_name == "collect_clear_evidence" and isinstance(data, dict):
-            for key, label in (("energy", "清零后电量"), ("events", "清零后事件"), ("freezes", "清零后冻结")):
-                blk = data.get(key)
-                if isinstance(blk, dict):
-                    self._append_data_locked(DataRow(clk, "管理芯", key, label, f"共 {len(blk)} 项", el_s, "bright_cyan"))
+            en_d = data.get("energy") if isinstance(data.get("energy"), dict) else {}
+            frz_d = data.get("freezes") if isinstance(data.get("freezes"), dict) else {}
+            dem_d = data.get("demand") if isinstance(data.get("demand"), dict) else {}
+            ev_d = data.get("events") if isinstance(data.get("events"), dict) else {}
+            ev_map = ev_d.get("data") if isinstance(ev_d.get("data"), dict) else ev_d
+            e3013 = ev_map.get("13") if isinstance(ev_map, dict) else None
+            c3013 = None
+            if isinstance(e3013, dict):
+                ed = e3013.get("data") if isinstance(e3013.get("data"), dict) else e3013
+                c3013 = (ed.get("count") or {}).get("decoded") if isinstance(ed.get("count"), dict) else None
+            non_empty_frz = 0
+            for fv in frz_d.values():
+                fd = fv.get("data") if isinstance(fv, dict) and isinstance(fv.get("data"), dict) else fv
+                recs = fd.get("records") if isinstance(fd, dict) and isinstance(fd.get("records"), list) else []
+                if any(isinstance(r, dict) and not r.get("empty") for r in recs):
+                    non_empty_frz += 1
+            nonzero_ev = 0
+            for ek, ev_item in (ev_map.items() if isinstance(ev_map, dict) else []):
+                if ek in ("13", "15") or not isinstance(ev_item, dict):
+                    continue
+                ed = ev_item.get("data") if isinstance(ev_item.get("data"), dict) else ev_item
+                c_v = (ed.get("count") or {}).get("decoded") if isinstance(ed.get("count"), dict) else None
+                if isinstance(c_v, int) and c_v > 0:
+                    nonzero_ev += 1
+            self._append_data_locked(DataRow(
+                clk, "双芯", "CLEAR_EV", "清零全量证据",
+                f"冻结非空={non_empty_frz}/{len(frz_d)} · 普通事件非0={nonzero_ev} · 3013次数={c3013 if c3013 is not None else '-'}",
+                el_s, "bright_cyan",
+                {"kind": "kv", "oad": "43000300", "title": "清零证据摘要", "items": [
+                    {"k": "电量芯片组", "v": ", ".join(en_d.keys()) or "-"},
+                    {"k": "冻结非空类数", "v": f"{non_empty_frz}/{len(frz_d)}"},
+                    {"k": "普通事件非零项", "v": f"{nonzero_ev} 项"},
+                    {"k": "3013 永久记录次数", "v": str(c3013)},
+                ], "raw": data},
+                meta={"service": "collect_clear_evidence", "energy": en_d, "freezes": frz_d, "demand": dem_d, "non_empty_frz": non_empty_frz, "total_frz": len(frz_d), "nonzero_ev": nonzero_ev, "c3013": c3013},
+            ))
             return True
         if short_name == "read_neutral_current_evidence" and isinstance(data, dict):
             cur = data.get("current")
             if isinstance(cur, dict):
-                c_val, c_det = format_oad_value("20010200", cur.get("decoded") if "decoded" in cur else cur)
-                self._append_data_locked(DataRow(clk, "管理芯", "20010200", "电流监测", c_val, el_s, "bright_white", c_det))
+                n_oad = str(cur.get("address") or "20012400")
+                c_val, c_det = format_oad_value(n_oad, cur.get("decoded") if "decoded" in cur else cur)
+                self._append_data_locked(DataRow(clk, "管理芯", n_oad, "零线电流", c_val, el_s, "bright_white", c_det, meta={"service": "neutral_evidence", "field": "neutral", "raw": cur.get("decoded")}))
+            pcur = data.get("phase_current")
+            if isinstance(pcur, dict):
+                p_oad = str(pcur.get("address") or "20010200")
+                p_val, p_det = format_oad_value(p_oad, pcur.get("decoded") if "decoded" in pcur else pcur)
+                self._append_data_locked(DataRow(clk, "管理芯", p_oad, "相线电流", p_val, el_s, "bright_white", p_det, meta={"service": "neutral_evidence", "field": "phase", "raw": pcur.get("decoded")}))
+            cfg = data.get("config")
+            cfg_d = cfg.get("data") if isinstance(cfg, dict) and isinstance(cfg.get("data"), dict) else (cfg if isinstance(cfg, dict) else {})
+            if cfg_d:
+                for ck, c_info in cfg_d.items():
+                    if isinstance(c_info, dict):
+                        c_oad = str(c_info.get("oad") or ck)
+                        u = UNIT_LABELS.get(c_info.get("unit"), "")
+                        v_s = f"{c_info.get('value', '-')} {u}".strip() if "value" in c_info else _atom_str(c_info.get("decoded"))
+                        self._append_data_locked(DataRow(clk, "管理芯", c_oad, f"3040配置 {ck}", v_s, el_s, "cyan", meta={"service": "neutral_evidence", "field": f"cfg:{ck}"}))
             ev = data.get("event")
             if isinstance(ev, dict):
-                cnt = (ev.get("count") or {}).get("decoded") if isinstance(ev.get("count"), dict) else None
-                self._append_data_locked(DataRow(clk, "管理芯", "30400200", "零线电流异常事件", f"次数={cnt if cnt is not None else '-'}", el_s, "bright_yellow", {"kind": "kv", "oad": "30400200", "items": [{"k": "累计次数", "v": str(cnt)}], "raw": ev}))
+                self._emit_event_snapshot_locked(clk, "管理芯", ev, sum_el)
             return True
         if short_name in ("activate_day_tables", "activate_zone_table") and isinstance(data, dict):
             w = data.get("write") if isinstance(data.get("write"), dict) else {}
             oad = str(w.get("address") or ("40090200" if short_name == "activate_day_tables" else "40080200"))
             label = "激活备用日时段表" if short_name == "activate_day_tables" else "激活备用年时区表"
-            self._append_data_locked(DataRow(clk, "管理芯", oad, label, reason if stopped else "切套并回读完成", el_s, "bold red" if stopped else "bold green"))
+            w_dar = w.get("dar")
+            self._append_data_locked(DataRow(
+                clk, "管理芯", oad, label, reason if stopped else f"{fmt_dar(w_dar)} · 切套完成", el_s,
+                "bold red" if stopped else "bold green", meta={"service": short_name, "dar": w_dar, "stopped": stopped},
+            ))
             return True
         if short_name == "snapshot_rate_config" and isinstance(data, dict):
             dc = len(data.get("day_current") or {})
@@ -1627,10 +2022,19 @@ class LiveRunSession:
             return True
         if short_name == "restore_rate_config" and isinstance(data, list):
             ok_n = sum(1 for r in data if isinstance(r, dict) and not r.get("error") and not r.get("skipped"))
-            self._append_data_locked(DataRow(clk, "管理芯", "费率恢复", "恢复费率配置", reason if stopped else f"完成 {ok_n}/{len(data)} 项", el_s, "bold red" if stopped else "green"))
+            self._append_data_locked(DataRow(clk, "管理芯", "费率恢复", "恢复费率配置", reason if stopped else f"完成 {ok_n}/{len(data)} 项", el_s, "bold red" if stopped else "green", meta={"service": "restore_rate_config", "items": data}))
             return True
         if short_name == "restore_state" and isinstance(data, list):
-            self._append_data_locked(DataRow(clk, "双芯", "原态恢复", "恢复电表原态", reason if stopped else f"已恢复 {len(data)} 项", el_s, "bold red" if stopped else "green"))
+            det_rows = []
+            for r in data:
+                if isinstance(r, dict):
+                    det_rows.append({"item": str(r.get("oad") or r.get("kind") or r.get("chip") or "-"), "eq": "一致" if r.get("readback_equal") is True else ("不一致" if r.get("readback_equal") is False else str(r.get("gap_seconds") or "-")), "dar": fmt_dar(r.get("dar"))})
+            det = {"kind": "table", "oad": "RESTORE", "title": "原态恢复逐项回读", "columns": [
+                {"key": "item", "label": "恢复项", "align": "left", "mono": True},
+                {"key": "eq", "label": "回读/偏差", "align": "left"},
+                {"key": "dar", "label": "应答", "align": "left", "mono": True},
+            ], "rows": det_rows, "raw": data}
+            self._append_data_locked(DataRow(clk, "双芯", "原态恢复", "恢复电表原态", reason if stopped else f"已恢复 {len(data)} 项", el_s, "bold red" if stopped else "green", det, meta={"service": "restore_state", "items": data}))
             return True
         if short_name == "collect_freezes" and isinstance(data, list):
             for item in data:
@@ -1705,16 +2109,17 @@ class LiveRunSession:
                 if not isinstance(w, dict):
                     continue
                 eq = comp.get(k)
-                val = "写入且回读一致" if eq is True else fmt_dar(w.get("dar"))
-                self._append_data_locked(DataRow(clk, "管理芯", oad_map.get(k, k), f"配置 {oad_label(oad_map.get(k, k))}", val, "回读比对", "bold green" if eq is True else "bold yellow"))
+                o_code = oad_map.get(k, k)
+                val = f"{fmt_dar(w.get('dar'))} / 回读{'一致' if eq is True else '不一致'}" if w.get("dar") in (0, None) else fmt_dar(w.get("dar"))
+                self._append_data_locked(DataRow(clk, "管理芯", o_code, f"配置 {oad_label(o_code)}", val, "配置回读", "bold green" if eq is True else "bold yellow", meta={"service": "configure_bluetooth", "key": k, "eq": eq, "dar": w.get("dar")}))
         elif short_name == "collect_bluetooth_communication":
             scan = data.get("scan") or []
             tgt = str(data.get("target") or "-")
             hit = next((d for d in scan if isinstance(d, dict) and str(d.get("address", "")).lower() == tgt.lower()), None)
             if hit:
-                self._append_data_locked(DataRow(clk, "BLE", tgt[-8:], "蓝牙广播扫描", f"命中 {hit.get('name') or '-'} (RSSI={hit.get('rssi')}dBm)", f"共扫{len(scan)}台", "bold bright_green"))
+                self._append_data_locked(DataRow(clk, "BLE", tgt[-8:], "蓝牙广播扫描", f"命中 {hit.get('name') or '-'} (RSSI={hit.get('rssi')}dBm)", f"共扫{len(scan)}台", "bold bright_green", meta={"service": "ble_scan", "mac": tgt, "rssi": hit.get("rssi"), "name": hit.get("name"), "count": len(scan)}))
             else:
-                self._append_data_locked(DataRow(clk, "BLE", tgt[-8:], "蓝牙广播扫描", f"未命中目标 (共扫{len(scan)}台)", "-", "bold red"))
+                self._append_data_locked(DataRow(clk, "BLE", tgt[-8:], "蓝牙广播扫描", f"未命中目标 (共扫{len(scan)}台)", "-", "bold red", meta={"service": "ble_scan", "mac": tgt, "count": len(scan)}))
             for ph, ph_cn in (("first_connection", "BLE首次通信"), ("reconnection", "BLE重连通信"), ("idle", "BLE空闲观察")):
                 pv = data.get(ph)
                 if not isinstance(pv, dict):
@@ -1722,18 +2127,28 @@ class LiveRunSession:
                 pd = pv.get("data") or {}
                 connected = pd.get("connected")
                 mtu = (pd.get("state") or {}).get("mtu") if isinstance(pd.get("state"), dict) else None
+                reads = pd.get("reads") or []
+                ok_reads = sum(1 for r in reads if isinstance(r, dict) and isinstance(r.get("operation"), dict) and r["operation"].get("response_choice") == "Data")
+                det_rows = []
+                for r in reads:
+                    op = r.get("operation") if isinstance(r, dict) else None
+                    if isinstance(op, dict):
+                        r_oad = str(r.get("oad") or op.get("address") or "-")
+                        rv = short_val(op.get("decoded"), 36, r_oad) if op.get("response_choice") == "Data" else fmt_dar(op.get("dar"))
+                        det_rows.append({"round": f"R{r.get('round', '-')}", "oad": r_oad, "name": oad_label(r_oad), "val": rv})
+                det = {"kind": "table", "oad": ph, "title": f"{ph_cn} 明细", "columns": [
+                    {"key": "round", "label": "轮", "align": "center", "mono": True},
+                    {"key": "oad", "label": "OAD", "align": "left", "mono": True},
+                    {"key": "name", "label": "名称", "align": "left"},
+                    {"key": "val", "label": "读回值", "align": "left"},
+                ], "rows": det_rows, "raw": pv} if det_rows else {"kind": "kv", "oad": ph, "items": [{"k": "连接", "v": str(connected)}, {"k": "MTU", "v": str(mtu)}], "raw": pv}
                 if pv.get("stopped"):
-                    self._append_data_locked(DataRow(clk, "BLE", ph[:10], ph_cn, str(pv.get("reason") or "中断")[:46], f"{'已连' if connected else '未连'} MTU={mtu or '-'}", "bold red"))
+                    self._append_data_locked(DataRow(clk, "BLE", ph[:10], ph_cn, str(pv.get("reason") or "中断")[:46], f"{'已连' if connected else '未连'} MTU={mtu or '-'}", "bold red", det, meta={"service": "ble_phase", "phase": ph, "connected": connected, "mtu": mtu, "ok_reads": ok_reads, "total_reads": len(reads)}))
                 else:
-                    extra = f"观察{pd['idle']['observed_seconds']}s 断开={pd['idle']['disconnected']}" if isinstance(pd.get("idle"), dict) else f"读{len(pd.get('reads') or [])}项 MTU={mtu or '-'}"
+                    extra = f"观察{pd['idle']['observed_seconds']}s 断开={pd['idle']['disconnected']}" if isinstance(pd.get("idle"), dict) else f"通过 {ok_reads}/{len(reads)} · MTU={mtu or '-'}"
                     clk_r = pd.get("clock_read") if isinstance(pd.get("clock_read"), dict) else {}
                     val = f"表钟={short_val(clk_r.get('decoded'))}" if clk_r.get("decoded") else "链路正常"
-                    self._append_data_locked(DataRow(clk, "BLE", ph[:10], ph_cn, val, extra, "bold bright_green"))
-                for r in (pd.get("reads") or [])[:15]:
-                    op = r.get("operation") if isinstance(r, dict) else None
-                    if isinstance(op, dict) and op.get("response_choice") == "Data":
-                        r_oad = str(r.get("oad") or op.get("address") or "-")
-                        self._append_data_locked(DataRow(clk, "BLE", r_oad, f"R{r.get('round', '')} {oad_label(r_oad)}", short_val(op.get("decoded")), f"{float(op.get('elapsed') or 0):.2f}s", "bright_white"))
+                    self._append_data_locked(DataRow(clk, "BLE", ph[:10], ph_cn, val, extra, "bold bright_green", det, meta={"service": "ble_phase", "phase": ph, "connected": connected, "mtu": mtu, "ok_reads": ok_reads, "total_reads": len(reads), "idle": pd.get("idle")}))
         elif short_name == "collect_bluetooth_switch":
             for ph, cn in (("disable", "关闭蓝牙验证"), ("enable", "开启蓝牙验证")):
                 pv = data.get(ph)
@@ -1743,20 +2158,22 @@ class LiveRunSession:
                 conn = pv.get("connection") or {}
                 ok = (cmd.get("dar") in (0, None)) and not conn.get("stopped")
                 val = f"{fmt_dar(cmd.get('dar'))} · 广播可见={pv.get('visible')}"
-                self._append_data_locked(DataRow(clk, "管理芯", "F20B0300", cn, val, str(conn.get("reason") or "OK")[:18], "bold green" if ok else "bold yellow"))
+                self._append_data_locked(DataRow(clk, "管理芯", "F20B0300", cn, val, str(conn.get("reason") or "OK")[:22], "bold green" if ok else "bold yellow", meta={"service": "ble_switch", "phase": ph, "dar": cmd.get("dar"), "visible": pv.get("visible")}))
         elif short_name == "collect_bluetooth_pulse":
             cmd = data.get("command") or {}
             ex = data.get("exit") or {}
             ok = cmd.get("dar") in (0, None) and ex.get("dar") in (0, None)
-            self._append_data_locked(DataRow(clk, "管理芯", "F20B8000", "蓝牙检定脉冲", f"启动{fmt_dar(cmd.get('dar'))} / 退出{fmt_dar(ex.get('dar'))}", f"保持{data.get('observed_seconds', '-')}s", "bold green" if ok else "bold yellow"))
+            self._append_data_locked(DataRow(clk, "管理芯", "F20B8000", "蓝牙检定脉冲", f"启动{fmt_dar(cmd.get('dar'))} / 退出{fmt_dar(ex.get('dar'))}", f"保持{data.get('observed_seconds', '-')}s", "bold green" if ok else "bold yellow", meta={"service": "ble_pulse", "start_dar": cmd.get("dar"), "exit_dar": ex.get("dar"), "seconds": data.get("observed_seconds")}))
         elif short_name == "restore_bluetooth_config":
             skipped = data.get("skipped") or {}
             comp = data.get("comparison") or {}
+            oad_map = {"slaves": "F20B0400", "parameters": "F20B0600", "locks": "F20B0700"}
             for k in set(list(skipped.keys()) + list(comp.keys())):
+                o_code = oad_map.get(k, k)
                 if k in skipped:
-                    self._append_data_locked(DataRow(clk, "管理芯", k, "恢复蓝牙配置", f"跳过: {skipped[k]}", "-", "yellow"))
+                    self._append_data_locked(DataRow(clk, "管理芯", o_code, "恢复蓝牙配置", f"跳过: {skipped[k]}", "-", "yellow", meta={"service": "restore_bluetooth", "key": k, "skipped": True}))
                 else:
-                    self._append_data_locked(DataRow(clk, "管理芯", k, "恢复蓝牙配置", "恢复一致" if comp.get(k) else "未确认", "-", "green" if comp.get(k) else "yellow"))
+                    self._append_data_locked(DataRow(clk, "管理芯", o_code, "恢复蓝牙配置", "恢复一致" if comp.get(k) else "未确认", "-", "green" if comp.get(k) else "yellow", meta={"service": "restore_bluetooth", "key": k, "eq": comp.get(k)}))
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
