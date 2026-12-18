@@ -337,21 +337,21 @@ class Collector:
                 self.expect_config(f'确认本轮当前日时段表{number}已启用', objects.DAY_CURRENT[number - 1],
                                    table_raw(DAY_TABLES[number]))
             runlog.step('采集 8 张日时段表交界计量', f'年份 {year}')
-            n0 = len(self.evidence['windows'])
+            n0 = len(self.evidence['measurements'])
             self.collect_day_tables(year)
-            w_sub = self.evidence['windows'][n0:]
+            w_sub = self.evidence['measurements'][n0:]
             runlog.sheet('phases', 'day_tables', {'windows': f'{len(w_sub)}/{len(w_sub)}', 'status': f'已采 {len(w_sub)} 窗口'}, status='ok')
             runlog.step('采集 8 张日时段表交界计量', '完成', status='ok')
             runlog.step('采集 8 个年时区边界计量', f'年份 {year}')
-            n1 = len(self.evidence['windows'])
+            n1 = len(self.evidence['measurements'])
             self.collect_zone_boundaries(year)
-            w_sub = self.evidence['windows'][n1:]
+            w_sub = self.evidence['measurements'][n1:]
             runlog.sheet('phases', 'zone_bounds', {'windows': f'{len(w_sub)}/{len(w_sub)}', 'status': f'已采 {len(w_sub)} 窗口'}, status='ok')
             runlog.step('采集 8 个年时区边界计量', '完成', status='ok')
             runlog.step('采集公共假日与周休日优先级计量', f'年份 {year}')
-            n2 = len(self.evidence['windows'])
+            n2 = len(self.evidence['measurements'])
             self.collect_special_days(year)
-            w_sub = self.evidence['windows'][n2:]
+            w_sub = self.evidence['measurements'][n2:]
             runlog.sheet('phases', 'special_days', {'windows': f'{len(w_sub)}/{len(w_sub)}', 'status': f'已采 {len(w_sub)} 窗口'}, status='ok')
             runlog.step('采集公共假日与周休日优先级计量', '完成', status='ok')
         except Exception as exc:

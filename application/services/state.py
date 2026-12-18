@@ -105,7 +105,10 @@ def restore_state(meter, state, *, chips=None, timeout=3.0, quiet=True):
         row = dict(kind='freeze', original=item)
         rows.append(row)
         attempt(row, 'result', lambda: freeze_services.write_config(meter, item['subclass'], item['entries'], chip=item['chip'], timeout=timeout, quiet=quiet))
-    for chip, original in state.get('clocks', {}).items():
+    clock_items = list(state.get('clocks', {}).items())
+    clock_items.sort(key=lambda kv: 0 if kv[0] == '计量芯' else 1)  # 双芯表先恢复计量芯，让管理芯自动同步
+    meter_clock_restored = False
+    for chip, original in clock_items:
         if chips is not None and chip not in chips:
             continue
         row = dict(kind='clock', chip=chip, target=None, write=None, readback=None, gap_seconds=None)
@@ -117,11 +120,36 @@ def restore_state(meter, state, *, chips=None, timeout=3.0, quiet=True):
             row['errors'] = [dict(stage='target', type=type(exc).__name__, message=str(exc))]
             failed = True
             continue
-        attempt(row, 'write', lambda: clocks.set_clock(meter, target, chip=chip, timeout=timeout, quiet=quiet))
+        if chip == '管理芯' and meter_clock_restored:  # 双芯管理芯随计量芯自动同步，先等同步再核对，不强写触发 DAR=255
+            read = None
+            synced = False
+            for poll_i in range(4):
+                if poll_i > 0:
+                    time.sleep(0.8)
+                read = clocks.read_clock(meter, chip=chip, timeout=timeout, quiet=quiet)
+                steps.append(read)
+                if read and not op.failed(read) and read['decoded']:
+                    try:
+                        now_target = _date(original) + timedelta(seconds=int(time.monotonic() - state['started']))
+                        gap = (_date(read['decoded']) - now_target).total_seconds()
+                        row['target'] = str(now_target)
+                        row['readback'] = read
+                        row['gap_seconds'] = gap
+                        if abs(gap) <= 3.0:
+                            row['synced_from'] = '计量芯'
+                            synced = True
+                            break
+                    except Exception:
+                        pass
+            if synced:
+                continue
+        w_res = attempt(row, 'write', lambda: clocks.set_clock(meter, target, chip=chip, timeout=timeout, quiet=quiet))
         read = attempt(row, 'readback', lambda: clocks.read_clock(meter, chip=chip, timeout=timeout, quiet=quiet))
         if read and not op.failed(read) and read['decoded']:
             try:
                 row['gap_seconds'] = (_date(read['decoded']) - target).total_seconds()
+                if chip == '计量芯' and w_res and not op.failed(w_res):
+                    meter_clock_restored = True
             except Exception as exc:
                 row.setdefault('errors', []).append(dict(stage='gap_seconds', type=type(exc).__name__, message=str(exc)))
                 failed = True

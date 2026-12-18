@@ -24,7 +24,7 @@ def read_freeze_all_data(meter, subclass, *, position=1, stamp=None,
         if not isinstance(stamp, str):
             raise ValueError('冻结时标须为YYYY-MM-DD HH:MM:SS字符串')
         datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
-    data = dict(subclass=subclass, config_oad=f'50{subclass:02X}0300',
+    data = dict(subclass=subclass, position=position, stamp=stamp, config_oad=f'50{subclass:02X}0300',
                 record_oad=f'50{subclass:02X}0200', config=None, records=[])
     runlog.step(f'读取冻结记录 {data["record_oad"]}', f'{chip} pos={position}' + (f' stamp={stamp}' if stamp else ''))
     steps = []
@@ -56,11 +56,17 @@ def read_freeze_all_data(meter, subclass, *, position=1, stamp=None,
         locked_stamp, locked_seq = stamp, None
         for start in range(0, len(keys), 6):
             batch = keys[start:start + 6]
-            step = freezes.read_record(meter, subclass, batch, pos=position,
-                                       stamp=locked_stamp if locked_seq is None else None,
-                                       sequence=locked_seq, chip=chip,
-                                       timeout=timeout, quiet=quiet)
-            steps.append(step)
+            step = None
+            for attempt in range(2):  # 单批冻结记录偶发通信超时重试 1 次，DAR 拒绝不重试
+                step = freezes.read_record(meter, subclass, batch, pos=position,
+                                           stamp=locked_stamp if locked_seq is None else None,
+                                           sequence=locked_seq, chip=chip,
+                                           timeout=timeout, quiet=quiet)
+                steps.append(step)
+                if not op.failed(step) or step.get('dar') is not None:
+                    break
+                if attempt == 0:
+                    time.sleep(0.3)
             if op.failed(step) or step.get('decoded') is None:
                 row['errors'].append(dict(oads=batch, reason='冻结记录读取失败'))
                 stopped = True
