@@ -414,11 +414,12 @@ class WorkspaceCatalog:
 class FlowStep:
     key: str
     title: str
-    status: str = "running"  # "running" | "ok" | "fail"
+    status: str = "running"  # "running" | "ok" | "fail" | "pending" | "skipped"
     detail: str = ""
     started: float = 0.0
     elapsed: Optional[float] = None
     count: int = 1
+    substeps: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -917,6 +918,8 @@ class LiveRunSession:
         self._frame_by_tid: Dict[str, int] = {}
         self._live_by_tid: Dict[str, int] = {}
         self._wait_idx: Dict[str, int] = {}
+        self._active_stage_idx: int = 0
+        self._last_stage_key: str = self.steps[0].key if self.steps else "init"
 
     @property
     def is_running(self) -> bool:
@@ -1109,6 +1112,9 @@ class LiveRunSession:
                         st.elapsed = round(now - st.started, 2) if st.started else 0.0
                     elif st.status == "pending" and st.key != "done":
                         st.status = "skipped"
+                    for sub in st.substeps:
+                        if sub.get("status") == "running":
+                            sub["status"] = "fail"
                 done_st = next((s for s in self.steps if s.key == "done"), None)
                 if done_st is not None:
                     done_st.title = "用户手动终止"
@@ -1137,6 +1143,9 @@ class LiveRunSession:
                 st.elapsed = round(self.ended_mono - st.started, 2) if st.started else 0.0
             elif st.status == "pending" and st.key != "done":
                 st.status = "skipped"
+            for sub in st.substeps:
+                if sub.get("status") == "running":
+                    sub["status"] = "ok" if ok else "fail"
         done_title = "执行完成" if ok else f"异常结束 (exit={rc})"
         done_detail = f"总耗时 {elapsed:.1f}s · TX {self.tx_count} / RX {self.rx_count}"
         done_st = next((s for s in self.steps if s.key == "done"), None)
@@ -1158,8 +1167,80 @@ class LiveRunSession:
             ))
         self.seq += 1
 
-    def _step_locked(self, key: str, title: str, detail: str = "", status: str = "running", elapsed: Optional[float] = None) -> None:
+    def _find_active_stage_locked(self) -> Optional[FlowStep]:
+        for idx in range(len(self.steps) - 1, -1, -1):
+            st = self.steps[idx]
+            if st.status == "running" and st.key != "done":
+                return st
+        if 0 <= self._active_stage_idx < len(self.steps) and self.steps[self._active_stage_idx].key != "done":
+            return self.steps[self._active_stage_idx]
+        for idx in range(len(self.steps) - 1, -1, -1):
+            st = self.steps[idx]
+            if st.status != "pending" and st.key != "done":
+                return st
+        return self.steps[0] if self.steps else None
+
+    def _close_stage_substeps_locked(self, st: FlowStep, final_status: str = "ok") -> None:
+        for sub in st.substeps:
+            if sub.get("status") == "running":
+                sub["status"] = final_status
+
+    def _append_substep_locked(
+        self,
+        title: str,
+        detail: str = "",
+        status: str = "ok",
+        elapsed: Optional[float] = None,
+        *,
+        key: str = "",
+        clock: str = "",
+    ) -> None:
+        stage = self._find_active_stage_locked()
+        if stage is None:
+            return
+        clk = clock or datetime.now().strftime("%H:%M:%S")
+        el_val = round(float(elapsed), 2) if isinstance(elapsed, (int, float)) else None
+        if key:
+            for sub in reversed(stage.substeps[-4:]):
+                if sub.get("key") == key and sub.get("status") == "running":
+                    sub["title"] = title
+                    if detail:
+                        sub["detail"] = detail
+                    sub["status"] = status
+                    if el_val is not None:
+                        sub["elapsed"] = el_val
+                    sub["clock"] = clk
+                    return
+        if stage.substeps:
+            last = stage.substeps[-1]
+            if last.get("title") == title and last.get("detail") == detail and last.get("status") == status:
+                if el_val is not None:
+                    last["elapsed"] = el_val
+                return
+        stage.substeps.append({
+            "key": key,
+            "clock": clk,
+            "title": title,
+            "detail": detail,
+            "status": status,
+            "elapsed": el_val,
+        })
+        if len(stage.substeps) > 80:
+            stage.substeps = stage.substeps[:8] + stage.substeps[-72:]
+
+    def _step_locked(
+        self,
+        key: str,
+        title: str,
+        detail: str = "",
+        status: str = "running",
+        elapsed: Optional[float] = None,
+        *,
+        clock: str = "",
+        from_script: bool = False,
+    ) -> None:
         now = time.monotonic()
+        clk = clock or datetime.now().strftime("%H:%M:%S")
         self.sheet.on_step(title, detail, status, self.seq + 1)
         planned_key = self.sheet.match_planned_key(key, title)
         target_key = planned_key or key
@@ -1175,39 +1256,62 @@ class LiveRunSession:
             for j, st in enumerate(self.steps):
                 if j != target_idx and st.status == "running":
                     st.status = "ok"
+                    self._close_stage_substeps_locked(st, "ok")
                     if st.elapsed is None:
                         st.elapsed = round(now - st.started, 2) if st.started else 0.0
             was_pending = cur.status == "pending"
+            single_lifecycle_keys = ("init", "serial", "enter_factory", "snapshot", "restore", "exit_factory", "done")
             if was_pending:
                 cur.started = now
                 cur.count = 1
-            elif not (cur.status == "running" and status in ("ok", "fail")):
+            elif self._last_stage_key != target_key and target_key not in single_lifecycle_keys:
                 cur.count += 1
             if not planned_key:
                 cur.title = title
+            if from_script and detail and detail not in ("完成", "已完成", "进行中", cur.detail):
+                self._active_stage_idx = target_idx
+                self._append_substep_locked(title, detail, status, elapsed, key=f"stage:{target_key}:{detail[:24]}", clock=clk)
             if detail:
                 cur.detail = detail
-            cur.status = status
+            if not (cur.status == "fail" and status == "ok" and not from_script):
+                cur.status = status
+            if status in ("ok", "fail"):
+                self._close_stage_substeps_locked(cur, "ok" if status == "ok" else "fail")
             if elapsed is not None:
-                cur.elapsed = elapsed
+                cur.elapsed = round(float(elapsed), 2)
             elif status in ("ok", "fail"):
-                cur.elapsed = round(now - cur.started, 2) if cur.started else 0.0
+                if cur.elapsed is None or from_script or was_pending:
+                    cur.elapsed = round(now - cur.started, 2) if cur.started else 0.0
+            self._active_stage_idx = target_idx
+            self._last_stage_key = target_key
             return
+
+        active_stage = self._find_active_stage_locked()
+        has_blueprint = self.sheet.kind != "generic" and len(self.sheet.planned_steps) > 3
+        if active_stage is not None and active_stage.key not in ("init", "done"):
+            if active_stage.status == "running" or (has_blueprint and active_stage.key != "serial"):
+                self._append_substep_locked(title, detail, status, elapsed, key=key, clock=clk)
+                return
 
         for st in self.steps:
             if st.status == "running":
                 st.status = "ok"
+                self._close_stage_substeps_locked(st, "ok")
                 if st.elapsed is None:
                     st.elapsed = round(now - st.started, 2) if st.started else 0.0
         new_step = FlowStep(key=key, title=title, status=status, detail=detail, started=now, elapsed=elapsed)
-        insert_at = len(self.steps)
+        insert_at = min(self._active_stage_idx + 1, len(self.steps))
         for idx, st in enumerate(self.steps):
             if st.status == "pending" and st.key in ("restore", "exit_factory", "done"):
-                insert_at = idx
+                insert_at = min(insert_at, idx)
                 break
         self.steps.insert(insert_at, new_step)
+        self._active_stage_idx = insert_at
+        self._last_stage_key = key
         if len(self.steps) > 48:
-            self.steps = self.steps[-48:]
+            drop = len(self.steps) - 48
+            self.steps = self.steps[drop:]
+            self._active_stage_idx = max(0, self._active_stage_idx - drop)
 
     def _append_live_locked(self, item: LiveLogItem, tid: str = "") -> None:
         self.live_log.append(item)
@@ -1325,6 +1429,8 @@ class LiveRunSession:
                     str(evt.get("title") or "步骤"),
                     str(evt.get("detail") or ""),
                     status=str(evt.get("status") or "running"),
+                    clock=clk,
+                    from_script=True,
                 )
                 st_s = str(evt.get("status") or "running")
                 self._append_event_locked(
@@ -1339,9 +1445,11 @@ class LiveRunSession:
             elif kind == "exception":
                 err = f"{evt.get('error', 'Exception')}: {evt.get('message', '')}"
                 self.error_msg = err
-                if self.steps:
-                    self.steps[-1].status = "fail"
-                    self.steps[-1].detail = err[:60]
+                act_st = self._find_active_stage_locked()
+                if act_st is not None:
+                    act_st.status = "fail"
+                    act_st.detail = err[:60]
+                    self._append_substep_locked("脚本异常", err[:80], "fail", clock=clk)
                 self._append_event_locked(clk, "ERR", err, "bold red")
                 self._append_data_locked(DataRow(clk, "-", "异常", str(evt.get("error") or "Error"), str(evt.get("message") or "")[:54], "-", "bold red"))
             elif kind == "text":
@@ -1401,11 +1509,12 @@ class LiveRunSession:
                 return
             self._append_event_locked(clk, "INFO", text[:120], "bright_white")
             if "拨钟" in text:
-                self._step_locked("clock", "表钟调整与等待", text[:52], status="running")
+                self._append_substep_locked("表钟调整与等待", text[:64], "running", key="clock_text", clock=clk)
             elif "恢复回读" in text:
                 m_oad = re.search(r"'oad':\s*'([0-9A-Fa-f]{8})'", text)
-                detail = f"已恢复 {m_oad.group(1)} ({oad_label(m_oad.group(1))})" if m_oad else "已回读确认"
-                self._step_locked("restore", "恢复电表原态", detail, status="ok")
+                detail = f"{m_oad.group(1)} ({oad_label(m_oad.group(1))})" if m_oad else "已回读确认"
+                self._step_locked("restore", "恢复电表原态", f"已恢复 {detail}", status="running", clock=clk)
+                self._append_substep_locked("恢复回读确认", detail, "ok", clock=clk)
             elif ("异常" in text or "超时" in text or "失败" in text) and not text.startswith(("[阶段", "[7-1 ")):
                 self._append_data_locked(DataRow(clk, "-", "提示", "运行告警", text[:56], "-", "bold yellow"))
         elif text.startswith(("!!", "[调试]")):
@@ -1492,7 +1601,7 @@ class LiveRunSession:
                 items = data["items"]
                 st_logic, st_chip = _chip_logic_and_name(raw_chip or (steps_list[0].get("chip") if steps_list and isinstance(steps_list[0], dict) else "管理芯"))
                 st_chip = st_chip or "管理芯"
-                self._step_locked(f"read_vals:{st_chip}", f"读取工程量数据 ({st_chip})", f"共 {len(items)} 项", "ok", sum_el)
+                self._append_substep_locked(f"读工程量 ({st_chip})", f"共 {len(items)} 项", "ok", sum_el, clock=clk)
                 for oad, info in items.items():
                     if not isinstance(info, dict):
                         continue
@@ -1519,7 +1628,8 @@ class LiveRunSession:
             if "clocks" in data and "parameters" in data:
                 n_p = len(data.get("parameters") or [])
                 n_c = len(data.get("clocks") or {})
-                self._step_locked("snapshot", "保存电表原态", f"表钟 {n_c} / 参数 {n_p} 项", "ok", sum_el)
+                self._step_locked("snapshot", "保存电表原态", f"表钟 {n_c} / 参数 {n_p} 项", "ok", sum_el, clock=clk)
+                self._append_substep_locked("原态快照回读", f"表钟 {n_c} / 参数 {n_p} 项", "ok", sum_el, clock=clk)
                 for c_chip, c_val in (data.get("clocks") or {}).items():
                     if isinstance(c_val, str):
                         self.meter_clock = c_val
@@ -1534,7 +1644,7 @@ class LiveRunSession:
             if short_name == "read_raw_values" and data:
                 st_logic, st_chip = _chip_logic_and_name(raw_chip or (steps_list[0].get("chip") if steps_list and isinstance(steps_list[0], dict) else "管理芯"))
                 st_chip = st_chip or "管理芯"
-                self._step_locked(f"read_vals:{st_chip}", f"读取电表数据 ({st_chip})", f"原始 {len(data)} 项", "ok", sum_el)
+                self._append_substep_locked(f"读原始数据 ({st_chip})", f"共 {len(data)} 项", "ok", sum_el, clock=clk)
                 for oad, val in list(data.items())[:20]:
                     v_str, v_det = format_oad_value(str(oad), val)
                     self._append_data_locked(DataRow(clk, st_chip, str(oad), oad_label(str(oad)), v_str, "原始值", "white", v_det, meta={"service": "read_raw_values", "raw": val, "logic": st_logic}))
@@ -1557,6 +1667,7 @@ class LiveRunSession:
                 eq = data.get("readback_equal")
                 ok = not res.get("stopped") and w_dar in (0, None)
                 val_s = f"{fmt_dar(w_dar) if w_dar is not None else 'OK'} · 回读{'一致' if eq is True else ('不一致' if eq is False else '-')}"
+                self._append_substep_locked(f"写冻结配置 {w_addr}", val_s, "ok" if ok else "fail", sum_el, clock=clk)
                 self._append_data_locked(DataRow(
                     clk, st_chip, w_addr, f"写冻结配置 {w_addr}", val_s, el_s,
                     "green" if ok else "bold red", rb_det,
@@ -1634,18 +1745,18 @@ class LiveRunSession:
             return
         if op == "write":
             ok = dar in (0, None) and not err
-            self._step_locked(f"write:{addr[:4]}", f"写入参数 {addr}", f"DAR={dar if dar is not None else 'OK'}", "ok" if ok else "fail", el)
+            self._append_substep_locked(f"写 {addr} {oad_label(addr)}", fmt_dar(dar) if dar is not None else "OK", "ok" if ok else "fail", el, clock=clk)
             self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"写 {oad_label(addr)}", fmt_dar(dar) if dar is not None else "OK", el_s, "green" if ok else "bold red", meta={"op": "write", "dar": dar, "ok": ok, "logic": chip_logic}))
         elif op == "action":
             ok = dar in (0, None) and not err
             act_lbl = "电表清零动作" if addr == "43000300" else oad_label(addr)
-            self._step_locked(f"action:{addr[:4]}", f"执行动作 {addr}", f"DAR={dar if dar is not None else 'OK'}", "ok" if ok else "fail", el)
+            self._append_substep_locked(f"动作 {addr} {act_lbl}", fmt_dar(dar) if dar is not None else "OK", "ok" if ok else "fail", el, clock=clk)
             self._append_data_locked(DataRow(clk, chip or "管理芯", addr, f"动作 {act_lbl}", fmt_dar(dar) if dar is not None else "OK", el_s, "bright_yellow" if ok else "bold red", meta={"op": "action", "dar": dar, "ok": ok, "logic": chip_logic}))
         elif op == "read" and addr == "40000200":
             val = short_val(res.get("decoded"))
             if not chip_logic:
                 self.meter_clock = val
-            self._step_locked("read_clock", f"读取表钟 ({chip or '管理芯'})", val, "ok", el)
+            self._append_substep_locked(f"读表钟 ({chip or '管理芯'})", val, "ok" if not err else "fail", el, clock=clk)
             self._append_data_locked(DataRow(clk, chip or "管理芯", addr, "表钟", val, el_s, "bright_white", meta={"op": "read", "logic": chip_logic, "dar": dar}))
         elif op == "read" and addr != "-":
             ok = not err and dar in (None, 0)
@@ -1655,10 +1766,10 @@ class LiveRunSession:
                 val_s, det = _clip_text(err, 56), None
             else:
                 val_s, det = format_oad_value(addr, res.get("decoded"))
-            self._step_locked(f"read:{addr[:4]}", f"读取对象 {addr}", oad_label(addr), "ok" if ok else "fail", el)
+            self._append_substep_locked(f"读 {addr} {oad_label(addr)}", _clip_text(val_s, 42), "ok" if ok else "fail", el, clock=clk)
             self._append_data_locked(DataRow(clk, chip or "管理芯", addr, oad_label(addr), val_s, el_s, "white" if ok else "bold red", det, meta={"op": "read", "dar": dar, "ok": ok, "decoded": res.get("decoded"), "logic": chip_logic}))
         elif isinstance(data, list) and "restore" in name:
-            self._step_locked("restore", "恢复电表原态", f"已恢复 {len(data)} 项", "ok")
+            self._step_locked("restore", "恢复电表原态", f"已恢复 {len(data)} 项", "ok", sum_el, clock=clk)
         elif steps_list:
             self._emit_steps_fallback_locked(clk, steps_list)
 
@@ -1799,7 +1910,9 @@ class LiveRunSession:
         rec_oad = str(data.get("record_oad") or f"50{int(data.get('subclass', 0)):02X}0200")
         q_pos = data.get("position")
         q_stamp = data.get("stamp")
-        self._step_locked(f"freeze_all:{st_chip}", f"采集全量冻结数据 ({st_chip})", f"{rec_oad} · {len(recs)} 条", "ok", sum_el)
+        pos_tag = f"按时标 {q_stamp}" if q_stamp else (f"上{q_pos}次" if q_pos is not None else "")
+        sub_det = f"{rec_oad}{(' · ' + pos_tag) if pos_tag else ''} · {len(recs)} 条"
+        self._append_substep_locked(f"采全量冻结 ({st_chip})", sub_det, "ok", sum_el, clock=clk)
         for rec in recs:
             if not isinstance(rec, dict):
                 continue
@@ -1904,6 +2017,14 @@ class LiveRunSession:
                 *[{"k": f"跨前 {k}", "v": str(v.get("clock") if isinstance(v, dict) else v)} for k, v in before_d.items()],
                 *[{"k": f"跨后 {k}", "v": str(v)} for k, v in clocks_out.items()],
             ], "raw": data}
+            self._append_substep_locked(
+                f"跨点 {data.get('boundary', '-')}",
+                reason if stopped else _clip_text(clk_txt, 46),
+                "fail" if stopped else "ok",
+                sum_el,
+                key="clock_text",
+                clock=clk,
+            )
             self._append_data_locked(DataRow(
                 clk, "双芯", "40000200", f"跨点 {data.get('boundary', '-')}", _clip_text(clk_txt, 54), el_s,
                 "bold red" if stopped else "bright_green", det,
@@ -2047,6 +2168,8 @@ class LiveRunSession:
                 {"key": "eq", "label": "回读/偏差", "align": "left"},
                 {"key": "dar", "label": "应答", "align": "left", "mono": True},
             ], "rows": det_rows, "raw": data}
+            self._step_locked("restore", "恢复电表原态", reason if stopped else f"已恢复 {len(data)} 项", "fail" if stopped else "ok", sum_el, clock=clk)
+            self._append_substep_locked("原态恢复执行", reason if stopped else f"共 {len(data)} 项", "fail" if stopped else "ok", sum_el, clock=clk)
             self._append_data_locked(DataRow(clk, "双芯", "原态恢复", "恢复电表原态", reason if stopped else f"已恢复 {len(data)} 项", el_s, "bold red" if stopped else "green", det, meta={"service": "restore_state", "items": data}))
             return True
         if short_name == "collect_freezes" and isinstance(data, list):

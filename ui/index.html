@@ -288,9 +288,9 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); }
 
 .center-col { flex: 1; min-width: 300px; }
 .upper-work { flex: 1; min-height: 130px; display: flex; overflow: hidden; }
-.step-rail { width: var(--step-rail-w); min-width: 145px; flex-shrink: 0; background: var(--bg-1); }
+.step-rail { width: var(--step-rail-w); min-width: 165px; flex-shrink: 0; background: var(--bg-1); }
 .step-row {
-  position: relative; padding: 4px 7px 4px 20px; border-bottom: 1px solid var(--border-sub);
+  position: relative; padding: 5px 7px 5px 20px; border-bottom: 1px solid var(--border-sub);
   cursor: pointer;
 }
 .step-row:hover { background: var(--bg-hover); }
@@ -298,21 +298,52 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); }
 .step-row.fail { background: var(--red-soft); }
 .step-row.skipped { opacity: .48; }
 .step-row::before { content: ""; position: absolute; left: 9px; top: 0; bottom: 0; width: 1px; background: var(--border-strong); }
-.step-row:first-child::before { top: 10px; }
-.step-row:last-child::before { bottom: calc(100% - 10px); }
+.step-row:first-child::before { top: 11px; }
+.step-row:last-child::before { bottom: calc(100% - 11px); }
 .step-mk {
-  position: absolute; left: 5px; top: 7px; width: 9px; height: 9px; border-radius: 50%;
+  position: absolute; left: 5px; top: 8px; width: 9px; height: 9px; border-radius: 50%;
   background: var(--bg-1); border: 1.5px solid var(--border-strong); z-index: 1;
 }
 .step-row.ok .step-mk { background: var(--green); border-color: var(--green); }
 .step-row.running .step-mk { background: var(--amber); border-color: var(--amber); animation: pulse 1.1s infinite; }
 .step-row.fail .step-mk { background: var(--red); border-color: var(--red); }
 .step-row.skipped .step-mk { border-style: dashed; }
-.step-h { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.step-t { font-weight: 600; font-size: 11.3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-tm { font-family: var(--mono); font-size: 10.2px; color: var(--text-dim); flex-shrink: 0; }
-.step-d { font-size: 10.5px; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-h { display: flex; align-items: flex-start; justify-content: space-between; gap: 5px; }
+.step-t { font-weight: 600; font-size: 11.3px; line-height: 1.32; white-space: normal; word-break: break-word; flex: 1; min-width: 0; }
+.step-r-meta { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-top: 1px; }
+.step-tm { font-family: var(--mono); font-size: 10.1px; color: var(--text-dim); flex-shrink: 0; }
+.step-cnt-badge {
+  font-family: var(--mono); font-size: 9.8px; padding: 0 4px; border-radius: 3px; line-height: 1.45;
+  background: var(--bg-2); border: 1px solid var(--border); color: var(--text-sub);
+}
+.step-row.expanded .step-cnt-badge { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.step-d { font-size: 10.4px; color: var(--text-sub); line-height: 1.35; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-row.expanded .step-d { white-space: normal; word-break: break-all; }
+.step-live-sub {
+  margin-top: 2px; font-size: 10.1px; color: var(--accent-text); font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.step-subs {
+  margin-top: 5px; padding: 3px 0 1px 8px; border-left: 1.5px solid var(--border-strong);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.step-sub-row {
+  display: flex; align-items: flex-start; gap: 5px; padding: 2px 4px; border-radius: 3px;
+  font-size: 10.2px; line-height: 1.3; background: rgba(128,128,128,.04);
+}
+.step-sub-row.fail { background: var(--red-soft); }
+.step-sub-row.running { background: var(--amber-soft); }
+.step-sub-dot {
+  width: 5px; height: 5px; border-radius: 50%; margin-top: 4px; flex-shrink: 0;
+  background: var(--border-strong);
+}
+.step-sub-row.ok .step-sub-dot { background: var(--green); }
+.step-sub-row.running .step-sub-dot { background: var(--amber); animation: pulse 1.1s infinite; }
+.step-sub-row.fail .step-sub-dot { background: var(--red); }
+.step-sub-body { flex: 1; min-width: 0; }
+.step-sub-t { font-weight: 600; color: var(--text); word-break: break-word; }
+.step-sub-d { color: var(--text-sub); font-family: var(--mono); font-size: 9.8px; word-break: break-all; }
+.step-sub-tm { font-family: var(--mono); font-size: 9.6px; color: var(--text-dim); flex-shrink: 0; margin-top: 1px; }
 
 .bottom-dock { height: var(--bottom-dock-h); min-height: 96px; flex-shrink: 0; }
 .right-insp { width: var(--right-insp-w); min-width: 230px; flex-shrink: 0; background: var(--bg-1); }
@@ -800,7 +831,7 @@ const S = {
   stepRailOpen: true,
   bottomOpen: true,
   rightOpen: true,
-  expandedStepIdx: -1,
+  expandedSteps: {},        // { "planRel:idx": true|false }
   collapsedGroups: {},
   sortState: {},            // { tblKey: { col, dir: 1|-1 } }
   colWidths: {},            // { tblColKey: px }
@@ -1115,19 +1146,50 @@ function rowClass(style) {
   return "";
 }
 
+window.toggleStepExpand = (sk, curExp) => {
+  S.expandedSteps[sk] = !curExp;
+  renderMain(true);
+};
+
 function renderStepRail(steps) {
   if (!steps || !steps.length) return `<div class="empty-code">NO STEPS</div>`;
+  const pref = S.selectedPlanRel || "_";
   return steps.map((st, idx) => {
     const cnt = st.count > 1 ? ` ×${st.count}` : "";
     const el = st.elapsed != null ? `${Number(st.elapsed).toFixed(2)}s` : (st.status === "skipped" ? "SKIP" : "");
-    const exp = S.expandedStepIdx === idx ? "expanded" : "";
-    return `<div class="step-row ${esc(st.status || "pending")} ${exp}" onclick="S.expandedStepIdx=(S.expandedStepIdx===${idx}?-1:${idx});renderMain(true)" data-tip="${esc(st.title + (st.detail ? " · " + st.detail : ""))}">
+    const subs = Array.isArray(st.substeps) ? st.substeps : [];
+    const sk = `${pref}:${idx}`;
+    const manual = S.expandedSteps[sk];
+    const isExp = manual !== undefined ? manual : (st.status === "running" && subs.length > 0);
+    const badge = subs.length > 0
+      ? `<span class="step-cnt-badge" data-tip="包含 ${subs.length} 个子动作，点击展开/折叠">${isExp ? "▾" : "▸"}${subs.length}</span>`
+      : "";
+    const lastSub = subs.length ? subs[subs.length - 1] : null;
+    const liveHint = (!isExp && st.status === "running" && lastSub)
+      ? `<div class="step-live-sub">↳ ${esc(lastSub.title)}${lastSub.detail ? ` · ${esc(lastSub.detail)}` : ""}</div>`
+      : "";
+    const subHtml = (isExp && subs.length > 0)
+      ? `<div class="step-subs" onclick="event.stopPropagation()">${subs.map(sub => {
+          const sEl = sub.elapsed != null ? `${Number(sub.elapsed).toFixed(2)}s` : "";
+          return `<div class="step-sub-row ${esc(sub.status || "ok")}" data-tip="${esc((sub.clock ? `[${sub.clock}] ` : "") + sub.title + (sub.detail ? " · " + sub.detail : ""))}">
+            <span class="step-sub-dot"></span>
+            <div class="step-sub-body">
+              <div class="step-sub-t">${esc(sub.title)}</div>
+              ${sub.detail ? `<div class="step-sub-d">${esc(sub.detail)}</div>` : ""}
+            </div>
+            ${sEl ? `<span class="step-sub-tm">${esc(sEl)}</span>` : ""}
+          </div>`;
+        }).join("")}</div>`
+      : "";
+    return `<div class="step-row ${esc(st.status || "pending")} ${isExp ? "expanded" : ""}" onclick="toggleStepExpand('${esc(sk)}', ${isExp ? "true" : "false"})" data-tip="${esc(st.title + (st.detail ? " · " + st.detail : "") + (subs.length ? ` (共 ${subs.length} 个子动作)` : ""))}">
       <span class="step-mk"></span>
       <div class="step-h">
         <span class="step-t">${idx + 1}. ${esc(st.title)}${cnt}</span>
-        <span class="step-tm">${esc(el)}</span>
+        <span class="step-r-meta">${badge}${el ? `<span class="step-tm">${esc(el)}</span>` : ""}</span>
       </div>
-      <div class="step-d">${esc(st.detail || "—")}</div>
+      ${st.detail ? `<div class="step-d">${esc(st.detail)}</div>` : `<div class="step-d">—</div>`}
+      ${liveHint}
+      ${subHtml}
     </div>`;
   }).join("");
 }
