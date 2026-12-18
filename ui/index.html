@@ -838,6 +838,14 @@ const S = {
   argValues: {},
   extraRaw: {},
   sessions: {},
+  _plansShellKey: "",
+  _slotHtml: {},
+  _modelOptSig: "",
+  _capPillSig: "",
+  _sbLeftHtml: "",
+  _sbRightKey: "",
+  _dockBodyMode: "",
+  _lastCatalogSig: "",
   logsCache: {},
   logPreview: null,
   selectedFrameIdx: -1,
@@ -1030,11 +1038,19 @@ function renderTopbar() {
   if (!S.state) return;
   const sel = document.getElementById("modelSelect");
   const models = S.state.catalog.models || [];
-  sel.innerHTML = models.map(m =>
-    `<option value="${esc(m.name)}" ${m.name === S.state.active_model ? "selected" : ""}>${esc(m.name)} · ${esc(m.table_addr)}</option>`
-  ).join("") || `<option value="">NO MODEL</option>`;
+  const optSig = models.map(m => `${m.name}|${m.table_addr}`).join("\n");
+  if (S._modelOptSig !== optSig) {
+    S._modelOptSig = optSig;
+    sel.innerHTML = models.map(m =>
+      `<option value="${esc(m.name)}">${esc(m.name)} · ${esc(m.table_addr)}</option>`
+    ).join("") || `<option value="">NO MODEL</option>`;
+  }
+  if (document.activeElement !== sel && sel.value !== (S.state.active_model || "")) {
+    sel.value = S.state.active_model || "";
+  }
 
-  document.getElementById("saveLogCheck").checked = !!S.state.save_log;
+  const saveChk = document.getElementById("saveLogCheck");
+  if (saveChk && saveChk.checked !== !!S.state.save_log) saveChk.checked = !!S.state.save_log;
   const pill = document.getElementById("connPill");
   const probeBtn = document.getElementById("probeBtn");
   const estopBtn = document.getElementById("estopBtn");
@@ -1057,35 +1073,59 @@ function renderTopbar() {
 
   pill.onclick = (act && act.state === "running") ? () => jumpToPlan(act.plan_rel) : (!isBusy ? triggerManualProbe : null);
   pill.style.cursor = (act && act.state === "running") || !isBusy ? "pointer" : "default";
-  pill.innerHTML = `
-    <span class="rd-cell ${comCls}" style="min-width:78px" data-tip="${esc((c.detail || comTxt) + (!isBusy ? " · 点击立即重测" : ""))}"><span class="dot ${isBusy || c.state === "checking" ? "pulse" : ""}"></span><span class="rd-v">${esc(comTxt)}</span></span>
-    <span class="rd-cell" style="min-width:146px" data-tip="管理芯实时表钟（每秒校准递增）"><span class="rd-k">RTC</span><span class="rd-v" id="topLiveClock">${esc(getLiveClockStr())}</span></span>
-    <span class="rd-cell ${facCls}" style="min-width:70px" data-tip="电表厂内编程门禁状态"><span class="rd-k">门禁</span><span class="rd-v">${facVal}</span></span>
-    <span class="rd-cell ${isBusy ? "warn" : ""}" style="min-width:86px" data-tip="当前会话收发帧数 TX/RX"><span class="rd-k">帧</span><span class="rd-v">${txrxTxt}</span></span>
-    <span class="rd-cell ${isBusy ? "warn" : ""}" style="min-width:68px" data-tip="当前任务耗时"><span class="rd-k">T</span><span class="rd-v">${elTxt}</span></span>
-  `;
+  if (!pill.dataset.inited) {
+    pill.dataset.inited = "1";
+    pill.innerHTML = `
+      <span id="rdCom" class="rd-cell" style="min-width:78px"><span id="rdComDot" class="dot"></span><span id="rdComVal" class="rd-v"></span></span>
+      <span class="rd-cell" style="min-width:146px" data-tip="管理芯实时表钟（每秒校准递增）"><span class="rd-k">RTC</span><span class="rd-v" id="topLiveClock"></span></span>
+      <span id="rdFac" class="rd-cell" style="min-width:70px" data-tip="电表厂内编程门禁状态"><span class="rd-k">门禁</span><span id="rdFacVal" class="rd-v"></span></span>
+      <span id="rdTxRx" class="rd-cell" style="min-width:86px" data-tip="当前会话收发帧数 TX/RX"><span class="rd-k">帧</span><span id="rdTxRxVal" class="rd-v"></span></span>
+      <span id="rdElap" class="rd-cell" style="min-width:68px" data-tip="当前任务耗时"><span class="rd-k">T</span><span id="rdElapVal" class="rd-v"></span></span>
+    `;
+  }
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el && el.textContent !== v) el.textContent = v; };
+  const setCls = (id, v) => { const el = document.getElementById(id); if (el && el.className !== v) el.className = v; };
+  const rdCom = document.getElementById("rdCom");
+  if (rdCom) {
+    const tip = (c.detail || comTxt) + (!isBusy ? " · 点击立即重测" : "");
+    if (rdCom.className !== `rd-cell ${comCls}`) rdCom.className = `rd-cell ${comCls}`;
+    if (rdCom.getAttribute("data-tip") !== tip) rdCom.setAttribute("data-tip", tip);
+  }
+  setCls("rdComDot", `dot ${isBusy || c.state === "checking" ? "pulse" : ""}`);
+  setTxt("rdComVal", comTxt);
+  setTxt("topLiveClock", getLiveClockStr());
+  setCls("rdFac", `rd-cell ${facCls}`);
+  setTxt("rdFacVal", facVal);
+  setCls("rdTxRx", `rd-cell ${isBusy ? "warn" : ""}`);
+  setTxt("rdTxRxVal", txrxTxt);
+  setCls("rdElap", `rd-cell ${isBusy ? "warn" : ""}`);
+  setTxt("rdElapVal", elTxt);
 
   document.querySelectorAll(".act-btn[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === S.view));
 
   const capPill = document.getElementById("capPill");
   const cs = S.state.cap_state || "idle";
-  if (cs === "probing") {
-    capPill.style.display = "inline-flex";
-    capPill.className = "chip-st checking";
-    capPill.innerHTML = `<span class="dot pulse"></span><span>CAP...</span>`;
-    capPill.onclick = null;
-  } else if (cs === "ok" && S.state.capabilities) {
-    capPill.style.display = "inline-flex";
-    capPill.className = "chip-st ok click";
-    capPill.innerHTML = `<span class="dot"></span><span class="trunc">CAP ${esc(S.state.cap_detail || "READY")}</span>`;
-    capPill.onclick = openCapModal;
-  } else if (cs === "fail") {
-    capPill.style.display = "inline-flex";
-    capPill.className = "chip-st fail click";
-    capPill.innerHTML = `<span class="dot"></span><span>CAP FAIL</span>`;
-    capPill.onclick = triggerDiscover;
-  } else {
-    capPill.style.display = "none";
+  const capSig = `${cs}|${S.state.cap_detail || ""}|${!!S.state.capabilities}`;
+  if (S._capPillSig !== capSig) {
+    S._capPillSig = capSig;
+    if (cs === "probing") {
+      capPill.style.display = "inline-flex";
+      capPill.className = "chip-st checking";
+      capPill.innerHTML = `<span class="dot pulse"></span><span>CAP...</span>`;
+      capPill.onclick = null;
+    } else if (cs === "ok" && S.state.capabilities) {
+      capPill.style.display = "inline-flex";
+      capPill.className = "chip-st ok click";
+      capPill.innerHTML = `<span class="dot"></span><span class="trunc">CAP ${esc(S.state.cap_detail || "READY")}</span>`;
+      capPill.onclick = openCapModal;
+    } else if (cs === "fail") {
+      capPill.style.display = "inline-flex";
+      capPill.className = "chip-st fail click";
+      capPill.innerHTML = `<span class="dot"></span><span>CAP FAIL</span>`;
+      capPill.onclick = triggerDiscover;
+    } else {
+      capPill.style.display = "none";
+    }
   }
 
   renderStatusBar();
@@ -1135,7 +1175,16 @@ function renderStatusBar() {
     + `<span class="sb-it">${esc(c.port || "NO-COM")}</span>`
     + `<span class="sb-it" id="sbLiveClock">${esc(getLiveClockStr())}</span>`
     + `<span class="sb-it" style="gap:2px">${dockBtns}</span>`;
-  sb.innerHTML = `<div class="sb-l">${left}</div><div class="sb-r">${right}</div>`;
+
+  if (!sb.dataset.inited) {
+    sb.dataset.inited = "1";
+    sb.innerHTML = `<div class="sb-l" id="sbLeft"></div><div class="sb-r" id="sbRight"></div>`;
+  }
+  const sbL = document.getElementById("sbLeft");
+  const sbR = document.getElementById("sbRight");
+  if (sbL && S._sbLeftHtml !== left) { S._sbLeftHtml = left; sbL.innerHTML = left; }
+  const rightKey = `${m ? m.name : "-"}|${c.port || "NO-COM"}|${S.leftOpen}|${S.bottomOpen}|${S.rightOpen}`;
+  if (sbR && S._sbRightKey !== rightKey) { S._sbRightKey = rightKey; sbR.innerHTML = right; }
 }
 
 function rowClass(style) {
@@ -1537,7 +1586,7 @@ window.pickLiveLogFrame = async (idx) => {
   renderMain(true);
 };
 
-function renderBottomDock(sess, plan) {
+function renderBottomDockParts(sess, plan) {
   const verdicts = S.state?.verdicts || [];
   const streamRows = buildStructuredStream(sess);
   const fCount = sess ? (sess.frame_rows || []).length : 0;
@@ -1546,6 +1595,8 @@ function renderBottomDock(sess, plan) {
   const kw = S.dockSearch.trim().toLowerCase();
 
   let body = "";
+  let mode = "scroll"; // scroll | output | logs
+  let textContent = "";
   if (S.dockTab === "verdicts") {
     let rows = verdicts;
     if (S.logOnlyAlerts) rows = rows.filter(v => v.verdict !== "合格");
@@ -1613,10 +1664,12 @@ function renderBottomDock(sess, plan) {
         </tr>`).join("")}</tbody></table>`;
     }
   } else if (S.dockTab === "output") {
+    mode = "output";
     let lines = sess?.output_lines || [];
     if (kw) lines = lines.filter(l => l.toLowerCase().includes(kw));
-    body = `<div class="term-box" id="termBox" data-scroll-key="term-box">${esc(lines.join("\n") || "IDLE")}</div>`;
+    textContent = lines.join("\n") || "IDLE";
   } else {
+    mode = "logs";
     const logs = S.logsCache[plan.rel_path];
     if (logs === undefined) {
       loadPlanLogs(plan.rel_path);
@@ -1642,26 +1695,19 @@ function renderBottomDock(sess, plan) {
 
   const vPass = verdicts.filter(v => v.verdict === "合格").length;
   const vFail = verdicts.filter(v => v.verdict === "不合格").length;
-  return `<div class="pane bottom-dock">
-    <div class="pane-bar">
-      <div class="inline-tabs">
-        <button class="inline-tab ${S.dockTab === "stream" ? "active" : ""}" onclick="S.dockTab='stream';renderMain(true)">实时日志 (${streamRows.length})</button>
-        <button class="inline-tab ${S.dockTab === "verdicts" ? "active" : ""}" onclick="S.dockTab='verdicts';renderMain(true)">结论总览 (${verdicts.length}${vFail ? `·✖${vFail}` : (vPass ? `·✔${vPass}` : "")})</button>
-        <button class="inline-tab ${S.dockTab === "frames" ? "active" : ""}" onclick="S.dockTab='frames';renderMain(true)">纯帧流 (${fCount})</button>
-        <button class="inline-tab ${S.dockTab === "output" ? "active" : ""}" onclick="S.dockTab='output';renderMain(true)">终端 (${oCount})</button>
-        <button class="inline-tab ${S.dockTab === "logs" ? "active" : ""}" onclick="S.dockTab='logs';loadPlanLogs('${esc(plan.rel_path)}');renderMain(true)">历史 (${lCount || "-"})</button>
-      </div>
-      <div style="display:flex;align-items:center;gap:4px">
-        ${S.dockTab === "stream" ? `<label class="chk" data-tip="在实时日志中穿插显示每条 TX/RX 报文"><input type="checkbox" ${S.logShowFrames ? "checked" : ""} onchange="S.logShowFrames=this.checked;renderMain(true)"><span>含报文</span></label>` : ""}
-        ${(S.dockTab === "verdicts" || S.dockTab === "stream") ? `<label class="chk" data-tip="仅显示不合格、异常或超差项"><input type="checkbox" ${S.logOnlyAlerts ? "checked" : ""} onchange="S.logOnlyAlerts=this.checked;renderMain(true)"><span>仅异常</span></label>` : ""}
-        ${S.dockTab === "verdicts" ? `<button class="btn xs ghost" onclick="exportVerdictsCsv()" data-tip="导出本次会话整表总检 CSV">↓ 总检CSV</button><button class="btn xs ghost" onclick="clearVerdicts()" data-tip="换表前清空总览汇总">清空</button>` : ""}
-        ${S.dockTab !== "logs" ? `<input type="text" id="dockSearchInput" placeholder="过滤..." style="width:120px;height:20px" value="${esc(S.dockSearch)}">` : `<button class="btn xs ghost" onclick="loadPlanLogs('${esc(plan.rel_path)}',true)" data-tip="刷新历史日志列表">刷新</button>`}
-        ${S.dockTab === "output" ? `<button class="btn xs icon ghost" onclick="copyOutput()" data-tip="复制全部终端输出"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ""}
-        <button class="btn xs icon ghost" onclick="toggleDock('bottom')" data-tip="折叠底部监控栏" data-kbd="Ctrl+J">×</button>
-      </div>
-    </div>
-    ${S.dockTab === "output" || S.dockTab === "logs" ? `<div style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">${body}</div>` : `<div class="pane-scroll" data-scroll-key="dock-body">${body}</div>`}
-  </div>`;
+  const tabsHtml = `
+    <button class="inline-tab ${S.dockTab === "stream" ? "active" : ""}" onclick="S.dockTab='stream';renderMain(true)">实时日志 (${streamRows.length})</button>
+    <button class="inline-tab ${S.dockTab === "verdicts" ? "active" : ""}" onclick="S.dockTab='verdicts';renderMain(true)">结论总览 (${verdicts.length}${vFail ? `·✖${vFail}` : (vPass ? `·✔${vPass}` : "")})</button>
+    <button class="inline-tab ${S.dockTab === "frames" ? "active" : ""}" onclick="S.dockTab='frames';renderMain(true)">纯帧流 (${fCount})</button>
+    <button class="inline-tab ${S.dockTab === "output" ? "active" : ""}" onclick="S.dockTab='output';renderMain(true)">终端 (${oCount})</button>
+    <button class="inline-tab ${S.dockTab === "logs" ? "active" : ""}" onclick="S.dockTab='logs';loadPlanLogs('${esc(plan.rel_path)}');renderMain(true)">历史 (${lCount || "-"})</button>`;
+  const toolsHtml = `
+    ${S.dockTab === "stream" ? `<label class="chk" data-tip="在实时日志中穿插显示每条 TX/RX 报文"><input type="checkbox" ${S.logShowFrames ? "checked" : ""} onchange="S.logShowFrames=this.checked;renderMain(true)"><span>含报文</span></label>` : ""}
+    ${(S.dockTab === "verdicts" || S.dockTab === "stream") ? `<label class="chk" data-tip="仅显示不合格、异常或超差项"><input type="checkbox" ${S.logOnlyAlerts ? "checked" : ""} onchange="S.logOnlyAlerts=this.checked;renderMain(true)"><span>仅异常</span></label>` : ""}
+    ${S.dockTab === "verdicts" ? `<button class="btn xs ghost" onclick="exportVerdictsCsv()" data-tip="导出本次会话整表总检 CSV">↓ 总检CSV</button><button class="btn xs ghost" onclick="clearVerdicts()" data-tip="换表前清空总览汇总">清空</button>` : ""}
+    ${S.dockTab === "logs" ? `<button class="btn xs ghost" onclick="loadPlanLogs('${esc(plan.rel_path)}',true)" data-tip="刷新历史日志列表">刷新</button>` : ""}
+    ${S.dockTab === "output" ? `<button class="btn xs icon ghost" onclick="copyOutput()" data-tip="复制全部终端输出"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ""}`;
+  return { tabsHtml, toolsHtml, body, mode, textContent, showSearch: S.dockTab !== "logs" };
 }
 
 function renderAxdrTree(nodes) {
@@ -1901,21 +1947,16 @@ function renderPlanInspector(plan) {
     }
   }
 
-  return `<aside class="pane alt right-insp">
-    <div class="pane-bar">
-      <div class="inline-tabs">
-        <button class="inline-tab ${S.inspTab === "props" ? "active" : ""}" onclick="S.inspTab='props';renderMain(true)">属性</button>
-        <button class="inline-tab ${S.inspTab === "detail" ? "active" : ""}" onclick="S.inspTab='detail';renderMain(true)">明细${S.inspRowRef ? "●" : ""}</button>
-        <button class="inline-tab ${S.inspTab === "cap" ? "active" : ""}" onclick="S.inspTab='cap';renderMain(true)">能力</button>
-        <button class="inline-tab ${S.inspTab === "frame" ? "active" : ""}" onclick="S.inspTab='frame';renderMain(true)">拆帧${S.inspFrameMeta ? "●" : ""}</button>
-      </div>
-      <button class="btn xs icon ghost" onclick="toggleDock('right')" data-tip="折叠右侧检查器" data-kbd="Ctrl+I">×</button>
-    </div>
-    ${body}
-  </aside>`;
+  const tabsHtml = `
+    <button class="inline-tab ${S.inspTab === "props" ? "active" : ""}" onclick="S.inspTab='props';renderMain(true)">属性</button>
+    <button class="inline-tab ${S.inspTab === "detail" ? "active" : ""}" onclick="S.inspTab='detail';renderMain(true)">明细${S.inspRowRef ? "●" : ""}</button>
+    <button class="inline-tab ${S.inspTab === "cap" ? "active" : ""}" onclick="S.inspTab='cap';renderMain(true)">能力</button>
+    <button class="inline-tab ${S.inspTab === "frame" ? "active" : ""}" onclick="S.inspTab='frame';renderMain(true)">拆帧${S.inspFrameMeta ? "●" : ""}</button>`;
+  const scrollKey = `insp-${S.inspTab}`;
+  return { tabsHtml, bodyHtml: body, scrollKey };
 }
 
-function renderMeterNameplate() {
+function renderMeterNameplateParts() {
   const m = getCurrentModel();
   const c = S.state?.conn || {};
   const cap = S.state?.capabilities;
@@ -1925,34 +1966,116 @@ function renderMeterNameplate() {
     : (S.state?.cap_state === "probing" ? "探明中..." : (S.state?.cap_state === "fail" ? "探明失败" : "待连通"));
   const mClk = cap ? (cap.meter_chip_reachable ? (cap.meter_clock || "-").slice(5) : "不可达") : "-";
   const portHint = c.state === "ok" ? `${c.port} · ${chips}` : (c.ports?.length ? `见口:${c.ports.map(p => p.split("(")[0]).join(",")} (未应答)` : "无串口设备");
-  return `<div class="nameplate-pane">
-    <div class="pane-bar">
-      <span class="pane-title">被测表铭牌 / 工况</span>
-      <div style="display:flex;align-items:center;gap:4px">
-        <button class="btn xs ghost" onclick="triggerManualProbe()" data-tip="手动探测串口与管理芯表钟">探测</button>
-        <span class="dot ${c.state === "ok" ? "ok" : (c.state === "checking" ? "run pulse" : "fail")}"></span>
-      </div>
-    </div>
-    <div class="pane-scroll" data-scroll-key="nameplate">
-      <table class="kv-tbl">
-        <tr><td class="k" style="width:68px">型号/MCU</td><td class="mono">${esc(m ? `${m.name} · ${m.mcu}` : "-")}</td></tr>
-        <tr><td class="k" style="width:68px">通信地址</td><td class="mono" ondblclick="copyCell(this)">${esc(cap?.comm_address || m?.table_addr || "-")}</td></tr>
-        <tr data-tip="${esc(c.detail || "")}"><td class="k" style="width:68px">串口状态</td><td class="mono" style="color:${c.state === "ok" ? "var(--green)" : (c.state === "checking" ? "var(--amber)" : "var(--red)")}">${esc(portHint)}</td></tr>
-        <tr><td class="k" style="width:68px">双芯表钟</td><td class="mono"><span id="npLiveClock">${esc(getLiveClockStr().slice(5))}</span> / <span style="color:${mClk === "不可达" ? "var(--red)" : "inherit"}">${esc(mClk)}</span></td></tr>
-        <tr><td class="k" style="width:68px">能力画像</td><td class="mono" style="color:${S.state?.cap_state === "fail" ? "var(--red)" : "var(--text-sub)"}">${esc(capTxt)}</td></tr>
-        <tr><td class="k" style="width:68px">门禁/存盘</td><td class="mono">${act && act.in_factory != null ? (act.in_factory ? "厂内开" : "厂内关") : "待检"} · ${S.state?.save_log ? "自动存" : "不落盘"}</td></tr>
-      </table>
-    </div>
-  </div>`;
+  const dotCls = `dot ${c.state === "ok" ? "ok" : (c.state === "checking" ? "run pulse" : "fail")}`;
+  const bodyHtml = `<table class="kv-tbl">
+    <tr><td class="k" style="width:68px">型号/MCU</td><td class="mono">${esc(m ? `${m.name} · ${m.mcu}` : "-")}</td></tr>
+    <tr><td class="k" style="width:68px">通信地址</td><td class="mono" ondblclick="copyCell(this)">${esc(cap?.comm_address || m?.table_addr || "-")}</td></tr>
+    <tr data-tip="${esc(c.detail || "")}"><td class="k" style="width:68px">串口状态</td><td class="mono" style="color:${c.state === "ok" ? "var(--green)" : (c.state === "checking" ? "var(--amber)" : "var(--red)")}">${esc(portHint)}</td></tr>
+    <tr><td class="k" style="width:68px">双芯表钟</td><td class="mono"><span id="npLiveClock"></span> / <span style="color:${mClk === "不可达" ? "var(--red)" : "inherit"}">${esc(mClk)}</span></td></tr>
+    <tr><td class="k" style="width:68px">能力画像</td><td class="mono" style="color:${S.state?.cap_state === "fail" ? "var(--red)" : "var(--text-sub)"}">${esc(capTxt)}</td></tr>
+    <tr><td class="k" style="width:68px">门禁/存盘</td><td class="mono">${act && act.in_factory != null ? (act.in_factory ? "厂内开" : "厂内关") : "待检"} · ${S.state?.save_log ? "自动存" : "不落盘"}</td></tr>
+  </table>`;
+  return { dotCls, bodyHtml };
 }
 
-function renderPlansView() {
+function ensurePlansShell(hasPlan) {
+  const shellKey = `${S.leftOpen}|${S.stepRailOpen}|${S.bottomOpen}|${S.rightOpen}|${hasPlan}`;
+  const root = document.getElementById("mainRoot");
+  if (S._plansShellKey === shellKey && root && root.dataset.shell === "plans") return false;
+  S._plansShellKey = shellKey;
+  S._slotHtml = {};
+  S._dockBodyMode = "";
+  root.dataset.shell = "plans";
+
+  const leftShell = S.leftOpen ? `<aside class="pane alt sidebar-left">
+    <div class="tree-pane">
+      <div class="seg-tabs" id="slotPlanTabs"></div>
+      <div class="flat-search">
+        <input type="text" id="planSearchInput" placeholder="过滤..." value="${esc(S.planSearch)}">
+      </div>
+      <div class="batch-bar" id="slotBatchBar"></div>
+      <div class="pane-scroll" id="slotPlanTree" data-scroll-key="plans-left"></div>
+    </div>
+    <div class="sash-h" onpointerdown="startSplitDrag(event,'nameplateH')" ondblclick="resetSplit('nameplateH')" data-tip="拖动调整铭牌区高度 · 双击重置"></div>
+    <div class="nameplate-pane">
+      <div class="pane-bar">
+        <span class="pane-title">被测表铭牌 / 工况</span>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button class="btn xs ghost" onclick="triggerManualProbe()" data-tip="手动探测串口与管理芯表钟">探测</button>
+          <span id="npConnDot" class="dot"></span>
+        </div>
+      </div>
+      <div class="pane-scroll" id="slotNameplate" data-scroll-key="nameplate"></div>
+    </div>
+  </aside><div class="sash-v" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')" data-tip="拖动调宽 · 双击重置"></div>` : "";
+
+  const centerShell = !hasPlan
+    ? `<section class="pane" style="flex:1"><div class="empty-code">SELECT PLAN</div></section>`
+    : `<section class="pane center-col">
+      <div class="wb-tabs" id="slotWbTabs"></div>
+      <div class="action-strip">
+        <div class="as-l" id="slotActionL"></div>
+        <div class="as-r">
+          <div class="filter-pills" id="slotFilterPills"></div>
+          <input type="text" id="dataSearchInput" placeholder="过滤 OAD / 值..." style="width:112px;height:20px" value="${esc(S.dataSearch)}">
+          <button class="btn xs ghost" onclick="exportDataCsv()" data-tip="导出当前视图为 CSV 文件">↓ CSV</button>
+        </div>
+      </div>
+      <div id="slotBanners"></div>
+      <div class="upper-work">
+        ${S.stepRailOpen ? `<div class="pane alt step-rail">
+          <div class="pane-scroll" id="flowBody" data-scroll-key="step-rail"></div>
+        </div><div class="sash-v" onpointerdown="startSplitDrag(event,'stepRailW')" ondblclick="resetSplit('stepRailW')" data-tip="拖动调整步骤轨宽度 · 双击重置"></div>` : ""}
+        <div class="pane" style="flex:1">
+          <div class="pane-scroll" id="dataBody" data-scroll-key="data-body"></div>
+        </div>
+      </div>
+      ${S.bottomOpen ? `<div class="sash-h" onpointerdown="startSplitDrag(event,'bottomDockH')" ondblclick="resetSplit('bottomDockH')" data-tip="拖动调整底栏高度 · 双击重置"></div>
+      <div class="pane bottom-dock">
+        <div class="pane-bar">
+          <div class="inline-tabs" id="slotDockTabs"></div>
+          <div style="display:flex;align-items:center;gap:4px">
+            <span id="slotDockTools" style="display:inline-flex;align-items:center;gap:4px"></span>
+            <input type="text" id="dockSearchInput" placeholder="过滤..." style="width:120px;height:20px" value="${esc(S.dockSearch)}">
+            <button class="btn xs icon ghost" onclick="toggleDock('bottom')" data-tip="折叠底部监控栏" data-kbd="Ctrl+J">×</button>
+          </div>
+        </div>
+        <div id="slotDockBody" style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden"></div>
+      </div>` : ""}
+    </section>`;
+
+  const rightShell = (hasPlan && S.rightOpen)
+    ? `<div class="sash-v" onpointerdown="startSplitDrag(event,'rightInspW')" ondblclick="resetSplit('rightInspW')" data-tip="拖动调整检查器宽度 · 双击重置"></div>
+      <aside class="pane alt right-insp">
+        <div class="pane-bar">
+          <div class="inline-tabs" id="slotRightTabs"></div>
+          <button class="btn xs icon ghost" onclick="toggleDock('right')" data-tip="折叠右侧检查器" data-kbd="Ctrl+I">×</button>
+        </div>
+        <div id="slotRightBody" style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden"></div>
+      </aside>`
+    : "";
+
+  root.innerHTML = leftShell + centerShell + rightShell;
+  const bindOnce = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", e => { if (!UI_GUARD.composing) fn(e.target.value); });
+    if (el) el.addEventListener("compositionend", e => fn(e.target.value));
+  };
+  bindOnce("planSearchInput", v => { S.planSearch = v; renderMain(true); });
+  bindOnce("dataSearchInput", v => { S.dataSearch = v; renderMain(true); });
+  bindOnce("dockSearchInput", v => { S.dockSearch = v; renderMain(true); });
+  return true;
+}
+
+function patchPlansView(force = false) {
   const plans = getVisiblePlans();
   if (!S.selectedPlanRel || !findPlanByRel(S.selectedPlanRel)) {
     S.selectedPlanRel = plans[0]?.rel_path || null;
   }
   if (S.selectedPlanRel && !S.openTabs.includes(S.selectedPlanRel)) S.openTabs.push(S.selectedPlanRel);
   const plan = findPlanByRel(S.selectedPlanRel) || plans[0] || null;
+  ensurePlansShell(!!plan);
+
   const act = S.state.active_run;
   const batch = S.state.batch;
   const batchRunning = !!(batch && batch.running);
@@ -1960,65 +2083,66 @@ function renderPlansView() {
   const anyRunning = !!activeRel || batchRunning;
   const checkedList = Object.keys(S.checkedPlans).filter(k => S.checkedPlans[k] && findPlanByRel(k));
 
-  let leftHtml = "";
   if (S.leftOpen) {
+    const planSearchEl = document.getElementById("planSearchInput");
+    if (planSearchEl) {
+      const ph = `过滤 (${plans.length})...`;
+      if (planSearchEl.placeholder !== ph) planSearchEl.placeholder = ph;
+      if (document.activeElement !== planSearchEl && planSearchEl.value !== S.planSearch) planSearchEl.value = S.planSearch;
+    }
+    const planTabsHtml = [["tests_com","黑盒"],["tests","白盒"],["scripts","运维"]].map(([k, lbl]) =>
+      `<button class="seg-tab ${S.planTab === k ? "active" : ""}" onclick="setPlanTab('${k}')">${lbl}</button>`
+    ).join("");
+    patchSlot(document.getElementById("slotPlanTabs"), "planTabs", planTabsHtml, { force });
+
+    const batchBarHtml = `<span class="mono muted">已选 ${checkedList.length}</span>
+      <div style="display:flex;gap:3px">
+        <button class="btn xs ghost" onclick="toggleCheckAllVisible()" data-tip="全选或清空当前列表勾选">全选</button>
+        <button class="btn xs ${checkedList.length ? "primary" : "ghost"}" ${(!checkedList.length || anyRunning) ? "disabled" : ""} onclick="startBatchChecked()" data-tip="按顺序批量执行已勾选的全部方案">▶ 批跑(${checkedList.length})</button>
+      </div>`;
+    patchSlot(document.getElementById("slotBatchBar"), "batchBar", batchBarHtml, { force });
+
     const groups = groupPlansByDomain(plans);
-    leftHtml = `<aside class="pane alt sidebar-left">
-      <div class="tree-pane">
-        <div class="seg-tabs">
-          ${[["tests_com","黑盒"],["tests","白盒"],["scripts","运维"]].map(([k, lbl]) =>
-            `<button class="seg-tab ${S.planTab === k ? "active" : ""}" onclick="setPlanTab('${k}')">${lbl}</button>`
-          ).join("")}
+    const treeHtml = groups.length ? groups.map(g => {
+      const isCol = !!S.collapsedGroups[g.key] && !S.planSearch.trim();
+      const okCnt = g.items.filter(p => S.state.last_runs?.[p.rel_path]?.rc === 0).length;
+      const grpAll = g.items.every(p => S.checkedPlans[p.rel_path]);
+      return `<div class="tree-grp" onclick="toggleGroup('${esc(g.key)}')">
+        <div class="tree-grp-l">
+          <input type="checkbox" class="row-chk" ${grpAll ? "checked" : ""} onclick="event.stopPropagation();toggleGroupCheck('${esc(g.key)}')" data-tip="勾选/取消本组全部方案">
+          <span class="tree-arrow">${isCol ? "▸" : "▾"}</span><span class="trunc">${esc(g.label)}</span>
         </div>
-        <div class="flat-search">
-          <input type="text" id="planSearchInput" placeholder="过滤 (${plans.length})..." value="${esc(S.planSearch)}">
-        </div>
-        <div class="batch-bar">
-          <span class="mono muted">已选 ${checkedList.length}</span>
-          <div style="display:flex;gap:3px">
-            <button class="btn xs ghost" onclick="toggleCheckAllVisible()" data-tip="全选或清空当前列表勾选">全选</button>
-            <button class="btn xs ${checkedList.length ? "primary" : "ghost"}" ${(!checkedList.length || anyRunning) ? "disabled" : ""} onclick="startBatchChecked()" data-tip="按顺序批量执行已勾选的全部方案">▶ 批跑(${checkedList.length})</button>
+        <span class="tree-cnt">${okCnt ? `${okCnt}/` : ""}${g.items.length}</span>
+      </div>` + (isCol ? "" : g.items.map(p => {
+        const isAct = p.rel_path === activeRel;
+        const lr = S.state.last_runs?.[p.rel_path];
+        let dot = "idle", meta = esc(p.last_log === "-" ? "" : p.last_log.slice(0, 5)), mCls = "";
+        if (isAct) { dot = "run pulse"; meta = `${Number(act.elapsed).toFixed(0)}s`; mCls = "run"; }
+        else if (lr) { dot = lr.rc === 0 ? "ok" : "fail"; meta = lr.rc === 0 ? "OK" : `E${lr.rc}`; mCls = lr.rc === 0 ? "ok" : "fail"; }
+        return `<div class="row-item ${p.rel_path === S.selectedPlanRel ? "selected" : ""}" onclick="selectPlan('${esc(p.rel_path)}')" ondblclick="selectPlan('${esc(p.rel_path)}').then(()=>startSelectedPlan())" data-tip="${esc(p.name)} — ${esc(p.title)}（双击运行）">
+          <div class="row-item-l">
+            <input type="checkbox" class="row-chk" ${S.checkedPlans[p.rel_path] ? "checked" : ""} onclick="event.stopPropagation();togglePlanCheck('${esc(p.rel_path)}')">
+            <span class="dot ${dot}"></span>
+            <span class="row-code">${esc(shortPlanCode(p.name))}</span>
+            <span class="row-name">${esc(p.title)}</span>
           </div>
-        </div>
-        <div class="pane-scroll" data-scroll-key="plans-left">
-          ${groups.length ? groups.map(g => {
-            const isCol = !!S.collapsedGroups[g.key] && !S.planSearch.trim();
-            const okCnt = g.items.filter(p => S.state.last_runs?.[p.rel_path]?.rc === 0).length;
-            const grpAll = g.items.every(p => S.checkedPlans[p.rel_path]);
-            return `<div class="tree-grp" onclick="toggleGroup('${esc(g.key)}')">
-              <div class="tree-grp-l">
-                <input type="checkbox" class="row-chk" ${grpAll ? "checked" : ""} onclick="event.stopPropagation();toggleGroupCheck('${esc(g.key)}')" data-tip="勾选/取消本组全部方案">
-                <span class="tree-arrow">${isCol ? "▸" : "▾"}</span><span class="trunc">${esc(g.label)}</span>
-              </div>
-              <span class="tree-cnt">${okCnt ? `${okCnt}/` : ""}${g.items.length}</span>
-            </div>` + (isCol ? "" : g.items.map(p => {
-              const isAct = p.rel_path === activeRel;
-              const lr = S.state.last_runs?.[p.rel_path];
-              let dot = "idle", meta = esc(p.last_log === "-" ? "" : p.last_log.slice(0, 5)), mCls = "";
-              if (isAct) { dot = "run pulse"; meta = `${Number(act.elapsed).toFixed(0)}s`; mCls = "run"; }
-              else if (lr) { dot = lr.rc === 0 ? "ok" : "fail"; meta = lr.rc === 0 ? "OK" : `E${lr.rc}`; mCls = lr.rc === 0 ? "ok" : "fail"; }
-              return `<div class="row-item ${p.rel_path === S.selectedPlanRel ? "selected" : ""}" onclick="selectPlan('${esc(p.rel_path)}')" ondblclick="selectPlan('${esc(p.rel_path)}').then(()=>startSelectedPlan())" data-tip="${esc(p.name)} — ${esc(p.title)}（双击运行）">
-                <div class="row-item-l">
-                  <input type="checkbox" class="row-chk" ${S.checkedPlans[p.rel_path] ? "checked" : ""} onclick="event.stopPropagation();togglePlanCheck('${esc(p.rel_path)}')">
-                  <span class="dot ${dot}"></span>
-                  <span class="row-code">${esc(shortPlanCode(p.name))}</span>
-                  <span class="row-name">${esc(p.title)}</span>
-                </div>
-                <span class="row-meta ${mCls}">${meta}</span>
-              </div>`;
-            }).join(""));
-          }).join("") : `<div class="empty-code">NO MATCH</div>`}
-        </div>
-      </div>
-      <div class="sash-h" onpointerdown="startSplitDrag(event,'nameplateH')" ondblclick="resetSplit('nameplateH')" data-tip="拖动调整铭牌区高度 · 双击重置"></div>
-      ${renderMeterNameplate()}
-    </aside><div class="sash-v" onpointerdown="startSplitDrag(event,'mainLeft')" ondblclick="resetSplit('mainLeft')" data-tip="拖动调宽 · 双击重置"></div>`;
+          <span class="row-meta ${mCls}">${meta}</span>
+        </div>`;
+      }).join(""));
+    }).join("") : `<div class="empty-code">NO MATCH</div>`;
+    patchSlot(document.getElementById("slotPlanTree"), "planTree", treeHtml, { force, scrollKey: "plans-left" });
+
+    const np = renderMeterNameplateParts();
+    const npDot = document.getElementById("npConnDot");
+    if (npDot && npDot.className !== np.dotCls) npDot.className = np.dotCls;
+    patchSlot(document.getElementById("slotNameplate"), "nameplate", np.bodyHtml, { force, scrollKey: "nameplate" });
+    const npClk = document.getElementById("npLiveClock");
+    if (npClk) { const t = getLiveClockStr().slice(5); if (npClk.textContent !== t) npClk.textContent = t; }
   }
 
-  if (!plan) return leftHtml + `<section class="pane" style="flex:1"><div class="empty-code">SELECT PLAN</div></section>`;
+  if (!plan) return;
 
   const sess = S.sessions[plan.rel_path] || null;
-  const isThisRunning = activeRel === plan.rel_path;
   const bp = plan.blueprint || { steps: [], tables: [] };
   const steps = sess ? (sess.steps || []) : (bp.steps || []);
   const tables = sess ? (sess.tables || bp.tables || []) : (bp.tables || []);
@@ -2026,7 +2150,7 @@ function renderPlansView() {
   const stepTotal = sess ? (sess.step_total ?? steps.length) : steps.length;
   const stats = computeSheetStats(tables);
 
-  const tabsHtml = `<div class="wb-tabs">${S.openTabs.map(rel => {
+  const wbTabsHtml = S.openTabs.map(rel => {
     const tp = findPlanByRel(rel);
     if (!tp) return "";
     const isAct = rel === activeRel;
@@ -2038,68 +2162,111 @@ function renderPlansView() {
       <span>${esc(tp.title.slice(0, 10))}</span>
       ${S.openTabs.length > 1 ? `<button class="wb-tab-x" onclick="event.stopPropagation();closeWbTab('${esc(rel)}')">×</button>` : ""}
     </div>`;
-  }).join("")}</div>`;
+  }).join("");
+  patchSlot(document.getElementById("slotWbTabs"), "wbTabs", wbTabsHtml, { force });
 
-  const actionHtml = `<div class="action-strip">
-    <div class="as-l">
-      ${anyRunning
-        ? `<button class="btn danger xs" onclick="stopActiveRun()" data-tip="紧急终止当前单测/批跑/循环任务" data-kbd="Shift+F5">■ 停止</button>`
-        : `<button class="btn primary xs" onclick="startSelectedPlan()" data-tip="运行当前方案（循环>1自动开启循环压测）" data-kbd="F5">▶ ${S.loopCount > 1 ? `循环×${S.loopCount}` : "运行"}</button>`}
-      <label class="chk" data-tip="循环压测次数（1=单次，>1=自动连测并逐轮汇总）"><span class="muted">循环</span><input type="number" class="loop-num" min="1" max="999" value="${S.loopCount}" ${anyRunning ? "disabled" : ""} onchange="S.loopCount=Math.max(1,Number(this.value)||1);saveUiPrefs();renderMain(true)"></label>
-      <label class="chk" data-tip="批跑或循环轮次间的间隔秒数"><span class="muted">间隔s</span><input type="number" class="loop-num" min="0" max="600" step="1" value="${S.loopInterval}" ${anyRunning ? "disabled" : ""} onchange="S.loopInterval=Math.max(0,Number(this.value)||0);saveUiPrefs()"></label>
-      <label class="chk" data-tip="批跑/循环遇不合格项时自动中止队列"><input type="checkbox" ${S.stopOnFail ? "checked" : ""} onchange="S.stopOnFail=this.checked;saveUiPrefs()"><span>遇错停</span></label>
-      <label class="chk" data-tip="勾选后同步弹出独立黑窗；不勾则在底部终端查看"><input type="checkbox" ${S.openConsole ? "checked" : ""} onchange="S.openConsole=this.checked"><span>黑窗</span></label>
-      <span class="v-sep"></span>
-      <button class="btn xs ghost ${S.stepRailOpen ? "on" : ""}" onclick="S.stepRailOpen=!S.stepRailOpen;saveUiPrefs();renderMain(true)" data-tip="显隐左侧步骤轨">步骤 ${stepDone}/${stepTotal}</button>
-      <div class="inline-tabs" style="height:22px">
-        <button class="inline-tab ${S.mainGridMode === "sheet" ? "active" : ""}" style="height:22px" onclick="S.mainGridMode='sheet';renderMain(true)">数据表</button>
-        <button class="inline-tab ${S.mainGridMode === "data" ? "active" : ""}" style="height:22px" onclick="S.mainGridMode='data';renderMain(true)">明细(${sess ? (sess.data_rows || []).length : 0})</button>
-      </div>
-    </div>
-    <div class="as-r">
-      <div class="filter-pills">
-        ${[
-          ["all", `ALL ${stats.all}`, ""],
-          ["ok", `OK ${stats.ok}`, "c-ok"],
-          ["fail", `ERR ${stats.fail}`, "c-err"],
-          ["warn", `WRN ${stats.warn}`, "c-warn"],
-          ["pending", `WAIT ${stats.pending}`, ""],
-          ["na", `NA ${stats.na}`, ""],
-        ].map(([k, lbl, c]) => `<button class="fp-btn ${c} ${S.statusFilter === k ? "active" : ""}" onclick="S.statusFilter='${k}';renderMain(true)">${lbl}</button>`).join("")}
-      </div>
-      <input type="text" id="dataSearchInput" placeholder="过滤 OAD / 值..." style="width:112px;height:20px" value="${esc(S.dataSearch)}">
-      <button class="btn xs ghost" onclick="exportDataCsv()" data-tip="导出当前视图为 CSV 文件">↓ CSV</button>
-    </div>
-  </div>`;
+  const actionLHtml = `
+    ${anyRunning
+      ? `<button class="btn danger xs" onclick="stopActiveRun()" data-tip="紧急终止当前单测/批跑/循环任务" data-kbd="Shift+F5">■ 停止</button>`
+      : `<button class="btn primary xs" onclick="startSelectedPlan()" data-tip="运行当前方案（循环>1自动开启循环压测）" data-kbd="F5">▶ ${S.loopCount > 1 ? `循环×${S.loopCount}` : "运行"}</button>`}
+    <label class="chk" data-tip="循环压测次数（1=单次，>1=自动连测并逐轮汇总）"><span class="muted">循环</span><input type="number" class="loop-num" min="1" max="999" value="${S.loopCount}" ${anyRunning ? "disabled" : ""} onchange="S.loopCount=Math.max(1,Number(this.value)||1);saveUiPrefs();renderMain(true)"></label>
+    <label class="chk" data-tip="批跑或循环轮次间的间隔秒数"><span class="muted">间隔s</span><input type="number" class="loop-num" min="0" max="600" step="1" value="${S.loopInterval}" ${anyRunning ? "disabled" : ""} onchange="S.loopInterval=Math.max(0,Number(this.value)||0);saveUiPrefs()"></label>
+    <label class="chk" data-tip="批跑/循环遇不合格项时自动中止队列"><input type="checkbox" ${S.stopOnFail ? "checked" : ""} onchange="S.stopOnFail=this.checked;saveUiPrefs()"><span>遇错停</span></label>
+    <label class="chk" data-tip="勾选后同步弹出独立黑窗；不勾则在底部终端查看"><input type="checkbox" ${S.openConsole ? "checked" : ""} onchange="S.openConsole=this.checked"><span>黑窗</span></label>
+    <span class="v-sep"></span>
+    <button class="btn xs ghost ${S.stepRailOpen ? "on" : ""}" onclick="S.stepRailOpen=!S.stepRailOpen;saveUiPrefs();renderMain(true)" data-tip="显隐左侧步骤轨">步骤 ${stepDone}/${stepTotal}</button>
+    <div class="inline-tabs" style="height:22px">
+      <button class="inline-tab ${S.mainGridMode === "sheet" ? "active" : ""}" style="height:22px" onclick="S.mainGridMode='sheet';renderMain(true)">数据表</button>
+      <button class="inline-tab ${S.mainGridMode === "data" ? "active" : ""}" style="height:22px" onclick="S.mainGridMode='data';renderMain(true)">明细(${sess ? (sess.data_rows || []).length : 0})</button>
+    </div>`;
+  patchSlot(document.getElementById("slotActionL"), "actionL", actionLHtml, { force, skipIfFocused: true });
 
-  const batchStripHtml = batchRunning ? `<div class="batch-strip">
-    <span><span class="dot run pulse" style="display:inline-block;margin-right:5px"></span>${batch.mode === "loop" ? `循环压测 第 ${batch.current_loop}/${batch.loops} 轮` : `批跑队列 ${batch.done}/${batch.total} (第${batch.current_loop}轮)`} · 合格 ${batch.passed} / 不合格 ${batch.failed}${batch.waiting_sec > 0 ? ` · 间隔倒计时 ${batch.waiting_sec}s` : ""}</span>
-    <button class="btn xs ghost" onclick="S.dockTab='verdicts';S.bottomOpen=true;renderMain(true)">看总览</button>
-  </div>` : "";
+  const pillsHtml = [
+    ["all", `ALL ${stats.all}`, ""],
+    ["ok", `OK ${stats.ok}`, "c-ok"],
+    ["fail", `ERR ${stats.fail}`, "c-err"],
+    ["warn", `WRN ${stats.warn}`, "c-warn"],
+    ["pending", `WAIT ${stats.pending}`, ""],
+    ["na", `NA ${stats.na}`, ""],
+  ].map(([k, lbl, c]) => `<button class="fp-btn ${c} ${S.statusFilter === k ? "active" : ""}" onclick="S.statusFilter='${k}';renderMain(true)">${lbl}</button>`).join("");
+  patchSlot(document.getElementById("slotFilterPills"), "filterPills", pillsHtml, { force });
+  const dataSearchEl = document.getElementById("dataSearchInput");
+  if (dataSearchEl && document.activeElement !== dataSearchEl && dataSearchEl.value !== S.dataSearch) dataSearchEl.value = S.dataSearch;
 
-  const upperHtml = `<div class="upper-work">
-    ${S.stepRailOpen ? `<div class="pane alt step-rail">
-      <div class="pane-scroll" id="flowBody" data-scroll-key="step-rail">${renderStepRail(steps)}</div>
-    </div><div class="sash-v" onpointerdown="startSplitDrag(event,'stepRailW')" ondblclick="resetSplit('stepRailW')" data-tip="拖动调整步骤轨宽度 · 双击重置"></div>` : ""}
-    <div class="pane" style="flex:1">
-      <div class="pane-scroll" id="dataBody" data-scroll-key="data-body">${S.mainGridMode === "sheet" ? renderSheetTables(tables, sess) : renderRawDataGrid(sess)}</div>
-    </div>
-  </div>`;
+  const bannersHtml = (batchRunning ? `<div class="batch-strip">
+      <span><span class="dot run pulse" style="display:inline-block;margin-right:5px"></span>${batch.mode === "loop" ? `循环压测 第 ${batch.current_loop}/${batch.loops} 轮` : `批跑队列 ${batch.done}/${batch.total} (第${batch.current_loop}轮)`} · 合格 ${batch.passed} / 不合格 ${batch.failed}${batch.waiting_sec > 0 ? ` · 间隔倒计时 ${batch.waiting_sec}s` : ""}</span>
+      <button class="btn xs ghost" onclick="S.dockTab='verdicts';S.bottomOpen=true;renderMain(true)">看总览</button>
+    </div>` : "")
+    + (sess && sess.error_msg ? `<div class="err-strip">ERR: ${esc(sess.error_msg)}</div>` : "");
+  patchSlot(document.getElementById("slotBanners"), "banners", bannersHtml, { force });
 
-  const centerHtml = `<section class="pane center-col">
-    ${tabsHtml}
-    ${actionHtml}
-    ${batchStripHtml}
-    ${sess && sess.error_msg ? `<div class="err-strip">ERR: ${esc(sess.error_msg)}</div>` : ""}
-    ${upperHtml}
-    ${S.bottomOpen ? `<div class="sash-h" onpointerdown="startSplitDrag(event,'bottomDockH')" ondblclick="resetSplit('bottomDockH')" data-tip="拖动调整底栏高度 · 双击重置"></div>${renderBottomDock(sess, plan)}` : ""}
-  </section>`;
+  if (S.stepRailOpen) {
+    patchSlot(document.getElementById("flowBody"), "stepRail", renderStepRail(steps), { force, scrollKey: "step-rail" });
+  }
+  const gridHtml = S.mainGridMode === "sheet" ? renderSheetTables(tables, sess) : renderRawDataGrid(sess);
+  patchSlot(document.getElementById("dataBody"), "mainGrid", gridHtml, { force, scrollKey: "data-body" });
 
-  const rightHtml = S.rightOpen
-    ? `<div class="sash-v" onpointerdown="startSplitDrag(event,'rightInspW')" ondblclick="resetSplit('rightInspW')" data-tip="拖动调整检查器宽度 · 双击重置"></div>${renderPlanInspector(plan)}`
-    : "";
+  if (S.bottomOpen) {
+    const dk = renderBottomDockParts(sess, plan);
+    patchSlot(document.getElementById("slotDockTabs"), "dockTabs", dk.tabsHtml, { force });
+    patchSlot(document.getElementById("slotDockTools"), "dockTools", dk.toolsHtml, { force });
+    const dockSearchEl = document.getElementById("dockSearchInput");
+    if (dockSearchEl) {
+      dockSearchEl.style.display = dk.showSearch ? "" : "none";
+      if (document.activeElement !== dockSearchEl && dockSearchEl.value !== S.dockSearch) dockSearchEl.value = S.dockSearch;
+    }
+    const dockHost = document.getElementById("slotDockBody");
+    if (dockHost) {
+      if (dk.mode === "output") {
+        if (S._dockBodyMode !== "output") {
+          S._dockBodyMode = "output";
+          S._slotHtml["dockOut"] = null;
+          dockHost.innerHTML = `<div class="term-box" id="termBox" data-scroll-key="term-box"></div>`;
+        }
+        const tb = document.getElementById("termBox");
+        if (tb && S._slotHtml["dockOut"] !== dk.textContent) {
+          const blocked = !force && (UI_GUARD.isScrolling("term-box") || UI_GUARD.hasSelectionIn(tb));
+          if (blocked) {
+            UI_GUARD.deferred = true;
+          } else {
+            const atBottom = (tb.scrollHeight - tb.scrollTop - tb.clientHeight) < 28;
+            const prevTop = tb.scrollTop, prevLeft = tb.scrollLeft;
+            S._slotHtml["dockOut"] = dk.textContent;
+            tb.textContent = dk.textContent;
+            tb.scrollTop = atBottom ? tb.scrollHeight : prevTop;
+            tb.scrollLeft = prevLeft;
+          }
+        }
+      } else if (dk.mode === "scroll") {
+        if (S._dockBodyMode !== "scroll") {
+          S._dockBodyMode = "scroll";
+          S._slotHtml["dockScroll"] = null;
+          dockHost.innerHTML = `<div class="pane-scroll" id="slotDockScroll" data-scroll-key="dock-body"></div>`;
+        }
+        const autoStick = S.dockTab === "frames" || S.dockTab === "stream";
+        patchSlot(document.getElementById("slotDockScroll"), "dockScroll", dk.body, { force, scrollKey: "dock-body", autoStick });
+      } else {
+        if (S._dockBodyMode !== "logs") {
+          S._dockBodyMode = "logs";
+          S._slotHtml["dockLogs"] = null;
+        }
+        patchSlot(dockHost, "dockLogs", dk.body, { force, scrollKey: "logs-list" });
+      }
+    }
+  }
 
-  return leftHtml + centerHtml + rightHtml;
+  if (S.rightOpen) {
+    const insp = renderPlanInspector(plan);
+    patchSlot(document.getElementById("slotRightTabs"), "rightTabs", insp.tabsHtml, { force });
+    const rightBodyHost = document.getElementById("slotRightBody");
+    const rightScroller = rightBodyHost ? rightBodyHost.querySelector("[data-scroll-key]") : null;
+    patchSlot(rightBodyHost, "rightBody", insp.bodyHtml, {
+      force,
+      scrollKey: rightScroller ? rightScroller.getAttribute("data-scroll-key") : insp.scrollKey,
+      scrollEl: rightScroller || rightBodyHost,
+      skipIfFocused: S.inspTab === "props",
+    });
+  }
 }
 
 function renderAppsView() {
@@ -2632,17 +2799,129 @@ function renderSimView() {
   return leftPane + centerPane + rightPane;
 }
 
-function shouldSkipFullRender() {
-  const el = document.activeElement;
+const UI_GUARD = {
+  pointerDown: false,
+  composing: false,
+  deferred: false,
+  scrollingUntil: {},
+  scrollFlushTimer: null,
+  sseTimer: null,
+  sseRaf: 0,
+  isScrolling(key) {
+    return !!(key && this.scrollingUntil[key] && Date.now() < this.scrollingUntil[key]);
+  },
+  markScroll(key) {
+    if (!key) return;
+    this.scrollingUntil[key] = Date.now() + 240;
+    clearTimeout(this.scrollFlushTimer);
+    this.scrollFlushTimer = setTimeout(() => flushDeferredRender(), 260);
+  },
+  hasSelectionIn(el) {
+    if (!el || !window.getSelection) return false;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const a = sel.anchorNode, f = sel.focusNode;
+    return (a && el.contains(a)) || (f && el.contains(f));
+  },
+};
+
+function flushDeferredRender() {
+  if (!UI_GUARD.deferred || UI_GUARD.pointerDown || UI_GUARD.composing) return;
+  UI_GUARD.deferred = false;
+  renderTopbar();
+  renderMain(false);
+}
+
+function scheduleSseRender() {
+  if (UI_GUARD.pointerDown) { UI_GUARD.deferred = true; return; }
+  if (UI_GUARD.sseTimer) return;
+  UI_GUARD.sseTimer = setTimeout(() => {
+    UI_GUARD.sseTimer = null;
+    if (UI_GUARD.sseRaf) cancelAnimationFrame(UI_GUARD.sseRaf);
+    UI_GUARD.sseRaf = requestAnimationFrame(() => {
+      UI_GUARD.sseRaf = 0;
+      if (UI_GUARD.pointerDown) { UI_GUARD.deferred = true; return; }
+      renderTopbar();
+      renderMain(false);
+    });
+  }, 85);
+}
+
+window.addEventListener("pointerdown", () => { UI_GUARD.pointerDown = true; }, true);
+window.addEventListener("pointerup", () => {
+  UI_GUARD.pointerDown = false;
+  if (UI_GUARD.deferred) setTimeout(flushDeferredRender, 0);
+}, true);
+window.addEventListener("pointercancel", () => {
+  UI_GUARD.pointerDown = false;
+  if (UI_GUARD.deferred) setTimeout(flushDeferredRender, 0);
+}, true);
+document.addEventListener("compositionstart", () => { UI_GUARD.composing = true; }, true);
+document.addEventListener("compositionend", () => {
+  UI_GUARD.composing = false;
+  if (UI_GUARD.deferred) setTimeout(flushDeferredRender, 0);
+}, true);
+const _onUserScrollEvt = (e) => {
+  const t = e.target;
+  const box = t && t.closest ? t.closest("[data-scroll-key]") : (t && t.getAttribute && t.getAttribute("data-scroll-key") ? t : null);
+  if (box) UI_GUARD.markScroll(box.getAttribute("data-scroll-key"));
+};
+document.addEventListener("wheel", _onUserScrollEvt, { capture: true, passive: true });
+document.addEventListener("scroll", _onUserScrollEvt, { capture: true, passive: true });
+document.addEventListener("selectionchange", () => {
+  if (!UI_GUARD.deferred) return;
+  const sel = window.getSelection ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed) setTimeout(flushDeferredRender, 30);
+});
+
+function patchSlot(el, slotKey, html, opts = {}) {
   if (!el) return false;
-  if (el.closest && (el.closest(".right-insp") && (el.tagName === "INPUT" || el.tagName === "SELECT"))) return true;
-  return false;
+  if (S._slotHtml[slotKey] === html) return false;
+  if (!opts.force) {
+    if (UI_GUARD.pointerDown) { UI_GUARD.deferred = true; return false; }
+    if (UI_GUARD.composing && el.contains(document.activeElement)) { UI_GUARD.deferred = true; return false; }
+    if (UI_GUARD.hasSelectionIn(el)) { UI_GUARD.deferred = true; return false; }
+    if (opts.scrollKey && UI_GUARD.isScrolling(opts.scrollKey)) { UI_GUARD.deferred = true; return false; }
+    if (opts.skipIfFocused && el.contains(document.activeElement)) { UI_GUARD.deferred = true; return false; }
+  }
+  const scroller = opts.scrollEl || el;
+  const keepScroll = !!opts.scrollKey && scroller;
+  let top = 0, left = 0, atBottom = false;
+  if (keepScroll) {
+    top = scroller.scrollTop;
+    left = scroller.scrollLeft;
+    atBottom = (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) < 28;
+  }
+  S._slotHtml[slotKey] = html;
+  el.innerHTML = html;
+  const afterScroller = opts.scrollEl ? (el.querySelector(`[data-scroll-key="${opts.scrollKey}"]`) || el) : el;
+  if (keepScroll && afterScroller) {
+    afterScroller.scrollTop = (opts.autoStick && atBottom) ? afterScroller.scrollHeight : top;
+    afterScroller.scrollLeft = left;
+  }
+  return true;
 }
 
 function renderMain(force = false) {
   if (!S.state) return;
   if (!force && S.view === "sim") return;
-  if (!force && shouldSkipFullRender()) return;
+  if (!force && UI_GUARD.pointerDown) { UI_GUARD.deferred = true; return; }
+
+  if (S.view === "plans") {
+    patchPlansView(force);
+    renderStatusBar();
+    return;
+  }
+
+  const catSig = String(S.state.catalog?.scanned_at || "");
+  if (!force && (S.view === "apps" || S.view === "engines") && S._lastCatalogSig === catSig) {
+    renderStatusBar();
+    return;
+  }
+  S._lastCatalogSig = catSig;
+  S._plansShellKey = "";
+  S._slotHtml = {};
+
   const activeEl = document.activeElement;
   const focusId = activeEl && activeEl.id ? activeEl.id : null;
   const selStart = activeEl && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
@@ -2650,19 +2929,21 @@ function renderMain(force = false) {
   const scrollSnap = {};
   document.querySelectorAll("[data-scroll-key]").forEach(el => {
     const k = el.getAttribute("data-scroll-key");
-    scrollSnap[k] = { top: el.scrollTop, left: el.scrollLeft, atBottom: (el.scrollHeight - el.scrollTop - el.clientHeight) < 24 };
+    scrollSnap[k] = { top: el.scrollTop, left: el.scrollLeft };
   });
 
   const root = document.getElementById("mainRoot");
-  if (S.view === "plans") root.innerHTML = renderPlansView();
-  else if (S.view === "apps") root.innerHTML = renderAppsView();
+  root.dataset.shell = S.view;
+  if (S.view === "apps") root.innerHTML = renderAppsView();
   else if (S.view === "sim") root.innerHTML = renderSimView();
   else root.innerHTML = renderEnginesView();
 
-  const bindIn = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("input", e => fn(e.target.value)); };
-  bindIn("planSearchInput", v => { S.planSearch = v; renderMain(true); });
-  bindIn("dataSearchInput", v => { S.dataSearch = v; renderMain(true); });
-  bindIn("dockSearchInput", v => { S.dockSearch = v; renderMain(true); });
+  const bindIn = (id, fn) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("input", e => { if (!UI_GUARD.composing) fn(e.target.value); });
+    el.addEventListener("compositionend", e => fn(e.target.value));
+  };
   bindIn("appSearchInput", v => { S.appSearch = v; renderMain(true); });
   bindIn("simOadInput", v => { S.simCustomOad = v; });
   bindIn("simPasteInput", v => { S.simPasteHex = v; });
@@ -2674,8 +2955,7 @@ function renderMain(force = false) {
   document.querySelectorAll("[data-scroll-key]").forEach(el => {
     const k = el.getAttribute("data-scroll-key"), snap = scrollSnap[k];
     if (!snap) return;
-    const autoStick = (k === "term-box") || (k === "dock-body" && (S.dockTab === "frames" || S.dockTab === "stream"));
-    el.scrollTop = (autoStick && snap.atBottom) ? el.scrollHeight : snap.top;
+    el.scrollTop = snap.top;
     el.scrollLeft = snap.left;
   });
   renderStatusBar();
@@ -2810,7 +3090,6 @@ window.clearPlanArgs = (rel) => { delete S.argValues[rel]; delete S.extraRaw[rel
 window.selectPlan = async (rel) => {
   S.selectedPlanRel = rel;
   if (!S.openTabs.includes(rel)) S.openTabs.push(rel);
-  S.expandedStepIdx = -1;
   S.selectedFrameIdx = -1;
   S.inspFrameMeta = null;
   S.inspDissect = null;
@@ -3317,8 +3596,7 @@ async function boot() {
       if (!S.openTabs.includes(curActiveRel)) S.openTabs.push(curActiveRel);
     }
     lastActiveRel = curActiveRel;
-    renderTopbar();
-    renderMain();
+    scheduleSseRender();
   });
 
   setInterval(() => {

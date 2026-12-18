@@ -108,10 +108,16 @@
 - 全界面覆盖 **9 处分割线**：主左树、步骤轨、底 Dock 高度、右 Inspector、日志双栏、演示台左栏、演示台指令/流水上下栏、演示台架构/解剖上下栏、演示台右检查器。
 - 所有尺寸实时写入 CSS 变量（60fps 零重绘），持久化至 `localStorage["arale_wb_splits_v2"]`，**双击任意分割线恢复默认尺寸**。
 
-### 4.3 零跳动滚动保持与局部 DOM 刷新
-- 所有可滚动容器必须标注唯一 `data-scroll-key`，`renderMain()` 前后自动快照并恢复 `scrollTop` / `scrollLeft`；日志/帧流处于底部（距底 `< 24px`）时保持自动粘底跟随。
-- 输入框恢复焦点统一使用 `focus({ preventScroll: true })`。
-- 高频微交互禁止整页重建，必须就地局部更新 DOM：
+### 4.3 五板块常驻壳、分槽脏检查与四重交互保护门
+- **五板块外壳常驻（禁止 SSE 全页 `innerHTML` 重建）**：测试方案工作台搭建后，左栏、步骤轨、中间数据表、底部 Dock、右侧检查器外框、所有 Sash 分割线及三个搜索框（`#planSearchInput` / `#dataSearchInput` / `#dockSearchInput`）常驻不销毁；顶栏遥测栏与型号下拉框仅原地更新变动节点 `textContent`/`value`。
+- **分槽脏检查局部刷新（`patchSlot`）**：全屏切分为 12 个独立内容槽位并缓存各槽 HTML 指纹，任一板块数据变化仅更新对应槽位 DOM，其余板块 0 重排、0 抖动；终端输出区直接原地写 `textContent`；切换到「业务层 / 底层引擎」时忽略无关后台运行态 SSE 推流。
+- **四重交互保护门（`UI_GUARD`）**：
+  - **按下保护（Pointer Lock）**：鼠标按下（点击按钮、拖滚动条滑块、拖 Sash/列宽）期间暂挂自动刷新，松手瞬间补刷最新帧，杜绝吞点击与脱手。
+  - **滑动保护（Scroll Lock）**：任一 `[data-scroll-key]` 容器滚动/滚轮期间保护 240ms 不被覆写，停滑后自动合入，避免惯性打断与回弹；日志/帧流/终端处于底部时保持粘底跟随。
+  - **选区保护（Selection Lock）**：槽位内存在文本划词选区时暂停覆写，取消选区后自动恢复。
+  - **输入法保护（IME Lock）**：`compositionstart` ~ `compositionend` 期间不触发搜索或重建，输入框聚焦时不覆写所在表单槽位。
+- **高频 SSE 合帧节流**：SSE 推流数据即时落内存，UI 槽位刷写按 ~85ms + `requestAnimationFrame` 合帧批处理。
+- **高频微交互原地局部 DOM 更新**：
   - 点击协议字节色块（`simPickSeg` / `inspPickSeg`）仅切换 `.active` 并更新解释条；
   - 演示台 SVG 信号跳点动画（`simSyncSvgClasses`）仅更新节点与连线 `class`；
   - 滑块拖动实时预览数值，仅 `onchange` 触发后端同步；
